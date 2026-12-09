@@ -1,0 +1,178 @@
+import { useSyncExternalStore } from 'react';
+import type { GameSide, Player } from '../core/types';
+import { champFromLive, type ChampData } from '../data/ddragon';
+
+export interface DetPlayer {
+  riotId: string;
+  championKey?: string;
+  championName?: string;
+  rawChampion?: string;
+  team: number;
+  bot?: boolean;
+  k?: number;
+  d?: number;
+  a?: number;
+  cs?: number;
+  gold?: number;
+  damage?: number;
+}
+
+export interface DetResult {
+  gameId: string | null;
+  source: 'eog' | 'history' | 'live';
+  isCustom?: boolean;
+  durationSec?: number;
+  earlySurrender: boolean;
+  winnerTeam: number;
+  players: DetPlayer[];
+  at: number;
+}
+
+export interface BridgeState {
+  lcu: { connected: boolean; phase: string; isCustom: boolean; gameId: string | null; me: string | null };
+  live: { gameTime: number; gameMode?: string; me: string | null; players: DetPlayer[]; winnerTeam: number | null } | null;
+  result: DetResult | null;
+  riotKey: boolean;
+}
+
+// Un único sondeo compartido por toda la app, activo solo mientras alguien lo usa.
+let snapshot: BridgeState | null = null;
+let timer: number | undefined;
+const subs = new Set<() => void>();
+
+async function poll() {
+  let next: BridgeState | null = null;
+  try {
+    const res = await fetch('/bridge/state', { cache: 'no-store' });
+    if (res.ok && res.headers.get('content-type')?.includes('json')) next = (await res.json()) as BridgeState;
+  } catch {
+    next = null;
+  }
+  if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
+    snapshot = next;
+    subs.forEach((s) => s());
+  }
+}
+
+function subscribe(cb: () => void) {
+  subs.add(cb);
+  if (subs.size === 1) {
+    void poll();
+    timer = window.setInterval(poll, 3000);
+  }
+  return () => {
+    subs.delete(cb);
+    if (!subs.size) window.clearInterval(timer);
+  };
+}
+
+/** Estado del puente con el cliente de LoL. `null` = el puente no está disponible. */
+export function useBridge(): BridgeState | null {
+  return useSyncExternalStore(subscribe, () => snapshot);
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/\s+/g, '');
+
+export function matchPlayer(det: DetPlayer, players: Player[]): Player | undefined {
+  const id = norm(det.riotId ?? '');
+  if (!id) return undefined;
+  const full = players.find((p) => p.riotId && norm(p.riotId) === id);
+  if (full) return full;
+  // Algunas fuentes solo dan el nombre sin la etiqueta.
+  const name = id.split('#')[0];
+  return players.find((p) => p.riotId && norm(p.riotId).split('#')[0] === name);
+}
+
+const champId = (det: DetPlayer, champs: ChampData | null) =>
+  champs ? (det.championKey ? champs.byKey[det.championKey]?.id : undefined) ?? champFromLive(champs, det.rawChampion, det.championName)?.id : undefined;
+
+/** Monta los dos lados (azul = equipo 100, rojo = equipo 200) con los jugadores registrados que estén en la partida. */
+export function sidesFromDetection(det: DetPlayer[], players: Player[], champs: ChampData | null): { sides: [GameSide, GameSide]; unmatched: string[] } {
+  const sides: [GameSide, GameSide] = [
+    { name: 'Equipo azul', players: [] },
+    { name: 'Equipo rojo', players: [] },
+  ];
+  const unmatched: string[] = [];
+  for (const d of det) {
+    if (d.bot) continue;
+    const p = matchPlayer(d, players);
+    if (!p) {
+      unmatched.push(d.riotId || '¿?');
+      continue;
+    }
+    sides[d.team === 200 ? 1 : 0].players.push({ playerId: p.id, championId: champId(d, champs), k: d.k, d: d.d, a: d.a, cs: d.cs, gold: d.gold, damage: d.damage });
+  }
+  return { sides, unmatched };
+}
+
+/**
+ * Vuelca en los lados ya definidos en la app lo que se detectó en el cliente: campeón y
+ * estadísticas de cada jugador, y el ganador según en qué equipo real jugó la mayoría.
+ */
+export function applyDetection(
+  sides: [GameSide, GameSide],
+  result: Pick<DetResult, 'winnerTeam' | 'players'>,
+  players: Player[],
+  champs: ChampData | null,
+): { sides: [GameSide, GameSide]; winner: 0 | 1 | null; matched: number; unmatched: string[] } {
+  const byPlayer = new Map<string, DetPlayer>();
+  const unmatched: string[] = [];
+  for (const d of result.players) {
+    if (d.bot) continue;
+    const p = matchPlayer(d, players);
+    if (p) byPlayer.set(p.id, d);
+    else unmatched.push(d.riotId || '¿?');
+  }
+  const votes = [0, 0];
+  let matched = 0;
+  const filled = sides.map((side, si) => ({
+    ...side,
+    players: side.players.map((sp) => {
+      const d = byPlayer.get(sp.playerId);
+      if (!d) return sp;
+      matched++;
+      votes[d.team === result.winnerTeam ? si : 1 - si]++;
+      return { ...sp, championId: champId(d, champs) ?? sp.championId, k: d.k, d: d.d, a: d.a, cs: d.cs, gold: d.gold, damage: d.damage };
+    }),
+  })) as [GameSide, GameSide];
+  const winner = votes[0] === votes[1] ? null : votes[0] > votes[1] ? 0 : 1;
+  return { sides: filled, winner, matched, unmatched };
+}
+
+export interface RiotProfile {
+  riotId: string;
+  level: number | null;
+  profileIconId: number | null;
+  leagues: { queue: string; tier: string; rank: string; lp: number; wins: number; losses: number }[];
+  mastery: { championKey: string; level: number; points: number }[];
+  matches: { id: string; queueId: number; mode: string; at: number; durationSec: number; championKey: string; win: boolean; k: number; d: number; a: number }[];
+}
+
+export async function fetchRiotProfile(riotId: string, region: string): Promise<RiotProfile> {
+  const res = await fetch(`/bridge/riot/profile?riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}`);
+  const body = (await res.json().catch(() => null)) as (RiotProfile & { error?: string }) | null;
+  if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo consultar el perfil.');
+  return body;
+}
+
+/** Guarda (o borra, con cadena vacía) la clave de API en este equipo. */
+export async function saveRiotKey(key: string): Promise<void> {
+  const res = await fetch('/bridge/riot/key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
+  const body = (await res.json().catch(() => null)) as { error?: string } | null;
+  if (!res.ok) throw new Error(body?.error ?? 'No se pudo guardar la clave.');
+  void poll();
+}
+
+export const PHASE_LABEL: Record<string, string> = {
+  None: 'En el cliente',
+  Lobby: 'En sala',
+  Matchmaking: 'Buscando partida',
+  ReadyCheck: 'Aceptando partida',
+  ChampSelect: 'Selección de campeones',
+  GameStart: 'Cargando partida',
+  InProgress: 'Partida en curso',
+  Reconnect: 'Reconectando',
+  WaitingForStats: 'Esperando estadísticas',
+  PreEndOfGame: 'Fin de partida',
+  EndOfGame: 'Pantalla de resultados',
+};

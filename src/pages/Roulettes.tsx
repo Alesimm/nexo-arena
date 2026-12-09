@@ -1,0 +1,422 @@
+import { useMemo, useState } from 'react';
+import { cryptoRng, pick, sample, shuffle, uid } from '../core/rng';
+import { ROLE_LABEL, ROLES, type CustomWheel } from '../core/types';
+import { CHALLENGES, COMPS, DICE_FACES, RESTRICTIONS, type CompChallenge } from '../data/content';
+import { img, ROLE_TAGS, TAG_LABEL, useChampions, type Champ } from '../data/ddragon';
+import { deleteWheel, saveWheel, useApp } from '../store/store';
+import { Avatar, ChampIcon, ChampMulti, PlayerPicker, playerName, useReel, Wheel } from '../ui/bits';
+import { Btn, Chip, cx, Field, Panel, RoleIcon, Tabs } from '../ui/kit';
+
+type TabId = 'campeon' | 'rol' | 'draft' | 'restricciones' | 'dados' | 'compos' | 'propias';
+
+function ChampionRoulette() {
+  const { data, error } = useChampions();
+  const [tags, setTags] = useState<string[]>([]);
+  const [excluded, setExcluded] = useState<string[]>([]);
+  const [history, setHistory] = useState<Champ[]>([]);
+  const reel = useReel<Champ>();
+  const pool = useMemo(() => (data?.list ?? []).filter((c) => !excluded.includes(c.id) && (tags.length === 0 || c.tags.some((t) => tags.includes(t)))), [data, tags, excluded]);
+  if (!data) return <p className="muted">{error ? 'No se pudo cargar la lista de campeones (sin conexión con Data Dragon).' : 'Cargando campeones…'}</p>;
+  const spin = () => {
+    if (!pool.length) return;
+    const final = pick(pool);
+    reel.roll(pool, final, () => setHistory((h) => [final, ...h].slice(0, 8)));
+  };
+  const c = reel.showing;
+  return (
+    <div className="grid-2">
+      <Panel title="Ruleta de campeones">
+        <div className={cx('champ-reveal', reel.rolling && 'rolling')} style={c ? { backgroundImage: `linear-gradient(180deg, #0a0a0c22, #0a0a0ce6), url(${img.splash(c.id)})` } : undefined}>
+          {c ? (
+            <>
+              <h3>{c.name}</h3>
+              <p>{c.title}</p>
+              <span className="row gap-s center">
+                {c.tags.map((t) => (
+                  <span key={t} className="tag">
+                    {TAG_LABEL[t] ?? t}
+                  </span>
+                ))}
+              </span>
+            </>
+          ) : (
+            <p className="muted">Pulsa para sortear entre {pool.length} campeones.</p>
+          )}
+        </div>
+        <div className="row gap center">
+          <Btn kind="primary" onClick={spin} disabled={reel.rolling || pool.length === 0}>
+            {reel.rolling ? 'Sorteando…' : 'Sortear campeón'}
+          </Btn>
+          {c && !reel.rolling && (
+            <Btn onClick={() => setExcluded([...excluded, c.id])}>Excluir a {c.name}</Btn>
+          )}
+        </div>
+        {history.length > 1 && (
+          <div className="row gap-s center wrap">
+            <span className="muted">Anteriores:</span>
+            {history.slice(1).map((h, i) => (
+              <ChampIcon key={`${h.id}${i}`} id={h.id} size={28} />
+            ))}
+          </div>
+        )}
+      </Panel>
+      <Panel title="Filtros">
+        <Field label="Clases" hint="Sin ninguna marcada entran todas.">
+          <div className="row gap wrap">
+            {Object.keys(TAG_LABEL).map((t) => (
+              <Chip key={t} on={tags.includes(t)} onClick={() => setTags(tags.includes(t) ? tags.filter((x) => x !== t) : [...tags, t])}>
+                {TAG_LABEL[t]}
+              </Chip>
+            ))}
+          </div>
+        </Field>
+        <Field label="Campeones excluidos">
+          <ChampMulti value={excluded} onChange={setExcluded} />
+        </Field>
+        <p className="muted">{pool.length} campeones en el bombo.</p>
+      </Panel>
+    </div>
+  );
+}
+
+function RoleRoulette() {
+  const app = useApp();
+  const [result, setResult] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [assigned, setAssigned] = useState<Record<string, string>>({});
+  const byId = new Map(app.players.map((p) => [p.id, p]));
+  const assign = () => {
+    const out: Record<string, string> = {};
+    // De cinco en cinco: cada tanda recibe los cinco roles barajados, sin repetir.
+    const order = shuffle(selected);
+    for (let i = 0; i < order.length; i += 5) {
+      const roles = shuffle(ROLES);
+      order.slice(i, i + 5).forEach((id, j) => (out[id] = roles[j]));
+    }
+    setAssigned(out);
+  };
+  return (
+    <div className="grid-2">
+      <Panel title="Ruleta de roles">
+        <Wheel entries={ROLES.map((r) => ({ label: ROLE_LABEL[r] }))} onResult={(i) => setResult(ROLES[i])} size={300} />
+        {result && (
+          <p className="wheel-result">
+            <RoleIcon role={result} size={26} /> {ROLE_LABEL[result]}
+          </p>
+        )}
+      </Panel>
+      <Panel title="Repartir roles a varios jugadores">
+        <PlayerPicker players={app.players} selected={selected} onChange={setSelected} />
+        <Btn kind="primary" disabled={selected.length === 0} onClick={assign}>
+          Sortear roles sin repetir
+        </Btn>
+        {Object.keys(assigned).length > 0 && (
+          <ul className="assign-list">
+            {Object.entries(assigned).map(([id, role]) => (
+              <li key={id}>
+                <Avatar player={byId.get(id)} size={28} />
+                <strong>{playerName(byId.get(id))}</strong>
+                <span className="tag">
+                  <RoleIcon role={role} size={14} /> {ROLE_LABEL[role]}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+function RandomDraft() {
+  const app = useApp();
+  const { data } = useChampions();
+  const pending = app.pending;
+  const [selected, setSelected] = useState<string[]>(() => pending?.sides.flatMap((s) => s.players.map((p) => p.playerId)) ?? []);
+  const [byRole, setByRole] = useState(true);
+  const [banned, setBanned] = useState<string[]>([]);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const byId = new Map(app.players.map((p) => [p.id, p]));
+  const roleOf = (id: string) => pending?.sides.flatMap((s) => s.players).find((p) => p.playerId === id)?.role ?? byId.get(id)?.roles[0];
+
+  const drawFor = (id: string, taken: Set<string>): string | undefined => {
+    if (!data) return undefined;
+    const free = data.list.filter((c) => !taken.has(c.id) && !banned.includes(c.id));
+    const role = roleOf(id);
+    const fit = byRole && role && ROLE_TAGS[role] ? free.filter((c) => ROLE_TAGS[role].includes(c.tags[0])) : free;
+    return (fit.length ? pick(fit) : free.length ? pick(free) : undefined)?.id;
+  };
+  const run = () => {
+    const taken = new Set<string>();
+    const out: Record<string, string> = {};
+    for (const id of selected) {
+      const c = drawFor(id, taken);
+      if (c) {
+        out[id] = c;
+        taken.add(c);
+      }
+    }
+    setDraft(out);
+  };
+  const reroll = (id: string) => {
+    const taken = new Set(Object.values(draft));
+    const c = drawFor(id, taken);
+    if (c) setDraft({ ...draft, [id]: c });
+  };
+
+  return (
+    <div className="grid-2">
+      <Panel title="Draft aleatorio">
+        {pending && <p className="muted">Se han preseleccionado los jugadores de la partida en preparación, con sus roles.</p>}
+        <PlayerPicker players={app.players} selected={selected} onChange={setSelected} />
+        <label className="check">
+          <input type="checkbox" checked={byRole} onChange={(e) => setByRole(e.target.checked)} /> Campeones acordes al rol de cada jugador (por clase)
+        </label>
+        <Field label="Vetos">
+          <ChampMulti value={banned} onChange={setBanned} />
+        </Field>
+        <Btn kind="primary" disabled={!data || selected.length === 0} onClick={run}>
+          Sortear campeones sin repetir
+        </Btn>
+      </Panel>
+      <Panel title="Resultado del draft">
+        {Object.keys(draft).length === 0 ? (
+          <p className="muted">Cada jugador recibirá un campeón distinto. Puedes repetir el sorteo de uno solo.</p>
+        ) : (
+          <ul className="draft-list">
+            {selected.filter((id) => draft[id]).map((id) => {
+              const role = roleOf(id);
+              return (
+                <li key={id}>
+                  <ChampIcon id={draft[id]} size={44} />
+                  <span className="history-main">
+                    <strong>{data?.byId[draft[id]]?.name}</strong>
+                    <small>
+                      {playerName(byId.get(id))}
+                      {role ? ` · ${ROLE_LABEL[role] ?? role}` : ''}
+                    </small>
+                  </span>
+                  <Btn small kind="ghost" onClick={() => reroll(id)}>
+                    Otro
+                  </Btn>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+function RestrictionDraw() {
+  const [count, setCount] = useState(2);
+  const [drawn, setDrawn] = useState<string[]>([]);
+  const [wheelPick, setWheelPick] = useState<string | null>(null);
+  const wheelEntries = useMemo(() => sample(RESTRICTIONS, 10).map((label) => ({ label })), []);
+  return (
+    <div className="grid-2">
+      <Panel title="Ruleta de restricciones">
+        <Wheel entries={wheelEntries} onResult={(i) => setWheelPick(wheelEntries[i].label)} />
+        {wheelPick && <p className="wheel-result">{wheelPick}</p>}
+      </Panel>
+      <Panel title="Sorteo múltiple">
+        <Field label={`¿Cuántas restricciones? ${count}`}>
+          <input type="range" min={1} max={5} value={count} onChange={(e) => setCount(Number(e.target.value))} />
+        </Field>
+        <Btn kind="primary" onClick={() => setDrawn(sample(RESTRICTIONS, count))}>
+          Sortear restricciones
+        </Btn>
+        {drawn.length > 0 && (
+          <ol className="bullets big">
+            {drawn.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ol>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+function ChallengeDice() {
+  const [roll, setRoll] = useState<{ d6: number; d20: number } | null>(null);
+  const reel = useReel<number>();
+  const throwDice = () => {
+    const d6 = Math.floor(cryptoRng() * 6) + 1;
+    const d20 = Math.floor(cryptoRng() * 20) + 1;
+    reel.roll([1, 2, 3, 4, 5, 6], d6, () => setRoll({ d6, d20 }));
+  };
+  return (
+    <Panel title="Dados de desafío">
+      <p className="muted">El dado de 6 caras decide a quién le toca; el de 20, qué reto.</p>
+      <div className="dice-row">
+        <span className={cx('die', reel.rolling && 'rolling')} aria-label="Dado de 6 caras">
+          {reel.showing ?? '?'}
+        </span>
+        <span className={cx('die d20', reel.rolling && 'rolling')} aria-label="Dado de 20 caras">
+          {reel.rolling || !roll ? '?' : roll.d20}
+        </span>
+      </div>
+      <div className="row center">
+        <Btn kind="primary" onClick={throwDice} disabled={reel.rolling}>
+          Tirar los dados
+        </Btn>
+      </div>
+      {roll && !reel.rolling && (
+        <div className="dice-result">
+          <span className="tag accent">{DICE_FACES[roll.d6 - 1]}</span>
+          <p>{CHALLENGES[roll.d20 - 1]}</p>
+        </div>
+      )}
+      <details>
+        <summary>Ver la tabla completa de retos</summary>
+        <ol className="bullets">
+          {CHALLENGES.map((c) => (
+            <li key={c}>{c}</li>
+          ))}
+        </ol>
+      </details>
+    </Panel>
+  );
+}
+
+function CompChallenges() {
+  const [comp, setComp] = useState<{ blue: CompChallenge; red: CompChallenge } | null>(null);
+  return (
+    <Panel title="Desafíos de composición">
+      <p className="muted">Cada equipo recibe una condición distinta para armar su composición.</p>
+      <div className="row center">
+        <Btn
+          kind="primary"
+          onClick={() => {
+            const [blue, red] = sample(COMPS, 2);
+            setComp({ blue, red });
+          }}
+        >
+          Sortear composiciones
+        </Btn>
+      </div>
+      {comp && (
+        <div className="grid-2">
+          {(['blue', 'red'] as const).map((side) => (
+            <div key={side} className={cx('comp-card', side)}>
+              <small>{side === 'blue' ? 'Lado azul' : 'Lado rojo'}</small>
+              <h3>{comp[side].name}</h3>
+              <p>{comp[side].detail}</p>
+            </div>
+          ))}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function CustomWheels() {
+  const app = useApp();
+  const [activeId, setActiveId] = useState<string | null>(app.wheels[0]?.id ?? null);
+  const [result, setResult] = useState<string | null>(null);
+  const [line, setLine] = useState('');
+  const wheel = app.wheels.find((w) => w.id === activeId);
+  const update = (change: Partial<CustomWheel>) => wheel && saveWheel({ ...wheel, ...change });
+  const create = () => {
+    const w: CustomWheel = { id: uid(), name: 'Ruleta nueva', entries: [{ label: 'Opción 1', weight: 1 }, { label: 'Opción 2', weight: 1 }] };
+    saveWheel(w);
+    setActiveId(w.id);
+    setResult(null);
+  };
+  return (
+    <div className="grid-2">
+      <Panel title="Mis ruletas" actions={<Btn small kind="primary" onClick={create}>Nueva ruleta</Btn>}>
+        {app.wheels.length === 0 && <p className="muted">Crea ruletas con lo que quieras: quién paga, qué mapa, qué castigo…</p>}
+        <div className="row gap wrap">
+          {app.wheels.map((w) => (
+            <Chip key={w.id} on={w.id === activeId} onClick={() => (setActiveId(w.id), setResult(null))}>
+              {w.name}
+            </Chip>
+          ))}
+        </div>
+        {wheel && (
+          <div className="col gap">
+            <Field label="Nombre">
+              <input value={wheel.name} onChange={(e) => update({ name: e.target.value })} maxLength={40} />
+            </Field>
+            <Field label="Opciones" hint="El peso sube o baja la probabilidad de cada una.">
+              <ul className="entry-list">
+                {wheel.entries.map((en, i) => (
+                  <li key={i}>
+                    <input value={en.label} aria-label="Opción" onChange={(e) => update({ entries: wheel.entries.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
+                    <input type="number" min={1} max={20} value={en.weight} aria-label="Peso" onChange={(e) => update({ entries: wheel.entries.map((x, j) => (j === i ? { ...x, weight: Math.max(1, Number(e.target.value) || 1) } : x)) })} />
+                    <button type="button" className="icon-btn" aria-label="Quitar opción" onClick={() => update({ entries: wheel.entries.filter((_, j) => j !== i) })}>
+                      ✕
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <form
+                className="row gap"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (line.trim()) update({ entries: [...wheel.entries, { label: line.trim(), weight: 1 }] });
+                  setLine('');
+                }}
+              >
+                <input value={line} onChange={(e) => setLine(e.target.value)} placeholder="Nueva opción…" />
+                <Btn small type="submit" disabled={!line.trim()}>
+                  Añadir
+                </Btn>
+              </form>
+            </Field>
+            <Btn kind="danger" small onClick={() => confirm(`¿Eliminar la ruleta «${wheel.name}»?`) && (deleteWheel(wheel.id), setActiveId(null))}>
+              Eliminar ruleta
+            </Btn>
+          </div>
+        )}
+      </Panel>
+      <Panel title={wheel?.name ?? 'Ruleta'}>
+        {wheel && wheel.entries.length >= 2 ? (
+          <>
+            <Wheel key={wheel.id + wheel.entries.length} entries={wheel.entries} onResult={(i) => setResult(wheel.entries[i].label)} />
+            {result && <p className="wheel-result">{result}</p>}
+          </>
+        ) : (
+          <p className="muted">Elige o crea una ruleta con al menos dos opciones.</p>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+export function RoulettesPage() {
+  const [tab, setTab] = useState<TabId>('campeon');
+  return (
+    <>
+      <header className="page-head">
+        <div>
+          <h1>Ruletas y sorteos</h1>
+          <p className="muted">Azar para decidir campeones, roles, restricciones y retos antes de entrar a la Grieta.</p>
+        </div>
+      </header>
+      <Tabs
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { id: 'campeon', label: 'Campeón' },
+          { id: 'rol', label: 'Rol' },
+          { id: 'draft', label: 'Draft aleatorio' },
+          { id: 'restricciones', label: 'Restricciones' },
+          { id: 'dados', label: 'Dados de desafío' },
+          { id: 'compos', label: 'Composiciones' },
+          { id: 'propias', label: 'Mis ruletas' },
+        ]}
+      />
+      {tab === 'campeon' && <ChampionRoulette />}
+      {tab === 'rol' && <RoleRoulette />}
+      {tab === 'draft' && <RandomDraft />}
+      {tab === 'restricciones' && <RestrictionDraw />}
+      {tab === 'dados' && <ChallengeDice />}
+      {tab === 'compos' && <CompChallenges />}
+      {tab === 'propias' && <CustomWheels />}
+    </>
+  );
+}
