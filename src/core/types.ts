@@ -184,10 +184,65 @@ export interface CustomWheel {
   entries: WheelEntry[];
 }
 
+export const ACCENTS = ['violet', 'blue', 'teal', 'amber', 'rose'] as const;
+export type Accent = (typeof ACCENTS)[number];
+
+export const OVERLAY_CORNERS = ['top-left', 'top-center', 'top-right', 'bottom-left', 'bottom-right'] as const;
+export type OverlayCorner = (typeof OVERLAY_CORNERS)[number];
+
+/** Atajos que se ofrecen para abrir el overlay (formato de acelerador de Electron). */
+export const OVERLAY_HOTKEYS = ['Control+Shift+Space', 'Alt+Z', 'Shift+Tab', 'F9', 'Control+Shift+O'] as const;
+
+export interface OverlaySettings {
+  enabled: boolean;
+  hotkey: string;
+  /** Mostrar el mini marcador al empezar una partida. */
+  autoShow: boolean;
+  corner: OverlayCorner;
+  /** 0.4 – 1 */
+  opacity: number;
+  /** 0.8 – 1.4 */
+  scale: number;
+  showGold: boolean;
+  showObjectives: boolean;
+}
+
+export interface MatchDefaults {
+  teamSize: number;
+  balance: 'balanced' | 'random';
+  roleMode: 'preference' | 'random' | 'none';
+  gameMode: string;
+}
+
 export interface Settings {
   groupName: string;
   region: string;
   locale: string;
+  accent: Accent;
+  density: 'comfortable' | 'compact';
+  motion: boolean;
+  /** Abrir la pantalla «En vivo» cuando se detecta que empieza una partida. */
+  autoOpenLive: boolean;
+  match: MatchDefaults;
+  overlay: OverlaySettings;
+}
+
+export const defaultSettings = (): Settings => ({
+  groupName: 'Nuestra Grieta',
+  region: 'LAS',
+  locale: 'es_MX',
+  accent: 'violet',
+  density: 'comfortable',
+  motion: true,
+  autoOpenLive: true,
+  match: { teamSize: 5, balance: 'balanced', roleMode: 'preference', gameMode: GAME_MODES[0] },
+  overlay: { enabled: true, hotkey: OVERLAY_HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1, showGold: true, showObjectives: true },
+});
+
+/** Completa unos ajustes guardados (quizá de una versión anterior) con los valores por defecto. */
+export function mergeSettings(saved: Partial<Settings> | undefined): Settings {
+  const base = defaultSettings();
+  return { ...base, ...saved, match: { ...base.match, ...saved?.match }, overlay: { ...base.overlay, ...saved?.overlay } };
 }
 
 export interface AppState {

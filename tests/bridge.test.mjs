@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createBridge, parseEog, parseHistory, parseLive } from '../bridge/core.mjs';
+import { demoClock, demoGame } from '../bridge/demo.mjs';
 
 const eogBlock = {
   gameId: 777,
@@ -197,6 +198,72 @@ describe('clave de API', () => {
       bridge.stop();
       fs.rmSync(root, { recursive: true, force: true });
       if (saved) process.env.RIOT_API_KEY = saved;
+    }
+  });
+});
+
+describe('marcador en vivo', () => {
+  const raw = {
+    activePlayer: { riotId: 'Kaiser#LAS', currentGold: 812.4, level: 9 },
+    allPlayers: [
+      { riotId: 'Kaiser#LAS', riotIdGameName: 'Kaiser', championName: 'Darius', rawChampionName: 'game_character_displayname_Darius', team: 'ORDER', level: 9, isDead: true, position: 'TOP', scores: { kills: 3, deaths: 1, assists: 2, creepScore: 120, wardScore: 4.5 }, items: [{ itemID: 3071, count: 1, price: 3000, slot: 1 }, { itemID: 1054, count: 1, price: 450, slot: 0 }], summonerSpells: { summonerSpellOne: { rawDisplayName: 'GeneratedTip_SummonerSpell_SummonerFlash_DisplayName' }, summonerSpellTwo: { rawDisplayName: 'GeneratedTip_SummonerSpell_SummonerTeleport_DisplayName' } } },
+      { riotId: 'Lunita#LAS', riotIdGameName: 'Lunita', championName: 'Ahri', rawChampionName: 'game_character_displayname_Ahri', team: 'CHAOS', level: 8, isDead: false, position: '', scores: { kills: 1, deaths: 3, assists: 0, creepScore: 100 }, items: [{ itemID: 1056, count: 1, price: 400, slot: 0 }] },
+    ],
+    events: {
+      Events: [
+        { EventName: 'TurretKilled', EventTime: 700, TurretKilled: 'Turret_T2_L_03_A', KillerName: 'Minion_T100' },
+        { EventName: 'TurretKilled', EventTime: 800, TurretKilled: 'Turret_T1_C_05_A', KillerName: 'Lunita' },
+        { EventName: 'DragonKill', EventTime: 600, DragonType: 'Fire', KillerName: 'Kaiser' },
+        { EventName: 'BaronKill', EventTime: 1300, KillerName: 'Lunita' },
+        { EventName: 'DragonKill', EventTime: 900, DragonType: 'Water', KillerName: 'Desconocido' },
+      ],
+    },
+    gameData: { gameTime: 1320, gameMode: 'CLASSIC' },
+  };
+
+  it('resume jugadores, oro en objetos y objetivos por equipo', () => {
+    const live = parseLive(raw);
+    expect(live.players[0]).toMatchObject({ level: 9, dead: true, position: 'TOP', itemGold: 3450, spells: ['SummonerFlash', 'SummonerTeleport'] });
+    expect(live.players[0].items.map((i) => i.id)).toEqual([1054, 3071]); // ordenados por casilla
+    expect(live.players[1].position).toBeNull();
+    expect(live.active).toEqual({ gold: 812.4, level: 9 });
+    expect(live.teams.blue).toMatchObject({ kills: 3, gold: 3450, towers: 1, dragons: ['Fire'], barons: 0 });
+    // La torre T1 es azul: el punto es del rojo aunque el nombre del asesino no ayude.
+    expect(live.teams.red).toMatchObject({ kills: 1, gold: 400, towers: 1, dragons: [], barons: 1 });
+    expect(live.feed.map((e) => e.kind)).toEqual(['tower', 'tower', 'dragon', 'baron']);
+  });
+
+  it('la partida simulada es coherente y avanza con el reloj', () => {
+    const early = parseLive(demoGame(300));
+    const late = parseLive(demoGame(1790));
+    expect(early.players).toHaveLength(10);
+    expect(late.teams.blue.kills + late.teams.red.kills).toBeGreaterThan(early.teams.blue.kills + early.teams.red.kills);
+    expect(late.teams.blue.gold).toBeGreaterThan(early.teams.blue.gold);
+    expect(late.teams.blue.towers + late.teams.red.towers).toBe(11);
+    expect(late.teams.blue.dragons.length + late.teams.red.dragons.length).toBe(5);
+    expect(late.winnerTeam).toBeNull(); // nunca produce un resultado registrable
+    const kills = late.players.reduce((s, p) => s + p.k, 0);
+    const deaths = late.players.reduce((s, p) => s + p.d, 0);
+    expect(kills).toBe(deaths);
+    expect(demoClock(0, 0)).toBe(240);
+    expect(demoClock(0, 10000)).toBe(320);
+  });
+
+  it('la simulación se activa y se apaga sin tocar el estado real', async () => {
+    const { local } = fakeClient();
+    const bridge = createBridge({ local });
+    const state = async () => (await bridge.request({ pathname: '/bridge/state' })).body;
+    try {
+      expect((await state()).demo).toBe(false);
+      await bridge.request({ method: 'POST', pathname: '/bridge/demo', body: { on: true } });
+      const on = await state();
+      expect(on.demo).toBe(true);
+      expect(on.live.players).toHaveLength(10);
+      expect(bridge.state.live).toBeNull();
+      await bridge.request({ method: 'POST', pathname: '/bridge/demo', body: { on: false } });
+      expect((await state()).live).toBeNull();
+    } finally {
+      bridge.stop();
     }
   });
 });

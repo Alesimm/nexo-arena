@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
+import { demoClock, demoGame } from './demo.mjs';
 
 const IN_GAME = new Set(['GameStart', 'InProgress', 'Reconnect']);
 const POST_GAME = new Set(['WaitingForStats', 'PreEndOfGame', 'EndOfGame']);
@@ -94,22 +95,73 @@ export function parseHistory(game) {
   };
 }
 
-/** Datos en vivo (Live Client Data API, /liveclientdata/allgamedata). */
+const emptyTeam = () => ({ kills: 0, gold: 0, towers: 0, inhibs: 0, dragons: [], barons: 0, heralds: 0, grubs: 0 });
+const spellId = (s) => String(s?.rawDisplayName ?? '').match(/SummonerSpell_(\w+?)_DisplayName/)?.[1] ?? null;
+
+/**
+ * Datos en vivo (Live Client Data API, /liveclientdata/allgamedata).
+ * Todo lo que sale de aquí es lo mismo que el jugador ve en su marcador (TAB): no hay
+ * temporizadores de enemigos ni información oculta.
+ */
 export function parseLive(data) {
   if (!data || !Array.isArray(data.allPlayers)) return null;
-  const players = data.allPlayers.map((p) => ({
-    riotId: p.riotId ?? riotIdOf(p.riotIdGameName ?? p.summonerName, p.riotIdTagLine),
-    championName: p.championName,
-    rawChampion: p.rawChampionName,
-    team: p.team === 'CHAOS' ? 200 : 100,
-    bot: Boolean(p.isBot),
-    k: num(p.scores?.kills),
-    d: num(p.scores?.deaths),
-    a: num(p.scores?.assists),
-    cs: num(p.scores?.creepScore),
-  }));
+  const teams = { blue: emptyTeam(), red: emptyTeam() };
+  const side = (team) => (team === 200 ? teams.red : teams.blue);
+  const byName = new Map();
+  const players = data.allPlayers.map((p) => {
+    const team = p.team === 'CHAOS' ? 200 : 100;
+    const items = (Array.isArray(p.items) ? p.items : []).filter((i) => num(i.itemID)).map((i) => ({ id: i.itemID, count: num(i.count) ?? 1, price: num(i.price) ?? 0, slot: num(i.slot) ?? 0 }));
+    const itemGold = items.reduce((s, i) => s + i.price * i.count, 0);
+    const out = {
+      riotId: p.riotId ?? riotIdOf(p.riotIdGameName ?? p.summonerName, p.riotIdTagLine),
+      championName: p.championName,
+      rawChampion: p.rawChampionName,
+      team,
+      bot: Boolean(p.isBot),
+      k: num(p.scores?.kills),
+      d: num(p.scores?.deaths),
+      a: num(p.scores?.assists),
+      cs: num(p.scores?.creepScore),
+      level: num(p.level),
+      dead: Boolean(p.isDead),
+      position: typeof p.position === 'string' && p.position && p.position !== 'NONE' ? p.position : null,
+      wards: num(p.scores?.wardScore),
+      spells: [spellId(p.summonerSpells?.summonerSpellOne), spellId(p.summonerSpells?.summonerSpellTwo)].filter(Boolean),
+      items: items.sort((a, b) => a.slot - b.slot).map(({ id, count }) => ({ id, count })),
+      itemGold,
+    };
+    side(team).kills += out.k ?? 0;
+    side(team).gold += itemGold;
+    for (const n of [p.riotIdGameName, p.summonerName, out.riotId, out.riotId.split('#')[0]]) if (n) byName.set(String(n).toLowerCase(), team);
+    return out;
+  });
   const me = data.activePlayer?.riotId ?? riotIdOf(data.activePlayer?.riotIdGameName, data.activePlayer?.riotIdTagLine);
-  const end = (data.events?.Events ?? []).find((e) => e.EventName === 'GameEnd');
+  const events = Array.isArray(data.events?.Events) ? data.events.Events : [];
+  const feed = [];
+  for (const e of events) {
+    const killerTeam = byName.get(String(e.KillerName ?? '').toLowerCase());
+    // Las estructuras llevan su equipo en el nombre (T1 = azul, T2 = rojo): puntúa el contrario.
+    const structure = String(e.TurretKilled ?? e.InhibKilled ?? '');
+    const structureTeam = structure.includes('_T1_') ? 200 : structure.includes('_T2_') ? 100 : killerTeam;
+    let kind = null;
+    let team = killerTeam;
+    if (e.EventName === 'TurretKilled' && structureTeam) [kind, team] = ['tower', structureTeam];
+    else if (e.EventName === 'InhibKilled' && structureTeam) [kind, team] = ['inhib', structureTeam];
+    else if (e.EventName === 'DragonKill' && team) kind = 'dragon';
+    else if (e.EventName === 'BaronKill' && team) kind = 'baron';
+    else if (e.EventName === 'HeraldKill' && team) kind = 'herald';
+    else if (e.EventName === 'HordeKill' && team) kind = 'grub';
+    if (!kind) continue;
+    const t = side(team);
+    if (kind === 'tower') t.towers++;
+    else if (kind === 'inhib') t.inhibs++;
+    else if (kind === 'dragon') t.dragons.push(String(e.DragonType ?? ''));
+    else if (kind === 'baron') t.barons++;
+    else if (kind === 'herald') t.heralds++;
+    else t.grubs++;
+    if (kind !== 'grub') feed.push({ t: Math.round(num(e.EventTime) ?? 0), kind, team, detail: kind === 'dragon' ? String(e.DragonType ?? '') : undefined });
+  }
+  const end = events.find((e) => e.EventName === 'GameEnd');
   let winnerTeam = null;
   if (end && (end.Result === 'Win' || end.Result === 'Lose')) {
     // El resultado es relativo al jugador local: hay que saber en qué equipo está.
@@ -120,7 +172,10 @@ export function parseLive(data) {
     gameTime: num(data.gameData?.gameTime) ?? 0,
     gameMode: data.gameData?.gameMode,
     me: me || null,
+    active: data.activePlayer ? { gold: num(data.activePlayer.currentGold) ?? null, level: num(data.activePlayer.level) ?? null } : null,
     players,
+    teams,
+    feed: feed.slice(-8),
     winnerTeam,
   };
 }
@@ -376,11 +431,27 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
     }
   }
 
-  // Solo se sondea mientras la aplicación esté abierta y preguntando.
-  const timer = setInterval(() => {
-    if (Date.now() - lastPolledAt < 15000) void tick();
-  }, 2000);
+  // Solo se sondea mientras la aplicación esté abierta y preguntando, y al ritmo que hace falta:
+  // cada segundo en partida, más despacio en el cliente y casi nada con todo cerrado.
+  let timer = null;
+  let stopped = false;
+  const loop = async () => {
+    if (stopped) return;
+    if (Date.now() - lastPolledAt < 15000) await tick().catch(() => {});
+    if (stopped) return;
+    timer = setTimeout(loop, state.live ? 1000 : state.lcu.connected ? 2000 : 4000);
+    timer.unref?.();
+  };
+  timer = setTimeout(loop, 500);
   timer.unref?.();
+
+  // Partida simulada para previsualizar el panel en vivo y el overlay.
+  let demoStartedAt = null;
+  const snapshot = () => {
+    const base = { ...state, demo: false, riotKey: Boolean(readEnvKey(root)) };
+    if (demoStartedAt == null || state.live) return base;
+    return { ...base, demo: true, live: parseLive(demoGame(demoClock(demoStartedAt))) };
+  };
 
   /**
    * Atiende una petición ya interpretada. La usan tanto el servidor HTTP local como la app de
@@ -389,7 +460,11 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
   async function request({ method = 'GET', pathname, searchParams = new URLSearchParams(), body = null }) {
     if (pathname === '/bridge/state') {
       lastPolledAt = Date.now();
-      return { status: 200, body: { ...state, riotKey: Boolean(readEnvKey(root)) } };
+      return { status: 200, body: snapshot() };
+    }
+    if (pathname === '/bridge/demo' && method === 'POST') {
+      demoStartedAt = body?.on ? (demoStartedAt ?? Date.now()) : null;
+      return { status: 200, body: { demo: demoStartedAt != null } };
     }
     if (pathname === '/bridge/riot/profile') {
       const key = readEnvKey(root);
@@ -457,5 +532,14 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
     return true;
   }
 
-  return { handle, request, tick, state, stop: () => clearInterval(timer) };
+  return {
+    handle,
+    request,
+    tick,
+    state,
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+    },
+  };
 }

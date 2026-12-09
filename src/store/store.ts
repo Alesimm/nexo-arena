@@ -3,6 +3,8 @@ import { createBracket, sanitizeMatches } from '../core/bracket';
 import { uid } from '../core/rng';
 import { gameRatingDelta } from '../core/stats';
 import {
+  defaultSettings,
+  mergeSettings,
   skillToRating,
   type AppState,
   type CustomWheel,
@@ -26,7 +28,7 @@ const initial = (): AppState => ({
   pending: null,
   quizPacks: [],
   wheels: [],
-  settings: { groupName: 'Nuestra Grieta', region: 'LAS', locale: 'es_MX' },
+  settings: defaultSettings(),
 });
 
 function load(): AppState {
@@ -34,7 +36,7 @@ function load(): AppState {
     const raw = localStorage.getItem(KEY);
     if (!raw) return initial();
     const parsed = JSON.parse(raw) as AppState;
-    return { ...initial(), ...parsed, settings: { ...initial().settings, ...parsed.settings } };
+    return { ...initial(), ...parsed, settings: mergeSettings(parsed.settings) };
   } catch {
     return initial();
   }
@@ -53,6 +55,15 @@ export function setState(fn: (s: AppState) => AppState): void {
     // Sin almacenamiento disponible: la sesión sigue funcionando en memoria.
   }
   listeners.forEach((l) => l());
+}
+
+// La ventana principal y el overlay comparten los datos: lo que cambia una lo recibe la otra.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key !== KEY) return;
+    state = load();
+    listeners.forEach((l) => l());
+  });
 }
 
 const subscribe = (l: () => void) => {
@@ -271,7 +282,7 @@ export function importData(json: string): void {
   if (parsed.version !== 1 || !Array.isArray(parsed.players) || !Array.isArray(parsed.games)) {
     throw new Error('El archivo no es una copia de seguridad válida de Nexo Arena.');
   }
-  setState(() => ({ ...initial(), ...parsed }));
+  setState(() => ({ ...initial(), ...parsed, settings: mergeSettings(parsed.settings) }));
 }
 
 export function resetAll(): void {
