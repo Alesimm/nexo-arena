@@ -1,0 +1,145 @@
+import { useEffect, useState } from 'react';
+import { getState } from '../store/store';
+
+/**
+ * Data Dragon: la fuente oficial de Riot para datos y arte de campeones.
+ * No necesita clave de API y permite peticiones desde el navegador.
+ */
+const CDN = 'https://ddragon.leagueoflegends.com';
+
+export interface Champ {
+  id: string;
+  key: string;
+  name: string;
+  title: string;
+  blurb: string;
+  tags: string[];
+  partype: string;
+  info: { attack: number; defense: number; magic: number; difficulty: number };
+  stats: Record<string, number>;
+}
+
+export interface ChampData {
+  version: string;
+  list: Champ[];
+  byId: Record<string, Champ>;
+  byKey: Record<string, Champ>;
+}
+
+export interface ChampAbility {
+  name: string;
+  icon: string;
+  slot: 'P' | 'Q' | 'W' | 'E' | 'R';
+}
+
+export const TAG_LABEL: Record<string, string> = {
+  Fighter: 'Luchador',
+  Tank: 'Tanque',
+  Mage: 'Mago',
+  Assassin: 'Asesino',
+  Marksman: 'Tirador',
+  Support: 'Soporte',
+};
+
+/** Clases de Data Dragon que encajan con cada rol (aproximación para sorteos por rol). */
+export const ROLE_TAGS: Record<string, string[]> = {
+  TOP: ['Fighter', 'Tank'],
+  JUNGLE: ['Fighter', 'Assassin', 'Tank'],
+  MID: ['Mage', 'Assassin'],
+  ADC: ['Marksman'],
+  SUPPORT: ['Support'],
+};
+
+async function getJson<T>(url: string): Promise<T> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Data Dragon respondió ${res.status}`);
+  return (await res.json()) as T;
+}
+
+const cache = new Map<string, Promise<ChampData>>();
+
+export function loadChampions(locale = getState().settings.locale): Promise<ChampData> {
+  let p = cache.get(locale);
+  if (!p) {
+    p = (async () => {
+      const versions = await getJson<string[]>(`${CDN}/api/versions.json`);
+      const version = versions[0];
+      const raw = await getJson<{ data: Record<string, Champ> }>(`${CDN}/cdn/${version}/data/${locale}/champion.json`);
+      const list = Object.values(raw.data).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+      const byId: Record<string, Champ> = {};
+      const byKey: Record<string, Champ> = {};
+      for (const c of list) {
+        byId[c.id] = c;
+        byKey[c.key] = c;
+      }
+      return { version, list, byId, byKey };
+    })();
+    cache.set(locale, p);
+    p.catch(() => cache.delete(locale));
+  }
+  return p;
+}
+
+export interface ChampState {
+  data: ChampData | null;
+  error: string | null;
+}
+
+let shared: ChampState = { data: null, error: null };
+
+export function useChampions(): ChampState {
+  const [st, setSt] = useState<ChampState>(shared);
+  useEffect(() => {
+    if (shared.data) return;
+    let alive = true;
+    loadChampions()
+      .then((data) => {
+        shared = { data, error: null };
+        if (alive) setSt(shared);
+      })
+      .catch((e: Error) => {
+        if (alive) setSt({ data: null, error: e.message });
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return st;
+}
+
+let abilitiesCache: Promise<Record<string, ChampAbility[]>> | null = null;
+
+/** Habilidades de todos los campeones (archivo grande: solo se descarga al abrir ese minijuego). */
+export function loadAbilities(version: string, locale = getState().settings.locale): Promise<Record<string, ChampAbility[]>> {
+  abilitiesCache ??= getJson<{
+    data: Record<string, { spells: { name: string; image: { full: string } }[]; passive: { name: string; image: { full: string } } }>;
+  }>(`${CDN}/cdn/${version}/data/${locale}/championFull.json`).then((raw) => {
+    const out: Record<string, ChampAbility[]> = {};
+    const slots = ['Q', 'W', 'E', 'R'] as const;
+    for (const [id, c] of Object.entries(raw.data)) {
+      out[id] = [
+        { name: c.passive.name, icon: `${CDN}/cdn/${version}/img/passive/${c.passive.image.full}`, slot: 'P' },
+        ...c.spells.slice(0, 4).map((s, i) => ({ name: s.name, icon: `${CDN}/cdn/${version}/img/spell/${s.image.full}`, slot: slots[i] })),
+      ];
+    }
+    return out;
+  });
+  abilitiesCache.catch(() => (abilitiesCache = null));
+  return abilitiesCache;
+}
+
+export const img = {
+  square: (version: string, id: string) => `${CDN}/cdn/${version}/img/champion/${id}.png`,
+  splash: (id: string) => `${CDN}/cdn/img/champion/splash/${id}_0.jpg`,
+  loading: (id: string) => `${CDN}/cdn/img/champion/loading/${id}_0.jpg`,
+};
+
+/** Convierte el nombre interno que da el cliente en partida (p. ej. "game_character_displayname_Annie") en id. */
+export function champFromLive(data: ChampData, raw: string | undefined, display: string | undefined): Champ | undefined {
+  const tail = raw?.split('_').pop();
+  if (tail) {
+    const hit = data.byId[tail] ?? data.list.find((c) => c.id.toLowerCase() === tail.toLowerCase());
+    if (hit) return hit;
+  }
+  return display ? data.list.find((c) => c.name.toLowerCase() === display.toLowerCase()) : undefined;
+}

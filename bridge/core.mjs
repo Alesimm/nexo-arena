@@ -1,0 +1,461 @@
+// Puente local con League of Legends y con la API oficial de Riot.
+//
+// Qué hace:
+//  - Lee (solo lectura) el cliente de LoL que corre en ESTE PC: fase de la partida, si es
+//    personalizada, participantes en vivo y resultado al terminar.
+//  - Consulta la API oficial de Riot con tu clave, que se queda en este proceso y nunca llega
+//    al navegador (Riot prohíbe incluir la clave en el cliente).
+//
+// Qué no hace, a propósito: no lee memoria del juego, no inyecta nada, no pulsa botones ni
+// realiza acciones en tu nombre. Solo peticiones HTTP a 127.0.0.1, el patrón que Riot tolera.
+
+import fs from 'node:fs';
+import https from 'node:https';
+import path from 'node:path';
+
+const IN_GAME = new Set(['GameStart', 'InProgress', 'Reconnect']);
+const POST_GAME = new Set(['WaitingForStats', 'PreEndOfGame', 'EndOfGame']);
+
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+const riotIdOf = (name, tag) => (name ? (tag ? `${name}#${tag}` : String(name)) : '');
+
+// ───────────── Normalización de los tres orígenes del resultado ─────────────
+
+/** Bloque de fin de partida del cliente (/lol-end-of-game/v1/eog-stats-block). */
+export function parseEog(block) {
+  if (!block || !Array.isArray(block.teams) || block.teams.length < 2) return null;
+  const players = [];
+  let winnerTeam = null;
+  for (const team of block.teams) {
+    if (team.isWinningTeam) winnerTeam = team.teamId;
+    for (const p of team.players ?? []) {
+      const s = p.stats ?? {};
+      players.push({
+        riotId: riotIdOf(p.riotIdGameName ?? p.summonerName, p.riotIdTagLine),
+        puuid: p.puuid,
+        championKey: p.championId != null ? String(p.championId) : undefined,
+        championName: p.championName,
+        team: team.teamId,
+        bot: Boolean(p.botPlayer),
+        k: num(s.CHAMPIONS_KILLED),
+        d: num(s.NUM_DEATHS),
+        a: num(s.ASSISTS),
+        cs: num((s.MINIONS_KILLED ?? 0) + (s.NEUTRAL_MINIONS_KILLED ?? 0)),
+        gold: num(s.GOLD_EARNED),
+        damage: num(s.TOTAL_DAMAGE_DEALT_TO_CHAMPIONS),
+      });
+    }
+  }
+  if (winnerTeam == null || !players.length) return null;
+  return {
+    gameId: block.gameId != null ? String(block.gameId) : null,
+    source: 'eog',
+    isCustom: block.gameType === 'CUSTOM_GAME' ? true : undefined,
+    durationSec: num(block.gameLength),
+    earlySurrender: Boolean(block.gameEndedInEarlySurrender),
+    winnerTeam,
+    players,
+  };
+}
+
+/** Partida del historial local del cliente (/lol-match-history/v1/games/{id}). */
+export function parseHistory(game) {
+  if (!game || !Array.isArray(game.participants) || !game.participants.length) return null;
+  const idents = new Map((game.participantIdentities ?? []).map((i) => [i.participantId, i.player ?? {}]));
+  let winnerTeam = null;
+  for (const t of game.teams ?? []) if (t.win === 'Win' || t.win === true) winnerTeam = t.teamId;
+  const players = game.participants.map((p) => {
+    const who = idents.get(p.participantId) ?? {};
+    const s = p.stats ?? {};
+    if (winnerTeam == null && s.win) winnerTeam = p.teamId;
+    return {
+      riotId: riotIdOf(who.gameName ?? who.summonerName, who.tagLine),
+      puuid: who.puuid,
+      championKey: p.championId != null ? String(p.championId) : undefined,
+      team: p.teamId,
+      bot: false,
+      k: num(s.kills),
+      d: num(s.deaths),
+      a: num(s.assists),
+      cs: num((s.totalMinionsKilled ?? 0) + (s.neutralMinionsKilled ?? 0)),
+      gold: num(s.goldEarned),
+      damage: num(s.totalDamageDealtToChampions),
+    };
+  });
+  if (winnerTeam == null) return null;
+  return {
+    gameId: game.gameId != null ? String(game.gameId) : null,
+    source: 'history',
+    isCustom: game.gameType === 'CUSTOM_GAME' ? true : undefined,
+    durationSec: num(game.gameDuration),
+    earlySurrender: false,
+    winnerTeam,
+    players,
+  };
+}
+
+/** Datos en vivo (Live Client Data API, /liveclientdata/allgamedata). */
+export function parseLive(data) {
+  if (!data || !Array.isArray(data.allPlayers)) return null;
+  const players = data.allPlayers.map((p) => ({
+    riotId: p.riotId ?? riotIdOf(p.riotIdGameName ?? p.summonerName, p.riotIdTagLine),
+    championName: p.championName,
+    rawChampion: p.rawChampionName,
+    team: p.team === 'CHAOS' ? 200 : 100,
+    bot: Boolean(p.isBot),
+    k: num(p.scores?.kills),
+    d: num(p.scores?.deaths),
+    a: num(p.scores?.assists),
+    cs: num(p.scores?.creepScore),
+  }));
+  const me = data.activePlayer?.riotId ?? riotIdOf(data.activePlayer?.riotIdGameName, data.activePlayer?.riotIdTagLine);
+  const end = (data.events?.Events ?? []).find((e) => e.EventName === 'GameEnd');
+  let winnerTeam = null;
+  if (end && (end.Result === 'Win' || end.Result === 'Lose')) {
+    // El resultado es relativo al jugador local: hay que saber en qué equipo está.
+    const mine = players.find((p) => p.riotId && p.riotId === me)?.team;
+    if (mine) winnerTeam = end.Result === 'Win' ? mine : mine === 100 ? 200 : 100;
+  }
+  return {
+    gameTime: num(data.gameData?.gameTime) ?? 0,
+    gameMode: data.gameData?.gameMode,
+    me: me || null,
+    players,
+    winnerTeam,
+  };
+}
+
+// ───────────── Acceso local ─────────────
+
+function httpsJson({ host, port, pathname, headers, timeout = 1500, insecure = false }) {
+  return new Promise((resolve) => {
+    const req = https.request({ host, port, path: pathname, method: 'GET', headers, timeout, rejectUnauthorized: !insecure }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (body += c));
+      res.on('end', () => {
+        let json = null;
+        try {
+          json = body ? JSON.parse(body) : null;
+        } catch {
+          /* respuesta no JSON */
+        }
+        resolve({ status: res.statusCode ?? 0, json });
+      });
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve({ status: 0, json: null }));
+    req.end();
+  });
+}
+
+function findLockfile() {
+  const dirs = [process.env.LOL_PATH, 'C:/Riot Games/League of Legends', 'D:/Riot Games/League of Legends', '/Applications/League of Legends.app/Contents/LoL'];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    try {
+      const [, , port, password] = fs.readFileSync(path.join(dir, 'lockfile'), 'utf8').split(':');
+      if (port && password) return { port: Number(port), password };
+    } catch {
+      /* el cliente no está abierto en esta ruta */
+    }
+  }
+  return null;
+}
+
+/** Acceso real a las APIs locales. El certificado es autofirmado y solo se acepta para 127.0.0.1. */
+export const realLocal = {
+  async lcu(pathname) {
+    const lock = findLockfile();
+    if (!lock) return { status: 0, json: null };
+    const auth = Buffer.from(`riot:${lock.password}`).toString('base64');
+    return httpsJson({ host: '127.0.0.1', port: lock.port, pathname, headers: { Authorization: `Basic ${auth}` }, insecure: true });
+  },
+  live(pathname) {
+    return httpsJson({ host: '127.0.0.1', port: Number(process.env.LIVE_PORT ?? 2999), pathname, insecure: true, timeout: 1200 });
+  },
+};
+
+// ───────────── API oficial de Riot ─────────────
+
+const ROUTING = {
+  LAS: ['la2', 'americas'],
+  LAN: ['la1', 'americas'],
+  BR: ['br1', 'americas'],
+  NA: ['na1', 'americas'],
+  EUW: ['euw1', 'europe'],
+  EUNE: ['eun1', 'europe'],
+  TR: ['tr1', 'europe'],
+  ME: ['me1', 'europe'],
+  KR: ['kr', 'asia'],
+  JP: ['jp1', 'asia'],
+  OCE: ['oc1', 'sea'],
+  SEA: ['sg2', 'sea'],
+  TW: ['tw2', 'sea'],
+  VN: ['vn2', 'sea'],
+};
+
+function readEnvKey(root) {
+  if (process.env.RIOT_API_KEY) return process.env.RIOT_API_KEY.trim();
+  for (const file of ['.env.local', '.env']) {
+    try {
+      const m = fs.readFileSync(path.join(root, file), 'utf8').match(/^\s*RIOT_API_KEY\s*=\s*["']?([^"'\r\n#]+)/m);
+      if (m) return m[1].trim();
+    } catch {
+      /* sin archivo */
+    }
+  }
+  return null;
+}
+
+/** Guarda la clave en el archivo .env de la carpeta de datos (vacía = la quita). */
+function writeEnvKey(root, key) {
+  const file = path.join(root, '.env');
+  let lines = [];
+  try {
+    lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => l.trim() && !/^\s*RIOT_API_KEY\s*=/.test(l));
+  } catch {
+    /* todavía no existe */
+  }
+  if (key) lines.push(`RIOT_API_KEY=${key}`);
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(file, lines.length ? lines.join('\n') + '\n' : '');
+}
+
+async function riotProfile(key, riotId, region) {
+  const route = ROUTING[region];
+  if (!route) return { status: 400, body: { error: `Región desconocida: ${region}` } };
+  const [name, tag] = riotId.split('#');
+  if (!name || !tag) return { status: 400, body: { error: 'El Riot ID debe tener el formato Nombre#TAG.' } };
+  const [platform, cluster] = route;
+  const accountCluster = cluster === 'sea' ? 'asia' : cluster; // account-v1 no existe en "sea"
+  const call = async (host, pathname) => {
+    const res = await fetch(`https://${host}.api.riotgames.com${pathname}`, { headers: { 'X-Riot-Token': key } });
+    return { status: res.status, json: res.ok ? await res.json() : null };
+  };
+  const account = await call(accountCluster, `/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(name)}/${encodeURIComponent(tag)}`);
+  if (account.status === 404) return { status: 404, body: { error: 'No existe ninguna cuenta con ese Riot ID.' } };
+  if (account.status === 401 || account.status === 403) return { status: 502, body: { error: 'Riot rechazó la clave de API (caducada o sin permiso). Las claves de desarrollo duran 24 horas.' } };
+  if (account.status === 429) return { status: 429, body: { error: 'Límite de peticiones de Riot alcanzado. Espera un par de minutos.' } };
+  if (!account.json) return { status: 502, body: { error: `La API de Riot respondió ${account.status}.` } };
+  const puuid = account.json.puuid;
+  const [summoner, leagues, mastery, matchIds] = await Promise.all([
+    call(platform, `/lol/summoner/v4/summoners/by-puuid/${puuid}`),
+    call(platform, `/lol/league/v4/entries/by-puuid/${puuid}`),
+    call(platform, `/lol/champion-mastery/v4/champion-masteries/by-puuid/${puuid}/top?count=5`),
+    call(cluster, `/lol/match/v5/matches/by-puuid/${puuid}/ids?start=0&count=5`),
+  ]);
+  const matches = [];
+  for (const id of matchIds.json ?? []) {
+    const m = await call(cluster, `/lol/match/v5/matches/${id}`);
+    const me = m.json?.info?.participants?.find((p) => p.puuid === puuid);
+    if (me) {
+      matches.push({
+        id,
+        queueId: m.json.info.queueId,
+        mode: m.json.info.gameMode,
+        at: m.json.info.gameCreation,
+        durationSec: m.json.info.gameDuration,
+        championKey: String(me.championId),
+        win: Boolean(me.win),
+        k: me.kills,
+        d: me.deaths,
+        a: me.assists,
+      });
+    }
+  }
+  return {
+    status: 200,
+    body: {
+      riotId: `${account.json.gameName}#${account.json.tagLine}`,
+      level: summoner.json?.summonerLevel ?? null,
+      profileIconId: summoner.json?.profileIconId ?? null,
+      leagues: (leagues.json ?? []).map((l) => ({ queue: l.queueType, tier: l.tier, rank: l.rank, lp: l.leaguePoints, wins: l.wins, losses: l.losses })),
+      mastery: (mastery.json ?? []).map((m) => ({ championKey: String(m.championId), level: m.championLevel, points: m.championPoints })),
+      matches,
+    },
+  };
+}
+
+// ───────────── Máquina de estados + rutas HTTP ─────────────
+
+export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
+  const state = {
+    lcu: { connected: false, phase: 'None', isCustom: false, gameId: null, me: null },
+    live: null,
+    result: null,
+  };
+  let lastGame = null; // { gameId, isCustom, lastLive, historyTries }
+  let busy = false;
+  let lastPolledAt = 0;
+
+  async function tick() {
+    if (busy) return;
+    busy = true;
+    try {
+      const phaseRes = await local.lcu('/lol-gameflow/v1/gameflow-phase');
+      const connected = phaseRes.status === 200 && typeof phaseRes.json === 'string';
+      const phase = connected ? phaseRes.json : 'None';
+      state.lcu.connected = connected;
+      state.lcu.phase = phase;
+
+      if (connected && !state.lcu.me) {
+        const me = await local.lcu('/lol-summoner/v1/current-summoner');
+        if (me.status === 200 && me.json) state.lcu.me = riotIdOf(me.json.gameName ?? me.json.displayName, me.json.tagLine);
+      }
+      if (!connected) state.lcu.me = null;
+
+      if (connected && (IN_GAME.has(phase) || POST_GAME.has(phase) || phase === 'ChampSelect')) {
+        const session = await local.lcu('/lol-gameflow/v1/session');
+        const gd = session.json?.gameData;
+        if (gd) {
+          state.lcu.isCustom = Boolean(gd.isCustomGame);
+          state.lcu.gameId = gd.gameId ? String(gd.gameId) : state.lcu.gameId;
+        }
+        if (state.lcu.gameId && lastGame?.gameId !== state.lcu.gameId) {
+          lastGame = { gameId: state.lcu.gameId, isCustom: state.lcu.isCustom, lastLive: null, historyTries: 0 };
+        }
+      }
+
+      // En partida (o con el cliente cerrado durante la partida) se consulta la API en vivo.
+      if (IN_GAME.has(phase) || !connected) {
+        const live = await local.live('/liveclientdata/allgamedata');
+        const parsed = live.status === 200 ? parseLive(live.json) : null;
+        state.live = parsed;
+        if (parsed) {
+          lastGame ??= { gameId: null, isCustom: false, lastLive: null, historyTries: 0 };
+          lastGame.lastLive = parsed;
+        }
+      } else {
+        state.live = null;
+      }
+
+      const have = (gameId) => state.result && gameId && state.result.gameId === gameId;
+
+      // 1) Fuente principal: bloque de fin de partida.
+      if (POST_GAME.has(phase) && !have(state.lcu.gameId)) {
+        const eog = await local.lcu('/lol-end-of-game/v1/eog-stats-block');
+        const parsed = eog.status === 200 ? parseEog(eog.json) : null;
+        if (parsed) {
+          parsed.gameId ??= state.lcu.gameId;
+          parsed.isCustom ??= lastGame?.isCustom ?? state.lcu.isCustom;
+          state.result = { ...parsed, at: Date.now() };
+        }
+      }
+
+      // 2) Respaldo: historial local, cuando ya se salió de la pantalla de resultados.
+      if (connected && !IN_GAME.has(phase) && !POST_GAME.has(phase) && lastGame?.gameId && !have(lastGame.gameId) && lastGame.historyTries < 5) {
+        lastGame.historyTries++;
+        const hist = await local.lcu(`/lol-match-history/v1/games/${lastGame.gameId}`);
+        const parsed = hist.status === 200 ? parseHistory(hist.json) : null;
+        if (parsed) {
+          parsed.isCustom ??= lastGame.isCustom;
+          state.result = { ...parsed, at: Date.now() };
+        }
+      }
+
+      // 3) Último recurso: el evento GameEnd de la API en vivo (solo KDA y súbditos).
+      const ll = lastGame?.lastLive;
+      if (ll?.winnerTeam && !state.live && !have(lastGame.gameId) && !(state.result && state.result.source === 'live' && state.result.at > Date.now() - 600000)) {
+        if (!lastGame.gameId || lastGame.historyTries >= 5 || !connected) {
+          state.result = {
+            gameId: lastGame.gameId,
+            source: 'live',
+            isCustom: lastGame.isCustom || undefined,
+            durationSec: Math.round(ll.gameTime),
+            earlySurrender: false,
+            winnerTeam: ll.winnerTeam,
+            players: ll.players,
+            at: Date.now(),
+          };
+          lastGame.lastLive = null;
+        }
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  // Solo se sondea mientras la aplicación esté abierta y preguntando.
+  const timer = setInterval(() => {
+    if (Date.now() - lastPolledAt < 15000) void tick();
+  }, 2000);
+  timer.unref?.();
+
+  /**
+   * Atiende una petición ya interpretada. La usan tanto el servidor HTTP local como la app de
+   * escritorio (que no abre ningún puerto).
+   */
+  async function request({ method = 'GET', pathname, searchParams = new URLSearchParams(), body = null }) {
+    if (pathname === '/bridge/state') {
+      lastPolledAt = Date.now();
+      return { status: 200, body: { ...state, riotKey: Boolean(readEnvKey(root)) } };
+    }
+    if (pathname === '/bridge/riot/profile') {
+      const key = readEnvKey(root);
+      if (!key) return { status: 412, body: { error: 'No hay clave de API de Riot configurada.' } };
+      try {
+        return await riotProfile(key, searchParams.get('riotId') ?? '', searchParams.get('region') ?? 'LAS');
+      } catch {
+        return { status: 502, body: { error: 'No se pudo contactar con la API de Riot.' } };
+      }
+    }
+    if (pathname === '/bridge/riot/key' && method === 'POST') {
+      const key = typeof body?.key === 'string' ? body.key.trim() : null;
+      if (key === null) return { status: 400, body: { error: 'Falta la clave.' } };
+      if (key && !/^RGAPI-[0-9a-fA-F-]{20,60}$/.test(key)) return { status: 400, body: { error: 'La clave no tiene el formato de Riot (RGAPI-…).' } };
+      try {
+        writeEnvKey(root, key);
+        return { status: 200, body: { ok: true } };
+      } catch {
+        return { status: 500, body: { error: 'No se pudo guardar la clave en este equipo.' } };
+      }
+    }
+    return { status: 404, body: { error: 'Ruta desconocida.' } };
+  }
+
+  const send = (res, status, body) => {
+    res.statusCode = status;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(JSON.stringify(body));
+  };
+
+  const readBody = (req) =>
+    new Promise((resolve) => {
+      let raw = '';
+      req.on('data', (c) => {
+        raw += c;
+        if (raw.length > 4096) req.destroy();
+      });
+      req.on('end', () => {
+        try {
+          resolve(JSON.parse(raw));
+        } catch {
+          resolve(null);
+        }
+      });
+      req.on('error', () => resolve(null));
+    });
+
+  /** Adaptador HTTP. Devuelve true si la petición era del puente. */
+  async function handle(req, res) {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    if (!url.pathname.startsWith('/bridge/')) return false;
+    // Solo se atiende desde este mismo PC y desde la propia app (evita que otra web lea tu
+    // cliente o cambie tu clave).
+    const hostHeader = String(req.headers.host ?? '');
+    const host = hostHeader.replace(/:\d+$/, '');
+    const origin = req.headers.origin;
+    if ((host !== 'localhost' && host !== '127.0.0.1') || (origin && new URL(origin).host !== hostHeader)) {
+      send(res, 403, { error: 'El puente solo responde en este equipo.' });
+      return true;
+    }
+    const body = req.method === 'POST' ? await readBody(req) : null;
+    const out = await request({ method: req.method, pathname: url.pathname, searchParams: url.searchParams, body });
+    send(res, out.status, out.body);
+    return true;
+  }
+
+  return { handle, request, tick, state, stop: () => clearInterval(timer) };
+}

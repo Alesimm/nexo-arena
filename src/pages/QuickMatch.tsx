@@ -1,0 +1,237 @@
+import { useMemo, useState } from 'react';
+import { sidesFromDetection, useBridge } from '../bridge/client';
+import { sample } from '../core/rng';
+import { assignRoles, generateTeams, sortByRole, type GenPlayer } from '../core/teams';
+import type { GameSide, PendingMatch, Player } from '../core/types';
+import { TEAM_NAMES } from '../data/content';
+import { useChampions } from '../data/ddragon';
+import { recordGame, setPending, useApp } from '../store/store';
+import { Avatar, Celebration, PlayerPicker, playerName, VsBoard } from '../ui/bits';
+import { Btn, Empty, navigate, Panel } from '../ui/kit';
+import { LiveBanner } from '../ui/LiveBanner';
+import { ResultDialog } from '../ui/ResultDialog';
+import { defaultSetup, TeamSetup, type SetupOptions } from '../ui/TeamSetup';
+
+const CLOSERS = ['Bien jugado.', 'GG WP.', 'Así se cierra una partida.', 'El Nexo no se defendió solo.'];
+
+export const toGen = (p: Player): GenPlayer => ({ id: p.id, rating: p.rating, roles: p.roles });
+
+function build(players: Player[], o: SetupOptions): { pending: PendingMatch; bench: string[]; spread: number } {
+  const res = generateTeams(players.map(toGen), { teamCount: 2, teamSize: o.teamSize, balance: o.balance, roleSet: o.roleSet, roleMode: o.roleMode });
+  const names = o.teamSize === 1 ? res.teams.map((t) => playerName(players.find((p) => p.id === t.playerIds[0]))) : sample(TEAM_NAMES, 2);
+  const sides = res.teams.map((t, i) => ({ name: names[i], players: t.playerIds.map((playerId) => ({ playerId, role: t.roles[playerId] })) })) as [GameSide, GameSide];
+  return { pending: { teamSize: o.teamSize, gameMode: o.gameMode, sides, startedAt: Date.now() }, bench: res.bench, spread: res.spread };
+}
+
+export function QuickMatchPage() {
+  const app = useApp();
+  const bridge = useBridge();
+  const { data: champs } = useChampions();
+  const [setup, setSetup] = useState<SetupOptions>(defaultSetup);
+  const [selected, setSelected] = useState<string[]>(() => app.players.map((p) => p.id));
+  const [bench, setBench] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [swap, setSwap] = useState<string | null>(null);
+  const [reporting, setReporting] = useState(false);
+  const [finishedId, setFinishedId] = useState<string | null>(null);
+  const byId = useMemo(() => new Map(app.players.map((p) => [p.id, p])), [app.players]);
+  const pending = app.pending && !app.pending.tournamentId ? app.pending : null;
+  const need = setup.teamSize * 2;
+
+  const generate = () => {
+    try {
+      const out = build(app.players.filter((p) => selected.includes(p.id)), setup);
+      setPending(out.pending);
+      setBench(out.bench);
+      setError(null);
+      setSwap(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const fromClient = () => {
+    if (!bridge?.live) return;
+    const out = sidesFromDetection(bridge.live.players, app.players, champs);
+    const size = Math.max(out.sides[0].players.length, out.sides[1].players.length);
+    if (!size) {
+      setError('Ningún jugador de la partida en curso coincide con los Riot ID registrados.');
+      return;
+    }
+    setPending({ teamSize: size, gameMode: setup.gameMode, sides: out.sides, startedAt: Date.now() });
+    setError(out.unmatched.length ? `En la partida hay jugadores sin registrar en la app: ${out.unmatched.join(', ')}.` : null);
+  };
+
+  if (app.players.length < 2) {
+    return (
+      <Empty title="Faltan jugadores" action={<Btn kind="primary" onClick={() => navigate('jugadores')}>Ir a jugadores</Btn>}>
+        Hacen falta al menos dos jugadores para montar una partida.
+      </Empty>
+    );
+  }
+
+  if (pending) {
+    const clickPlayer = (id: string) => {
+      if (!swap) return setSwap(id);
+      if (swap !== id) {
+        // Se intercambian las posiciones: cada hueco conserva su rol.
+        const sides = pending.sides.map((s) => ({ ...s, players: s.players.map((sp) => (sp.playerId === swap ? { ...sp, playerId: id } : sp.playerId === id ? { ...sp, playerId: swap } : sp)) })) as [GameSide, GameSide];
+        setPending({ ...pending, sides });
+      }
+      setSwap(null);
+    };
+    const rerollRoles = () => {
+      const roleSet = [...new Set(pending.sides.flatMap((s) => s.players.map((sp) => sp.role).filter(Boolean) as string[]))];
+      const used = roleSet.length ? roleSet : setup.roleSet;
+      const sides = pending.sides.map((s) => {
+        const { roles } = assignRoles(s.players.map((sp) => toGen(byId.get(sp.playerId) ?? ({ id: sp.playerId, rating: 1000, roles: [] } as unknown as Player))), used, 'random');
+        const order = sortByRole(s.players.map((sp) => sp.playerId), roles, used);
+        return { ...s, players: order.map((playerId) => ({ playerId, role: roles[playerId] })) };
+      }) as [GameSide, GameSide];
+      setPending({ ...pending, sides });
+    };
+    const totals = pending.sides.map((s) => s.players.reduce((t, sp) => t + (byId.get(sp.playerId)?.rating ?? 1000), 0));
+
+    return (
+      <>
+        <header className="page-head">
+          <div>
+            <h1>
+              Partida {pending.teamSize}v{pending.teamSize}
+            </h1>
+            <p className="muted">
+              {pending.gameMode} · Diferencia de puntos entre equipos: {Math.abs(totals[0] - totals[1])}
+            </p>
+          </div>
+          <div className="row gap wrap">
+            <Btn onClick={() => setPending({ ...pending, sides: [pending.sides[1], pending.sides[0]] })}>Cambiar lados</Btn>
+            <Btn onClick={rerollRoles}>Sortear roles</Btn>
+            <Btn onClick={generate} disabled={selected.length < pending.teamSize * 2}>
+              Volver a sortear equipos
+            </Btn>
+          </div>
+        </header>
+        <LiveBanner />
+        {error && <div className="notice warn">{error}</div>}
+        <VsBoard sides={pending.sides} players={app.players} selected={swap} onPlayerClick={clickPlayer} />
+        <p className="muted center-text">{swap ? 'Ahora pulsa al jugador con el que quieres intercambiarlo.' : 'Pulsa dos jugadores para intercambiarlos de sitio.'}</p>
+        {bench.length > 0 && (
+          <p className="muted center-text">
+            En el banquillo: {bench.map((id) => playerName(byId.get(id))).join(', ')}
+          </p>
+        )}
+        <div className="row gap center">
+          <Btn kind="ghost" onClick={() => setPending(null)}>
+            Cancelar partida
+          </Btn>
+          <Btn kind="primary" onClick={() => setReporting(true)}>
+            Registrar resultado
+          </Btn>
+        </div>
+        {reporting && (
+          <ResultDialog
+            title="Resultado de la partida"
+            sides={pending.sides}
+            players={app.players}
+            onClose={() => setReporting(false)}
+            onSubmit={(r) => {
+              const id = recordGame({ teamSize: pending.teamSize, gameMode: pending.gameMode, sides: r.sides, winner: r.winner, durationMin: r.durationMin, mvpId: r.mvpId, source: r.source, externalId: r.externalId });
+              setReporting(false);
+              setFinishedId(id);
+            }}
+          />
+        )}
+      </>
+    );
+  }
+
+  const last = finishedId ? app.games.find((g) => g.id === finishedId) : null;
+  return (
+    <>
+      <header className="page-head">
+        <div>
+          <h1>Partida personalizada</h1>
+          <p className="muted">Elige quién juega, la modalidad y deja que la plataforma arme los equipos y sortee los roles.</p>
+        </div>
+      </header>
+      <LiveBanner />
+      {bridge?.live && (
+        <div className="notice live">
+          <div>
+            <strong>Hay una partida en curso en tu cliente</strong>
+            <span>Puedes montar los equipos tal y como están jugando ahora mismo.</span>
+          </div>
+          <Btn kind="primary" small onClick={fromClient}>
+            Crear desde el cliente
+          </Btn>
+        </div>
+      )}
+      <div className="grid-2 wide-left">
+        <Panel
+          title={`¿Quién juega? · ${selected.length} de ${app.players.length}`}
+          actions={
+            <>
+              <Btn small kind="ghost" onClick={() => setSelected(app.players.map((p) => p.id))}>
+                Todos
+              </Btn>
+              <Btn small kind="ghost" onClick={() => setSelected([])}>
+                Ninguno
+              </Btn>
+            </>
+          }
+        >
+          <PlayerPicker players={app.players} selected={selected} onChange={setSelected} />
+        </Panel>
+        <Panel title="Configuración">
+          <TeamSetup value={setup} onChange={setSetup} />
+          {error && <div className="notice warn">{error}</div>}
+          <p className="muted">
+            {selected.length < need
+              ? `Faltan ${need - selected.length} jugadores para un ${setup.teamSize}v${setup.teamSize}.`
+              : selected.length > need
+                ? `Sobran ${selected.length - need}: irán al banquillo por sorteo.`
+                : 'Jugadores justos para la modalidad.'}
+          </p>
+          <Btn kind="primary" disabled={selected.length < need} onClick={generate}>
+            Generar equipos
+          </Btn>
+        </Panel>
+      </div>
+
+      {last && (
+        <Celebration
+          tone={last.winner === 0 ? 'blue' : 'red'}
+          kicker="Victoria"
+          title={last.sides[last.winner].name}
+          onClose={() => setFinishedId(null)}
+          actions={
+            <>
+              <Btn onClick={() => setFinishedId(null)}>Nuevos equipos</Btn>
+              <Btn
+                kind="primary"
+                onClick={() => {
+                  setPending({ teamSize: last.teamSize, gameMode: last.gameMode, startedAt: Date.now(), sides: last.sides.map((s) => ({ name: s.name, players: s.players.map((sp) => ({ playerId: sp.playerId, role: sp.role })) })) as [GameSide, GameSide] });
+                  setFinishedId(null);
+                }}
+              >
+                Revancha
+              </Btn>
+            </>
+          }
+        >
+          <div className="celebration-players">
+            {last.sides[last.winner].players.map((sp) => (
+              <span key={sp.playerId}>
+                <Avatar player={byId.get(sp.playerId)} size={48} />
+                <strong>{playerName(byId.get(sp.playerId))}</strong>
+                <small className="up">+{last.ratingDelta[sp.playerId] ?? 0} pts</small>
+              </span>
+            ))}
+          </div>
+          {last.mvpId && <p className="mvp-line">MVP: {playerName(byId.get(last.mvpId))}</p>}
+          <p className="muted">{CLOSERS[last.playedAt % CLOSERS.length]}</p>
+        </Celebration>
+      )}
+    </>
+  );
+}

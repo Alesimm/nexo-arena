@@ -1,0 +1,204 @@
+// Modelo de dominio. Todo gira en torno a partidas personalizadas de League of Legends.
+
+export const ROLES = ['TOP', 'JUNGLE', 'MID', 'ADC', 'SUPPORT'] as const;
+export type Role = (typeof ROLES)[number];
+
+export const ROLE_LABEL: Record<string, string> = {
+  TOP: 'Top',
+  JUNGLE: 'Jungla',
+  MID: 'Mid',
+  ADC: 'ADC',
+  SUPPORT: 'Support',
+};
+
+/** Roles en juego por defecto según el tamaño del equipo. En menos de 5v5 son editables. */
+export const DEFAULT_ROLE_SET: Record<number, string[]> = {
+  1: ['MID'],
+  2: ['ADC', 'SUPPORT'],
+  3: ['TOP', 'JUNGLE', 'MID'],
+  4: ['TOP', 'JUNGLE', 'MID', 'ADC'],
+  5: ['TOP', 'JUNGLE', 'MID', 'ADC', 'SUPPORT'],
+};
+
+export const REGIONS = ['LAS', 'LAN', 'BR', 'NA', 'EUW', 'EUNE', 'TR', 'ME', 'KR', 'JP', 'OCE', 'SEA', 'TW', 'VN'] as const;
+
+export const GAME_MODES = [
+  'Grieta del Invocador',
+  'ARAM',
+  'Selección a ciegas',
+  'Reclutamiento de torneo',
+  'Todos al azar',
+  '1v1 Abismo de los Lamentos',
+  'Personalizado',
+] as const;
+
+export type Avatar = { kind: 'champion'; championId: string } | { kind: 'emblem'; hue: number };
+
+export interface Player {
+  id: string;
+  /** Nombre de usuario dentro de la plataforma. */
+  username: string;
+  /** Apodo con el que lo conoce el grupo. */
+  nickname: string;
+  /** Riot ID completo: Nombre#TAG. */
+  riotId: string;
+  region: string;
+  avatar: Avatar;
+  favoriteChampions: string[];
+  /** Roles habituales en orden de preferencia. */
+  roles: Role[];
+  /** Nivel de habilidad interno (1-10) asignado por el grupo. */
+  skill: number;
+  /** Puntuación interna tipo Elo; arranca según `skill` y se mueve con los resultados. */
+  rating: number;
+  createdAt: number;
+}
+
+export interface SidePlayer {
+  playerId: string;
+  role?: string;
+  championId?: string;
+  k?: number;
+  d?: number;
+  a?: number;
+  cs?: number;
+  gold?: number;
+  damage?: number;
+}
+
+export interface GameSide {
+  teamId?: string;
+  name: string;
+  players: SidePlayer[];
+}
+
+export interface GameRecord {
+  id: string;
+  playedAt: number;
+  teamSize: number;
+  gameMode: string;
+  /** 0 = lado azul, 1 = lado rojo. */
+  sides: [GameSide, GameSide];
+  winner: 0 | 1;
+  durationMin?: number;
+  mvpId?: string;
+  tournamentId?: string;
+  matchId?: string;
+  source: 'manual' | 'live';
+  /** Id de la partida en el cliente de LoL cuando se importó (evita registrarla dos veces). */
+  externalId?: string;
+  /** Cambio de puntuación aplicado a cada jugador (para poder deshacerlo). */
+  ratingDelta: Record<string, number>;
+  notes?: string;
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  hue: number;
+  playerIds: string[];
+  roles: Record<string, string>;
+}
+
+export type Slot = { t: 'team'; id: string } | { t: 'bye' } | { t: 'w'; m: string } | { t: 'l'; m: string };
+
+export type BracketKind = 'W' | 'L' | 'GF' | '3P' | 'RR';
+
+export interface TMatch {
+  id: string;
+  bracket: BracketKind;
+  round: number;
+  index: number;
+  a: Slot;
+  b: Slot;
+  bestOf: number;
+  /** Id del equipo ganador de cada partida de la serie, en orden. */
+  wins: string[];
+  /** Partidas registradas (GameRecord) asociadas, en el mismo orden que `wins`. */
+  gameIds: string[];
+}
+
+export type TournamentFormat = 'single' | 'double' | 'roundrobin';
+
+export const FORMAT_LABEL: Record<TournamentFormat, string> = {
+  single: 'Eliminación directa',
+  double: 'Doble eliminación',
+  roundrobin: 'Liga (todos contra todos)',
+};
+
+export interface Tournament {
+  id: string;
+  name: string;
+  format: TournamentFormat;
+  teamSize: number;
+  bestOf: number;
+  finalBestOf: number;
+  thirdPlace: boolean;
+  doubleRound: boolean;
+  gameMode: string;
+  rules: string;
+  bannedChampions: string[];
+  restrictions: string[];
+  roleSet: string[];
+  teams: Team[];
+  matches: TMatch[];
+  /** predicciones[matchId][playerId] = teamId */
+  predictions: Record<string, Record<string, string>>;
+  createdAt: number;
+}
+
+/** Partida personalizada en preparación o en curso (aún sin resultado). */
+export interface PendingMatch {
+  teamSize: number;
+  gameMode: string;
+  sides: [GameSide, GameSide];
+  startedAt: number;
+  tournamentId?: string;
+  matchId?: string;
+}
+
+export interface QuizQuestion {
+  id: string;
+  prompt: string;
+  options: string[];
+  answer: number;
+  note?: string;
+}
+
+export interface QuizPack {
+  id: string;
+  name: string;
+  description: string;
+  questions: QuizQuestion[];
+  builtin?: boolean;
+}
+
+export interface WheelEntry {
+  label: string;
+  weight: number;
+}
+
+export interface CustomWheel {
+  id: string;
+  name: string;
+  entries: WheelEntry[];
+}
+
+export interface Settings {
+  groupName: string;
+  region: string;
+  locale: string;
+}
+
+export interface AppState {
+  version: 1;
+  players: Player[];
+  games: GameRecord[];
+  tournaments: Tournament[];
+  pending: PendingMatch | null;
+  quizPacks: QuizPack[];
+  wheels: CustomWheel[];
+  settings: Settings;
+}
+
+export const skillToRating = (skill: number) => 1000 + (skill - 5) * 80;
