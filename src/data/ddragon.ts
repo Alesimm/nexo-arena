@@ -132,6 +132,8 @@ export const img = {
   square: (version: string, id: string) => `${CDN}/cdn/${version}/img/champion/${id}.png`,
   splash: (id: string) => `${CDN}/cdn/img/champion/splash/${id}_0.jpg`,
   loading: (id: string) => `${CDN}/cdn/img/champion/loading/${id}_0.jpg`,
+  item: (version: string, id: number) => `${CDN}/cdn/${version}/img/item/${id}.png`,
+  spell: (version: string, id: string) => `${CDN}/cdn/${version}/img/spell/${id}.png`,
 };
 
 /** Convierte el nombre interno que da el cliente en partida (p. ej. "game_character_displayname_Annie") en id. */

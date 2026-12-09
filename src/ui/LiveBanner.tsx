@@ -18,7 +18,7 @@ export function LiveBanner({ action }: { action?: boolean }) {
       <div className="live-banner on">
         <span className="pulse" aria-hidden="true" />
         <div>
-          <strong>{lcu.isCustom ? 'Partida personalizada en curso' : 'Partida en curso'}</strong>
+          <strong>{bridge.demo ? 'Partida simulada' : lcu.isCustom ? 'Partida personalizada en curso' : 'Partida en curso'}</strong>
           <span>
             Minuto {clock(live.gameTime)} · {live.players.length} jugadores
           </span>
@@ -28,6 +28,11 @@ export function LiveBanner({ action }: { action?: boolean }) {
           <i>asesinatos</i>
           <b className="red">{kills(200)}</b>
         </span>
+        {action && (
+          <Btn kind="primary" small onClick={() => navigate('vivo')}>
+            Ver en vivo
+          </Btn>
+        )}
       </div>
     );
   }

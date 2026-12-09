@@ -17,6 +17,40 @@ export interface DetPlayer {
   damage?: number;
 }
 
+/** Jugador durante la partida: lo mismo que enseña el marcador del juego (TAB). */
+export interface LivePlayer extends DetPlayer {
+  level?: number;
+  dead?: boolean;
+  position?: string | null;
+  wards?: number;
+  spells?: string[];
+  items?: { id: number; count: number }[];
+  /** Valor de los objetos comprados: la base de la estimación de oro. */
+  itemGold?: number;
+}
+
+export interface TeamTotals {
+  kills: number;
+  gold: number;
+  towers: number;
+  inhibs: number;
+  dragons: string[];
+  barons: number;
+  heralds: number;
+  grubs: number;
+}
+
+export interface LiveGame {
+  gameTime: number;
+  gameMode?: string;
+  me: string | null;
+  active: { gold: number | null; level: number | null } | null;
+  players: LivePlayer[];
+  teams: { blue: TeamTotals; red: TeamTotals };
+  feed: { t: number; kind: 'tower' | 'inhib' | 'dragon' | 'baron' | 'herald'; team: number; detail?: string }[];
+  winnerTeam: number | null;
+}
+
 export interface DetResult {
   gameId: string | null;
   source: 'eog' | 'history' | 'live';
@@ -30,9 +64,11 @@ export interface DetResult {
 
 export interface BridgeState {
   lcu: { connected: boolean; phase: string; isCustom: boolean; gameId: string | null; me: string | null };
-  live: { gameTime: number; gameMode?: string; me: string | null; players: DetPlayer[]; winnerTeam: number | null } | null;
+  live: LiveGame | null;
   result: DetResult | null;
   riotKey: boolean;
+  /** La partida en vivo es la simulación de prueba, no una real. */
+  demo: boolean;
 }
 
 // Un único sondeo compartido por toda la app, activo solo mientras alguien lo usa.
@@ -54,15 +90,24 @@ async function poll() {
   }
 }
 
+// Ritmo del sondeo: cada segundo en partida, más espaciado en reposo o con la ventana oculta.
+let generation = 0;
+
+async function loop(mine: number) {
+  await poll();
+  if (mine !== generation) return;
+  timer = window.setTimeout(() => loop(mine), snapshot?.live ? 1000 : document.hidden ? 5000 : 3000);
+}
+
 function subscribe(cb: () => void) {
   subs.add(cb);
-  if (subs.size === 1) {
-    void poll();
-    timer = window.setInterval(poll, 3000);
-  }
+  if (subs.size === 1) void loop(++generation);
   return () => {
     subs.delete(cb);
-    if (!subs.size) window.clearInterval(timer);
+    if (!subs.size) {
+      generation++;
+      window.clearTimeout(timer);
+    }
   };
 }
 
@@ -161,6 +206,12 @@ export async function saveRiotKey(key: string): Promise<void> {
   const body = (await res.json().catch(() => null)) as { error?: string } | null;
   if (!res.ok) throw new Error(body?.error ?? 'No se pudo guardar la clave.');
   void poll();
+}
+
+/** Activa o detiene la partida simulada (para probar el panel en vivo y el overlay). */
+export async function setDemo(on: boolean): Promise<void> {
+  await fetch('/bridge/demo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) }).catch(() => null);
+  await poll();
 }
 
 export const PHASE_LABEL: Record<string, string> = {

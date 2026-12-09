@@ -1,8 +1,8 @@
 {
   "name": "nexo-arena",
   "private": true,
-  "version": "0.2.0",
-  "description": "Plataforma privada de partidas personalizadas, torneos y minijuegos de League of Legends para un grupo de amigos.",
+  "version": "0.3.0",
+  "description": "Plataforma privada de partidas personalizadas, torneos y marcador en vivo para League of Legends",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,7 +11,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "app": "vite build && electron .",
-    "dist": "npm run build && electron-builder --win portable --publish never"
+    "dist": "npm run build && electron-builder --win --publish never"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.1",
@@ -43,11 +43,23 @@
       "package.json"
     ],
     "win": {
-      "target": "portable",
+      "target": [
+        "portable",
+        "nsis"
+      ],
       "icon": "build/icon.png"
     },
     "portable": {
       "artifactName": "NexoArena-${version}.exe"
+    },
+    "electronLanguages": [
+      "es",
+      "es-419",
+      "en-US"
+    ],
+    "nsis": {
+      "artifactName": "NexoArena-Setup-${version}.exe",
+      "shortcutName": "Nexo Arena"
     }
   }
 }

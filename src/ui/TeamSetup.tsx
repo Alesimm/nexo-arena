@@ -1,5 +1,6 @@
 import { DEFAULT_ROLE_SET, GAME_MODES, ROLE_LABEL, ROLES } from '../core/types';
 import type { GenOptions } from '../core/teams';
+import { getState } from '../store/store';
 import { Chip, Field, RoleIcon, Segmented } from './kit';
 
 export interface SetupOptions {
@@ -10,7 +11,12 @@ export interface SetupOptions {
   gameMode: string;
 }
 
-export const defaultSetup = (): SetupOptions => ({ teamSize: 5, balance: 'balanced', roleMode: 'preference', roleSet: DEFAULT_ROLE_SET[5], gameMode: GAME_MODES[0] });
+/** Arranca con los valores que el grupo eligió en Ajustes → Partidas. */
+export const defaultSetup = (): SetupOptions => {
+  const m = getState().settings.match;
+  const teamSize = DEFAULT_ROLE_SET[m.teamSize] ? m.teamSize : 5;
+  return { teamSize, balance: m.balance, roleMode: m.roleMode, roleSet: DEFAULT_ROLE_SET[teamSize], gameMode: GAME_MODES.includes(m.gameMode as never) ? m.gameMode : GAME_MODES[0] };
+};
 
 /** Modalidad, equilibrio y roles: la misma configuración sirve para una partida suelta y para un torneo. */
 export function TeamSetup({ value, onChange }: { value: SetupOptions; onChange: (v: SetupOptions) => void }) {
