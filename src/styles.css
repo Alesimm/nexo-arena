@@ -334,7 +334,7 @@ button.vs-player:hover { border-color: var(--border-strong); background: rgba(25
 .rating-line .line { fill: none; stroke: var(--accent-hover); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .rating-line .cross { stroke: var(--border-strong); stroke-width: 1; }
 .rating-line .dot { fill: var(--accent-hover); stroke: var(--surface); stroke-width: 2; }
-.rating-line .value { fill: var(--text); font-size: 12px; font-weight: 600; }
+.rating-line .value { fill: var(--text); font-size: 12px; font-weight: 600; paint-order: stroke; stroke: var(--surface); stroke-width: 5px; stroke-linejoin: round; }
 .form { display: inline-flex; gap: 3px; }
 .form i { font-style: normal; font-size: 10px; font-weight: 650; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; }
 .form i.w { background: rgba(47, 191, 138, .16); color: #6fdcb3; }
