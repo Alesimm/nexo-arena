@@ -106,7 +106,7 @@ export interface BridgeDiagnostics {
 }
 
 export interface BridgeState {
-  lcu: { connected: boolean; phase: string; isCustom: boolean; gameId: string | null; me: string | null };
+  lcu: { connected: boolean; phase: string; isCustom: boolean; gameId: string | null; me: string | null; queueId?: number | null; queueName?: string | null };
   lobby: LobbyState | null;
   champSelect: ChampSelectState | null;
   live: LiveGame | null;

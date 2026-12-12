@@ -234,13 +234,19 @@ function setMode(next) {
   if (next !== 'compact') compactMoving = false;
   mode = next;
 
+  // Cerrar el panel solo cuando salimos del modo panel.
   if (next !== 'panel' && alive(panelWin)) {
     panelWin.hide();
     route(panelWin, '#/overlay/idle');
   }
-  if (next !== 'compact' && alive(compactWin)) {
-    compactWin.hide();
-    route(compactWin, '#/overlay/idle');
+
+  // El mini marcador NO se cierra al abrir el panel (evita parpadeo y lag al pulsar F9).
+  const keepCompact = config.enabled && config.autoShow && inGame && lolFocused;
+  if (next === 'hidden' || (next !== 'compact' && !keepCompact)) {
+    if (alive(compactWin)) {
+      compactWin.hide();
+      route(compactWin, '#/overlay/idle');
+    }
   }
 
   if (next === 'hidden') return;

@@ -19,6 +19,7 @@ export function BlitzBuildBoard({
   allyChamps = [],
   laneOpponent,
   mapId = 11,
+  queueName,
   position,
   gameTime,
   currentCs,
@@ -30,6 +31,7 @@ export function BlitzBuildBoard({
   allyChamps?: Champ[];
   laneOpponent?: Champ;
   mapId?: number;
+  queueName?: string | null;
   position?: string | null;
   gameTime?: number;
   currentCs?: number;
@@ -38,7 +40,7 @@ export function BlitzBuildBoard({
 }) {
   const { data: champs } = useChampions();
   const { data: meta, error } = useMetaData(champs?.version ?? null);
-  const [variantId, setVariantId] = useState<'meta' | 'counter' | 'alt'>('meta');
+  const [variantId, setVariantId] = useState<string>('meta');
   const [abilities, setAbilities] = useState<ChampAbility[] | null>(null);
   const version = champs?.version ?? null;
 
@@ -54,8 +56,8 @@ export function BlitzBuildBoard({
   }, [version, champ.id]);
 
   const variants = useMemo(
-    () => (meta ? recommendBuildVariants(champ, meta.items, enemyChamps, mapId, laneOpponent) : []),
-    [champ, meta, enemyChamps, mapId, laneOpponent],
+    () => (meta ? recommendBuildVariants(champ, meta.items, enemyChamps, mapId, laneOpponent, queueName) : []),
+    [champ, meta, enemyChamps, mapId, laneOpponent, queueName],
   );
   const active = variants.find((v) => v.id === variantId) ?? variants[0] ?? null;
   const plan = active?.plan ?? null;
@@ -91,7 +93,7 @@ export function BlitzBuildBoard({
               <strong>{champ.name}</strong>
               <span className="tag">{plan.archetype}</span>
               <span className="muted" style={{ fontSize: 12 }}>
-                Parche {version} · {mapId === 12 ? 'ARAM' : 'Grieta'}
+                Parche {version} · {queueName ?? (mapId === 12 ? 'ARAM' : 'Solo/Dúo')}
               </span>
             </div>
             <small className="muted">{active?.subtitle}</small>
@@ -305,7 +307,8 @@ export function BuildsPage() {
   const [champId, setChampId] = useState('LeeSin');
   const [rivalId, setRivalId] = useState<string>('');
   const [role, setRole] = useState<string>('JUNGLE');
-  const [mapId, setMapId] = useState<number>(11);
+  const [queueMode, setQueueMode] = useState<'Solo/Dúo' | 'Flexible' | 'ARAM'>('Solo/Dúo');
+  const mapId = queueMode === 'ARAM' ? 12 : 11;
 
   const champ = champs?.byId[champId] ?? champs?.list[0];
   const rival = rivalId ? champs?.byId[rivalId] : undefined;
@@ -321,6 +324,7 @@ export function BuildsPage() {
       enemyChamps={rival ? [rival] : []}
       laneOpponent={rival}
       mapId={mapId}
+      queueName={queueMode}
       position={POS_FOR_ROLE[role]}
       headerRight={
         <>
@@ -334,11 +338,12 @@ export function BuildsPage() {
             ))}
           </select>
           <Segmented
-            value={mapId}
-            onChange={setMapId}
+            value={queueMode}
+            onChange={setQueueMode}
             options={[
-              { value: 11, label: 'Grieta' },
-              { value: 12, label: 'ARAM' },
+              { value: 'Solo/Dúo', label: 'Solo/Dúo' },
+              { value: 'Flexible', label: 'Flex' },
+              { value: 'ARAM', label: 'ARAM' },
             ]}
           />
         </>

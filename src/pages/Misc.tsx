@@ -1,25 +1,41 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { fetchLcuMe, useBridge, type LcuMeProfile } from '../bridge/client';
 import { resolveBracket, tournamentChampion } from '../core/bracket';
 import { computeStats } from '../core/stats';
 import { FORMAT_LABEL } from '../core/types';
 import { img, useChampions } from '../data/ddragon';
 import { loadDemoPlayers, useApp } from '../store/store';
 import { Avatar, playerName, WinBar } from '../ui/bits';
-import { Btn, fmtDate, navigate, Panel, plural } from '../ui/kit';
+import { Btn, fmtDate, navigate, Panel, pct, plural } from '../ui/kit';
 import { LiveBanner } from '../ui/LiveBanner';
+
+const TIER_ES: Record<string, string> = {
+  IRON: 'Hierro',
+  BRONZE: 'Bronce',
+  SILVER: 'Plata',
+  GOLD: 'Oro',
+  PLATINUM: 'Platino',
+  EMERALD: 'Esmeralda',
+  DIAMOND: 'Diamante',
+  MASTER: 'Maestro',
+  GRANDMASTER: 'Gran Maestro',
+  CHALLENGER: 'Retador',
+};
 
 // ───────────────────────── Inicio ─────────────────────────
 
 const ACTIONS: { path: string; title: string; text: string; main?: boolean; icon: string }[] = [
-  { path: 'partida', title: 'Nueva partida', text: 'Arma equipos y sortea roles', main: true, icon: 'M5 4l10 10m-2 4 4-4m-1 6 4-4M19 4 9 14m2 4-4-4m1 6-4-4' },
-  { path: 'torneos/nuevo', title: 'Crear torneo', text: 'Cuadro, liga o doble eliminación', icon: 'M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 3 1.5 5 4 5m8-5h4c0 3-1.5 5-4 5m-4 3v4m-4 2h8' },
-  { path: 'ruletas', title: 'Ruletas y sorteos', text: 'Campeones, roles y retos al azar', icon: 'M12 3v18m9-9H3M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z' },
-  { path: 'minijuegos', title: 'Minijuegos', text: 'Trivia y retos entre partidas', icon: 'M7 8h10a5 5 0 0 1 5 5v2a3 3 0 0 1-5.5 1.7L15.5 15h-7l-1 1.7A3 3 0 0 1 2 15v-2a5 5 0 0 1 5-5z' },
+  { path: 'partida', title: 'Nueva partida', text: 'Arma equipos 5v5 y sortea roles', main: true, icon: 'M5 4l10 10m-2 4 4-4m-1 6 4-4M19 4 9 14m2 4-4-4m1 6-4-4' },
+  { path: 'builds', title: 'Builds y meta', text: 'Estilos, counters y orden de habilidades', icon: 'M12 2l3 7h7l-5.5 4.2 2 7-6.5-4.4-6.5 4.4 2-7L2 9h7z' },
+  { path: 'torneos/nuevo', title: 'Crear torneo 5v5', text: 'Cuadro, liga o doble eliminación', icon: 'M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 3 1.5 5 4 5m8-5h4c0 3-1.5 5-4 5m-4 3v4m-4 2h8' },
+  { path: 'ruletas', title: 'Ruleta principal', text: 'Equipos, roles y dado de primer pick', icon: 'M12 3v18m9-9H3M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z' },
 ];
 
 export function HomePage() {
   const app = useApp();
+  const bridge = useBridge();
   const { data: champs } = useChampions();
+  const [meProfile, setMeProfile] = useState<LcuMeProfile | null>(null);
   const stats = useMemo(() => computeStats(app.games, app.players), [app.games, app.players]);
   const byId = useMemo(() => new Map(app.players.map((p) => [p.id, p])), [app.players]);
   const top = app.players.slice().sort((a, b) => b.rating - a.rating).slice(0, 5);
@@ -28,6 +44,33 @@ export function HomePage() {
   const pending = app.pending;
   const leader = top[0];
   const art = leader?.avatar.kind === 'champion' ? leader.avatar.championId : leader?.favoriteChampions[0];
+
+  useEffect(() => {
+    if (!bridge?.lcu.connected) return;
+    let alive = true;
+    fetchLcuMe()
+      .then((p) => alive && setMeProfile(p))
+      .catch(() => null);
+    return () => {
+      alive = false;
+    };
+  }, [bridge?.lcu.connected]);
+
+  const recentMe = useMemo(() => {
+    if (!meProfile?.matches.length) return null;
+    const list = meProfile.matches;
+    const wins = list.filter((m) => m.win).length;
+    const k = list.reduce((s, m) => s + m.k, 0);
+    const d = list.reduce((s, m) => s + m.d, 0);
+    const a = list.reduce((s, m) => s + m.a, 0);
+    return { games: list.length, wins, wr: wins / list.length, kda: (k + a) / Math.max(1, d) };
+  }, [meProfile]);
+
+  const fmtRank = (q: LcuMeProfile['solo']) => {
+    if (!q) return 'Sin clasificar';
+    const apex = ['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(q.tier);
+    return `${TIER_ES[q.tier] ?? q.tier}${apex ? '' : ` ${q.rank}`} · ${q.lp} PL`;
+  };
   const steps = [
     { done: app.players.length >= 2, title: 'Añade a tus amigos', text: 'Con nombre basta; el Riot ID y los roles se pueden completar después.', go: 'jugadores', cta: 'Añadir jugadores' },
     { done: app.games.length > 0, title: 'Juega la primera partida', text: 'Elige quién juega y la app reparte equipos parejos y roles.', go: 'partida', cta: 'Nueva partida' },
@@ -60,6 +103,51 @@ export function HomePage() {
       </div>
 
       <LiveBanner action />
+
+      {meProfile && (
+        <section className="home-lol-card">
+          <div className="row gap center-y">
+            {meProfile.profileIconId != null && champs?.version ? (
+              <img src={img.profileIcon(champs.version, meProfile.profileIconId)} width={56} height={56} alt="" style={{ borderRadius: 12, border: '1px solid var(--border-strong)' }} />
+            ) : (
+              <span className="brand-mark" style={{ width: 56, height: 56 }} />
+            )}
+            <div>
+              <span className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '.06em' }}>
+                Tu cuenta conectada
+              </span>
+              <h2 style={{ margin: '2px 0' }}>{meProfile.riotId || 'Invocador'}</h2>
+              <small className="muted">Nivel {meProfile.level ?? '—'}</small>
+            </div>
+          </div>
+          <div className="home-lol-stats">
+            <div>
+              <small className="muted">Solo / Dúo</small>
+              <strong>{fmtRank(meProfile.solo)}</strong>
+            </div>
+            <div>
+              <small className="muted">Flexible</small>
+              <strong>{fmtRank(meProfile.flex)}</strong>
+            </div>
+            {recentMe && (
+              <div>
+                <small className="muted">Últimas {recentMe.games} partidas</small>
+                <strong>
+                  {pct(recentMe.wr)} WR · {recentMe.kda.toFixed(2)} KDA
+                </strong>
+              </div>
+            )}
+          </div>
+          <div className="row gap-s">
+            <Btn small onClick={() => navigate('perfil')}>
+              Ver mi perfil
+            </Btn>
+            <Btn small kind="primary" onClick={() => navigate('builds')}>
+              Ver builds
+            </Btn>
+          </div>
+        </section>
+      )}
 
       {onboarding && (
         <Panel title="Primeros pasos" actions={app.players.length === 0 && <Btn small onClick={loadDemoPlayers}>Probar con 10 jugadores de ejemplo</Btn>}>

@@ -201,8 +201,10 @@ describe('asistente de builds, composición y meta', () => {
       mkItem(3153, 'Hoja del Rey Arruinado', 3200, ['Damage', 'AttackSpeed']),
       mkItem(3072, 'Sanguinaria', 3400, ['Damage']),
     ];
-    const variants = recommendBuildVariants(jinx, items, [aatrox], 11, aatrox);
-    expect(variants.map((v) => v.id)).toEqual(['meta', 'counter', 'alt']);
+    const variants = recommendBuildVariants(jinx, items, [aatrox], 11, aatrox, 'Solo/Dúo');
+    expect(variants.length).toBeGreaterThanOrEqual(4);
+    expect(variants[0].id).toBe('meta');
+    expect(variants[1].id).toBe('counter');
     expect(variants[1].plan.core.some((c) => c.item.id === 3033)).toBe(true);
 
     const tips = analyzeMatchup(jinx, aatrox, [aatrox], 11);

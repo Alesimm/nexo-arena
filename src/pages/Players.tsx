@@ -5,7 +5,7 @@ import { REGIONS, ROLE_LABEL, ROLES, type Avatar as AvatarT, type GameRecord, ty
 import { img, TAG_LABEL, useChampions } from '../data/ddragon';
 import { deleteGame, deletePlayer, loadDemoPlayers, savePlayer, updateGame, useApp, type PlayerDraft } from '../store/store';
 import { Avatar, ChampIcon, ChampMulti, ChampSelect, playerName, RatingLine, WinBar } from '../ui/bits';
-import { Btn, cx, Empty, Field, fmtDate, Modal, navigate, Panel, pct, plural, RoleIcon, Segmented, Stat } from '../ui/kit';
+import { askConfirm, Btn, cx, Empty, Field, fmtDate, Modal, navigate, Panel, pct, plural, RoleIcon, Segmented, Stat } from '../ui/kit';
 import { ResultDialog } from '../ui/ResultDialog';
 
 const blank = (region: string): PlayerDraft => ({
@@ -396,10 +396,11 @@ export function PlayerProfilePage({ id }: { id: string }) {
           <Btn
             kind="danger"
             onClick={() => {
-              if (confirm(`¿Eliminar a ${playerName(player)}? Sus partidas seguirán en el historial.`)) {
+              void askConfirm(`¿Eliminar a ${playerName(player)}? Sus partidas seguirán en el historial.`, { title: 'Eliminar jugador', confirmLabel: 'Eliminar' }).then((ok) => {
+                if (!ok) return;
                 deletePlayer(player.id);
                 navigate('jugadores');
-              }
+              });
             }}
           >
             Eliminar
@@ -528,7 +529,7 @@ export function PlayerProfilePage({ id }: { id: string }) {
                   <Btn small kind="ghost" onClick={() => setEditGame(g)}>
                     Editar
                   </Btn>
-                  <button type="button" className="icon-btn" title="Eliminar partida" aria-label="Eliminar partida" onClick={() => confirm('¿Eliminar esta partida del historial? Se revertirán los puntos.') && deleteGame(g.id)}>
+                  <button type="button" className="icon-btn" title="Eliminar partida" aria-label="Eliminar partida" onClick={() => void askConfirm('¿Eliminar esta partida del historial? Se revertirán los puntos.', { title: 'Eliminar partida', confirmLabel: 'Eliminar' }).then((ok) => ok && deleteGame(g.id))}>
                     ✕
                   </button>
                 </li>

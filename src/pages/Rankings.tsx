@@ -3,7 +3,7 @@ import { computeStats, duoStats, headToHead, type PlayerStats } from '../core/st
 import type { GameRecord, Player } from '../core/types';
 import { deleteGame, updateGame, useApp } from '../store/store';
 import { Avatar, ChampIcon, playerName, WinBar } from '../ui/bits';
-import { Btn, cx, Empty, Field, fmtDate, navigate, Panel, pct, plural, Stat, Tabs } from '../ui/kit';
+import { askConfirm, Btn, cx, Empty, Field, fmtDate, navigate, Panel, pct, plural, Stat, Tabs } from '../ui/kit';
 import { ResultDialog } from '../ui/ResultDialog';
 
 type TabId = 'tabla' | 'comparar' | 'duos' | 'historial';
@@ -245,7 +245,7 @@ export function RankingsPage() {
                     <Btn small kind="ghost" onClick={() => setEditGame(g)}>
                       Editar
                     </Btn>
-                    <button type="button" className="icon-btn" title="Eliminar partida" aria-label="Eliminar partida" onClick={() => confirm('¿Eliminar esta partida? Se revertirán los puntos y, si es de un torneo, el marcador de la serie.') && deleteGame(g.id)}>
+                    <button type="button" className="icon-btn" title="Eliminar partida" aria-label="Eliminar partida" onClick={() => void askConfirm('¿Eliminar esta partida? Se revertirán los puntos y, si es de un torneo, el marcador de la serie.', { title: 'Eliminar partida', confirmLabel: 'Eliminar' }).then((ok) => ok && deleteGame(g.id))}>
                       ✕
                     </button>
                   </li>

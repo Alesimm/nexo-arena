@@ -225,6 +225,7 @@ export function LivePage() {
           enemyChamps={enemyChamps}
           laneOpponent={laneOpponent}
           mapId={mapId}
+          queueName={bridge.lcu.queueName}
           position={focusRow.p.position}
           gameTime={view.live.gameTime}
           currentCs={focusRow.p.cs}
@@ -441,6 +442,7 @@ export function OverlayPage({ mode }: { mode: string }) {
               enemyChamps={enemyChamps}
               laneOpponent={laneOpponent}
               mapId={mapId}
+              queueName={bridge?.lcu.queueName}
               position={focusRow.p.position}
               gameTime={view?.live.gameTime}
               currentCs={focusRow.p.cs}

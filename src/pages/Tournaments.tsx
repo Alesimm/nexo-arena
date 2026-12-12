@@ -6,7 +6,7 @@ import { FORMAT_LABEL, ROLE_LABEL, type GameSide, type Player, type Team, type T
 import { RESTRICTIONS, TEAM_NAMES } from '../data/content';
 import { createTournament, deleteTournament, reportSeriesGame, setPrediction, teamSide, undoSeriesGame, useApp } from '../store/store';
 import { Avatar, Celebration, ChampIcon, ChampMulti, PlayerPicker, playerName, VsBoard } from '../ui/bits';
-import { Btn, Chip, cx, Empty, Field, fmtDate, Modal, navigate, Panel, RoleIcon, Segmented, Tabs } from '../ui/kit';
+import { askConfirm, Btn, Chip, cx, Empty, Field, fmtDate, Modal, navigate, Panel, RoleIcon, Segmented, Tabs } from '../ui/kit';
 import { ResultDialog } from '../ui/ResultDialog';
 import { defaultSetup, TeamSetup, type SetupOptions } from '../ui/TeamSetup';
 import { TeamWheelDrawer } from '../ui/TeamWheel';
@@ -586,7 +586,7 @@ function SeriesDialog({ t, m, players, onClose, onDecided }: { t: Tournament; m:
       footer={
         <>
           {m.wins.length > 0 && (
-            <Btn kind="danger" onClick={() => confirm('¿Deshacer la última partida de esta serie? Si el cuadro ya avanzó, se limpiarán los resultados que dependían de ella.') && undoSeriesGame(t.id, m.id)}>
+            <Btn kind="danger" onClick={() => void askConfirm('¿Deshacer la última partida de esta serie? Si el cuadro ya avanzó, se limpiarán los resultados que dependían de ella.', { title: 'Deshacer partida', confirmLabel: 'Deshacer' }).then((ok) => ok && undoSeriesGame(t.id, m.id))}>
               Deshacer última partida
             </Btn>
           )}
@@ -760,10 +760,11 @@ export function TournamentPage({ id }: { id: string }) {
           <Btn
             kind="danger"
             onClick={() => {
-              if (confirm(`¿Eliminar el torneo «${t.name}»? Las partidas jugadas seguirán contando en las estadísticas.`)) {
+              void askConfirm(`¿Eliminar el torneo «${t.name}»? Las partidas jugadas seguirán contando en las estadísticas.`, { title: 'Eliminar torneo', confirmLabel: 'Eliminar' }).then((ok) => {
+                if (!ok) return;
                 deleteTournament(t.id);
                 navigate('torneos');
-              }
+              });
             }}
           >
             Eliminar

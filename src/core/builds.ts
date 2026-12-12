@@ -362,15 +362,16 @@ export function analyzeMatchup(myChamp: Champ, laneOpponent: Champ | undefined, 
 }
 
 export interface BuildVariant {
-  id: 'meta' | 'counter' | 'alt';
+  id: string;
   label: string;
   subtitle: string;
+  tag?: string;
   plan: BuildPlan;
 }
 
 /**
- * Genera 3 variantes de build (Meta del modo, Counter para esta partida y Alternativa)
- * usando objetos reales del parche actual.
+ * Genera 4+ variantes de build (Meta por cola, Letalidad/Explosión, Tanque/Supervivencia,
+ * Counter para esta partida y estilos alternativos) usando objetos reales del parche actual.
  */
 export function recommendBuildVariants(
   champ: Champ,
@@ -378,6 +379,7 @@ export function recommendBuildVariants(
   enemyChamps: Champ[],
   mapId = 11,
   laneOpponent?: Champ,
+  queueName?: string | null,
 ): BuildVariant[] {
   const base = recommendItems(champ, allItems, enemyChamps, mapId);
   const arch = archetypeOf(champ);
@@ -385,8 +387,9 @@ export function recommendBuildVariants(
   const healers = enemyChamps.filter((c) => HEAVY_HEALERS.has(c.id));
   const enemyComp = teamComposition(enemyChamps);
 
-  const rebuildForCore = (plan: BuildPlan, nextCore: ItemRec[]): BuildPlan => {
+  const rebuildForCore = (plan: BuildPlan, nextCore: ItemRec[], bootOverrideId?: number): BuildPlan => {
     const byId = new Map(allItems.map((it) => [it.id, it]));
+    const bootItem = bootOverrideId && byId.get(bootOverrideId) ? { item: byId.get(bootOverrideId)!, reason: plan.boots?.reason ?? 'Botas del estilo' } : plan.boots;
     const order: MetaItem[] = [];
     const pushComps = (it: MetaItem | undefined) => {
       if (!it) return;
@@ -397,22 +400,30 @@ export function recommendBuildVariants(
       order.push(it);
     };
     pushComps(nextCore[0]?.item);
-    if (plan.boots) {
+    if (bootItem) {
       const basic = byId.get(1001);
       if (basic) order.push(basic);
-      order.push(plan.boots.item);
+      order.push(bootItem.item);
     }
     pushComps(nextCore[1]?.item);
     const compSix = [
       ...(nextCore[0] ? [nextCore[0].item] : []),
-      ...(plan.boots ? [plan.boots.item] : []),
+      ...(bootItem ? [bootItem.item] : []),
       ...nextCore.slice(1).map((c) => c.item),
       ...plan.situational.slice(0, 2).map((s) => s.item),
     ].slice(0, 6);
-    return { ...plan, core: nextCore, buildOrder: order.slice(0, 10), completed: compSix };
+    return { ...plan, boots: bootItem, core: nextCore, buildOrder: order.slice(0, 10), completed: compSix };
   };
 
-  // Variante 1: Meta según modo (en ARAM prioriza sustain/maná/peleas constantes)
+  const makeStyle = (id: string, label: string, subtitle: string, ids: number[], tag?: string, bootId?: number): BuildVariant | null => {
+    const usedStyle = new Set<number>();
+    const items = pickByIdsOrScore(completed, ids, () => 1, 3, usedStyle).map((item) => ({ item, reason: subtitle }));
+    if (items.length < 2) return null;
+    return { id, label, subtitle, tag, plan: rebuildForCore(base, items, bootId) };
+  };
+
+  // Variante 1: Meta según cola/modo detectado (Solo/Dúo, Flexible, ARAM)
+  const queueTag = queueName || (mapId === 12 ? 'ARAM' : 'Solo/Dúo');
   let metaPlan = base;
   if (mapId === 12) {
     const usedAram = new Set<number>();
@@ -474,26 +485,52 @@ export function recommendBuildVariants(
   }
   const counterPlan: BuildPlan = rebuildForCore(base, counterCore);
 
-  // Variante 3: Alternativa (supervivencia para carries/magos, agresiva para tanques/luchadores)
-  const altUsed = new Set<number>();
-  const altIds: Record<ReturnType<typeof archetypeOf>, { ids: number[]; sub: string }> = {
-    marksman: { ids: [3153, 3085, 3072, 3026], sub: 'Velocidad de ataque y robo de vida' },
-    mage: { ids: [6653, 3157, 3116, 3135], sub: 'Daño sostenido y supervivencia' },
-    'assassin-ap': { ids: [3157, 3152, 3102, 3135], sub: 'Supervivencia en peleas de equipo' },
-    'assassin-ad': { ids: [6692, 3071, 6333, 3026], sub: 'Estilo luchador / supervivencia' },
-    tank: { ids: [3084, 3068, 3748, 3075], sub: 'Daño por vida máxima y presión' },
-    enchanter: { ids: [3107, 3222, 3190, 6616], sub: 'Máxima protección en equipo' },
-    fighter: { ids: [3153, 3748, 3071, 6333], sub: 'Duelo 1v1 y empuje dividido' },
+  // Variantes por estilo de juego (Letalidad, Tanque, Bruiser, Crítico, Efecto de impacto, DPS AP…)
+  const stylePresets: Record<ReturnType<typeof archetypeOf>, [string, string, string, number[], string, number?][]> = {
+    fighter: [
+      ['lethality', 'Letalidad / Explosión', 'Máximo burst contra objetivos blandos', [6692, 3142, 6694, 3814], 'Ofensiva', 3158],
+      ['tank', 'Tanque / Vanguardia', 'Aguante máximo para iniciar peleas', [3084, 3068, 3075, 3742, 3065], 'Tanque', 3047],
+      ['duelist', 'Duelo / Empuje dividido', 'Velocidad de ataque y robo de vida 1v1', [3153, 3078, 3748, 6333], '1v1', 3006],
+    ],
+    'assassin-ad': [
+      ['bruiser', 'Bruiser / Luchador', 'Más vida y aguante en peleas largas', [6692, 3071, 6333, 3053], 'Equilibrada', 3047],
+      ['crit', 'Crítico / Letalidad', 'Escala fuerte en late game', [6676, 3031, 3036, 3142], 'Late', 3006],
+      ['tank', 'Antibursts / Defensiva', 'Sobrevive iniciaciones enemigas', [3814, 6333, 3026, 3156], 'Segura', 3111],
+    ],
+    marksman: [
+      ['onhit', 'Efecto de impacto / Anti-Tanque', 'Derrite línea frontal y vida alta', [3153, 3124, 3091, 6672], 'Anti-Tanque', 3006],
+      ['lethality', 'Letalidad / Poke', 'Daño masivo con habilidades a distancia', [3142, 6676, 6694, 3814], 'Poke', 3158],
+      ['sustain', 'Supervivencia / Robo de vida', 'Aguante en peleas con asesinos', [3072, 3026, 3139, 3031], 'Segura', 3047],
+    ],
+    mage: [
+      ['dps', 'DPS / Anti-Tanques', 'Quemadura continua contra mucha vida', [6653, 3116, 3135, 3157], 'Anti-Tanque', 3020],
+      ['burst', 'Burst / Penetración', 'Borra objetivos blandos en un combo', [6655, 4645, 3089, 3135], 'Explosiva', 3020],
+      ['battlemage', 'Mago de batalla / Tanque AP', 'Vida extra y supervivencia en pelea', [6657, 3157, 3102, 3116], 'Defensiva', 3111],
+    ],
+    'assassin-ap': [
+      ['burst', 'AP Explosivo', 'Combo letal a objetivos sin RM', [4645, 3100, 3089, 3135], 'Burst', 3020],
+      ['bruiser-ap', 'Luchador AP / Vida', 'Sobrevive tras entrar en pelea', [6653, 3157, 3152, 3102], 'Supervivencia', 3111],
+    ],
+    tank: [
+      ['heartsteel', 'Vida máxima / Bruiser', 'Escala vida infinita y daño en área', [3084, 3083, 3748, 3068], 'Escala', 3047],
+      ['anti-ad', 'Full Armadura (Anti-AD)', 'Muro contra composiciones físicas', [3075, 3143, 3110, 3068], 'Anti-AD', 3047],
+      ['anti-ap', 'Full Resistencia Mágica (Anti-AP)', 'Anula magos y daño mágico', [2504, 3065, 4401, 3111], 'Anti-AP', 3111],
+    ],
+    enchanter: [
+      ['ap-poke', 'AP Daño / Poke', 'Presión agresiva en línea y daño extra', [6655, 4645, 3157, 3165], 'Agresiva', 3020],
+      ['tank-util', 'Utilidad / Tanque', 'Aguante para proteger al carry', [3190, 3107, 3222, 3075], 'Protección', 3158],
+    ],
   };
-  const altSpec = altIds[arch];
-  const altCore = pickByIdsOrScore(completed, altSpec.ids, () => 1, 3, altUsed).map((item) => ({ item, reason: altSpec.sub }));
-  const altPlan: BuildPlan = altCore.length ? rebuildForCore(base, altCore) : base;
 
-  return [
-    { id: 'meta', label: mapId === 12 ? 'Meta ARAM' : 'Meta Grieta', subtitle: 'Ruta más fiable del parche actual', plan: metaPlan },
-    { id: 'counter', label: 'Counter partida', subtitle: enemyChamps.length ? 'Adaptada a los rivales actuales' : 'Enfoque reactivo / defensivo', plan: counterPlan },
-    { id: 'alt', label: 'Alternativa', subtitle: altSpec.sub, plan: altPlan },
+  const out: BuildVariant[] = [
+    { id: 'meta', label: mapId === 12 ? 'Meta ARAM' : `Meta ${queueTag}`, subtitle: `Ruta principal recomendada en ${queueTag}`, tag: 'Meta', plan: metaPlan },
+    { id: 'counter', label: 'Counter partida', subtitle: enemyChamps.length ? 'Adaptada a los rivales actuales' : 'Enfoque reactivo / defensivo', tag: 'Counter', plan: counterPlan },
   ];
+  for (const [id, label, sub, ids, tag, bootId] of stylePresets[arch]) {
+    const v = makeStyle(id, label, sub, ids, tag, bootId);
+    if (v) out.push(v);
+  }
+  return out;
 }
 
 /** Selecciona la página oficial de runas y hechizos de Riot que mejor encaja con mapa y posición. */

@@ -7,7 +7,7 @@ import { HomePage, LEGAL_API } from './pages/Misc';
 import { useApp } from './store/store';
 import { applyTheme } from './theme';
 import { ChampDatalist } from './ui/bits';
-import { cx, navigate, useRoute } from './ui/kit';
+import { ConfirmHost, cx, navigate, useRoute } from './ui/kit';
 
 // Cada sección se descarga al abrirla: la ventana del overlay solo carga lo que necesita.
 const QuickMatchPage = lazy(() => import('./pages/QuickMatch').then((m) => ({ default: m.QuickMatchPage })));
@@ -153,6 +153,7 @@ function Shell({ route }: { route: string[] }) {
         <footer className="foot">{LEGAL_API}</footer>
       </main>
       <ChampDatalist />
+      <ConfirmHost />
     </div>
   );
 }

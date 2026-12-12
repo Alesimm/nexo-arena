@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from 'react';
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ');
 
@@ -196,4 +196,66 @@ export function RoleIcon({ role, size = 18 }: { role: string; size?: number }) {
 
 export function fmtDate(t: number): string {
   return new Date(t).toLocaleDateString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+// ───────── Diálogo de confirmación oscuro (reemplaza confirm() nativo de Windows) ─────────
+
+interface ConfirmReq {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger: boolean;
+  resolve: (ok: boolean) => void;
+}
+
+let confirmListener: ((req: ConfirmReq | null) => void) | null = null;
+
+export function askConfirm(message: string, opts?: { title?: string; confirmLabel?: string; danger?: boolean }): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (!confirmListener) {
+      resolve(window.confirm(message));
+      return;
+    }
+    confirmListener({
+      title: opts?.title ?? 'Confirmar acción',
+      message,
+      confirmLabel: opts?.confirmLabel ?? 'Confirmar',
+      danger: opts?.danger !== false,
+      resolve,
+    });
+  });
+}
+
+export function ConfirmHost() {
+  const [req, setReq] = useState<ConfirmReq | null>(null);
+  useEffect(() => {
+    confirmListener = setReq;
+    return () => {
+      confirmListener = null;
+    };
+  }, []);
+  if (!req) return null;
+  const finish = (ok: boolean) => {
+    const r = req;
+    setReq(null);
+    r.resolve(ok);
+  };
+  return (
+    <Modal
+      title={req.title}
+      onClose={() => finish(false)}
+      footer={
+        <>
+          <Btn kind="ghost" onClick={() => finish(false)}>
+            Cancelar
+          </Btn>
+          <Btn kind={req.danger ? 'danger' : 'primary'} onClick={() => finish(true)}>
+            {req.confirmLabel}
+          </Btn>
+        </>
+      }
+    >
+      <p className="confirm-msg">{req.message}</p>
+    </Modal>
+  );
 }

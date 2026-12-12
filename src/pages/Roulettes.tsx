@@ -5,7 +5,7 @@ import { CHALLENGES, COMPS, DICE_FACES, RESTRICTIONS, type CompChallenge } from 
 import { img, ROLE_TAGS, TAG_LABEL, useChampions, type Champ } from '../data/ddragon';
 import { deleteWheel, saveWheel, setPending, useApp } from '../store/store';
 import { Avatar, ChampIcon, ChampMulti, PlayerPicker, playerName, useReel, Wheel } from '../ui/bits';
-import { Btn, Chip, cx, Empty, Field, navigate, Panel, RoleIcon, Segmented, Tabs } from '../ui/kit';
+import { askConfirm, Btn, Chip, cx, Empty, Field, navigate, Panel, RoleIcon, Segmented, Tabs } from '../ui/kit';
 import { TeamWheelDrawer } from '../ui/TeamWheel';
 
 type TabId = 'equipos' | 'campeon' | 'rol' | 'draft' | 'restricciones' | 'dados' | 'compos' | 'propias';
@@ -16,8 +16,28 @@ function TeamRoulette() {
   const [teamSize, setTeamSize] = useState(5);
   const [roleMode, setRoleMode] = useState<'preference' | 'random' | 'none'>('preference');
   const [drawn, setDrawn] = useState<Team[] | null>(null);
+  const [firstPick, setFirstPick] = useState<{ team: string; side: 'blue' | 'red'; roll: number } | null>(null);
+  const [rollingDie, setRollingDie] = useState(false);
   const picked = useMemo(() => app.players.filter((p) => selected.includes(p.id)), [app.players, selected]);
   const need = teamSize * 2;
+
+  const rollFirstPick = () => {
+    if (rollingDie) return;
+    setRollingDie(true);
+    let ticks = 0;
+    const tA = drawn?.[0]?.name ?? 'Equipo Azul';
+    const tB = drawn?.[1]?.name ?? 'Equipo Rojo';
+    const id = window.setInterval(() => {
+      ticks++;
+      const n = Math.floor(cryptoRng() * 6) + 1;
+      const blue = n % 2 === 1;
+      setFirstPick({ team: blue ? tA : tB, side: blue ? 'blue' : 'red', roll: n });
+      if (ticks >= 12) {
+        window.clearInterval(id);
+        setRollingDie(false);
+      }
+    }, 80);
+  };
 
   if (app.players.length < 2) {
     return (
@@ -78,15 +98,28 @@ function TeamRoulette() {
 
       {selected.length >= need && (
         <Panel
-          title={`Sorteo en vivo (${teamSize}v${teamSize})`}
+          title={`Ruleta principal (${teamSize}v${teamSize} · Equipos y roles)`}
           actions={
-            drawn && (
-              <Btn kind="primary" onClick={playMatch}>
-                Jugar esta partida →
+            <div className="row gap-s wrap">
+              <Btn small onClick={rollFirstPick} disabled={rollingDie}>
+                {rollingDie ? 'Lanzando dado…' : '🎲 Dado: ¿quién elige primero?'}
               </Btn>
-            )
+              {drawn && (
+                <Btn kind="primary" onClick={playMatch}>
+                  Jugar esta partida →
+                </Btn>
+              )}
+            </div>
           }
         >
+          {firstPick && (
+            <div className={cx('first-pick-die', firstPick.side)}>
+              <span className="die-num">🎲 {firstPick.roll}</span>
+              <span>
+                <strong>{firstPick.team}</strong> elige primero (Lado azul / First Pick)
+              </span>
+            </div>
+          )}
           <TeamWheelDrawer
             players={picked}
             teamCount={2}
@@ -459,7 +492,7 @@ function CustomWheels() {
                 </Btn>
               </form>
             </Field>
-            <Btn kind="danger" small onClick={() => confirm(`¿Eliminar la ruleta «${wheel.name}»?`) && (deleteWheel(wheel.id), setActiveId(null))}>
+            <Btn kind="danger" small onClick={() => void askConfirm(`¿Eliminar la ruleta «${wheel.name}»?`, { title: 'Eliminar ruleta', confirmLabel: 'Eliminar' }).then((ok) => ok && (deleteWheel(wheel.id), setActiveId(null)))}>
               Eliminar ruleta
             </Btn>
           </div>
@@ -493,7 +526,7 @@ export function RoulettesPage() {
         value={tab}
         onChange={setTab}
         tabs={[
-          { id: 'equipos', label: 'Ruleta de equipos' },
+          { id: 'equipos', label: 'Ruleta principal' },
           { id: 'campeon', label: 'Campeón' },
           { id: 'rol', label: 'Rol' },
           { id: 'draft', label: 'Draft aleatorio' },

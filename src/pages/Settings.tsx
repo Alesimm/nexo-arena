@@ -5,7 +5,7 @@ import { useChampions } from '../data/ddragon';
 import { setOverlayMode, useDesktop } from '../desktop';
 import { exportData, importData, loadDemoPlayers, resetAll, saveSettings, useApp } from '../store/store';
 import { ACCENT_COLORS } from '../theme';
-import { Btn, cx, Field, navigate, Segmented, Stat, Switch } from '../ui/kit';
+import { askConfirm, Btn, cx, Field, navigate, Segmented, Stat, Switch } from '../ui/kit';
 import { LEGAL_API, LEGAL_LJJ } from './Misc';
 
 const SECTIONS = [
@@ -379,7 +379,7 @@ function Data() {
               const file = e.target.files?.[0];
               e.target.value = '';
               if (!file) return;
-              if (!confirm('Restaurar una copia reemplaza todos los datos actuales. ¿Continuar?')) return;
+              if (!(await askConfirm('Restaurar una copia reemplaza todos los datos actuales. ¿Continuar?', { title: 'Restaurar copia', confirmLabel: 'Restaurar' }))) return;
               try {
                 importData(await file.text());
                 setMsg('Copia restaurada.');
@@ -394,7 +394,7 @@ function Data() {
       <Group title="Datos de prueba y borrado">
         <div className="row gap wrap">
           <Btn onClick={loadDemoPlayers}>Añadir 10 jugadores de ejemplo</Btn>
-          <Btn kind="danger" onClick={() => confirm('Se borrarán todos los jugadores, partidas y torneos de este equipo. ¿Seguro?') && resetAll()}>
+          <Btn kind="danger" onClick={() => void askConfirm('Se borrarán todos los jugadores, partidas y torneos de este equipo. ¿Seguro?', { title: 'Borrar todos los datos', confirmLabel: 'Borrar todo' }).then((ok) => ok && resetAll())}>
             Borrar todos los datos
           </Btn>
         </div>

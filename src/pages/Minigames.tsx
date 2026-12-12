@@ -5,7 +5,7 @@ import { BUILTIN_PACKS } from '../data/content';
 import { img, loadAbilities, TAG_LABEL, useChampions, type Champ, type ChampData } from '../data/ddragon';
 import { deleteQuizPack, saveQuizPack, useApp } from '../store/store';
 import { Avatar, ChampIcon, PlayerPicker, playerName } from '../ui/bits';
-import { Btn, cx, Field, Modal, navigate, Panel, Segmented } from '../ui/kit';
+import { askConfirm, Btn, cx, Field, Modal, navigate, Panel, Segmented } from '../ui/kit';
 
 interface Question {
   kicker: string;
@@ -372,7 +372,7 @@ export function MinigamesPage() {
               {!p.builtin && (
                 <>
                   <Btn onClick={() => setEditing(p)}>Editar</Btn>
-                  <Btn kind="danger" onClick={() => confirm(`¿Eliminar «${p.name}»?`) && deleteQuizPack(p.id)}>
+                  <Btn kind="danger" onClick={() => void askConfirm(`¿Eliminar el pack «${p.name}»?`, { title: 'Eliminar pack', confirmLabel: 'Eliminar' }).then((ok) => ok && deleteQuizPack(p.id))}>
                     Eliminar
                   </Btn>
                 </>

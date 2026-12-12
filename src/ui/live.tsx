@@ -517,7 +517,7 @@ export function BuildAssistant({
 }) {
   const { data: champs } = useChampions();
   const { data: meta, error } = useMetaData(champs?.version ?? null);
-  const [variantId, setVariantId] = useState<'meta' | 'counter' | 'alt'>('meta');
+  const [variantId, setVariantId] = useState<string>('meta');
   const version = champs?.version ?? null;
   const variants = useMemo(() => (meta ? recommendBuildVariants(champ, meta.items, enemyChamps, mapId, laneOpponent) : []), [champ, meta, enemyChamps, mapId, laneOpponent]);
   const activeVariant = variants.find((v) => v.id === variantId) ?? variants[0] ?? null;

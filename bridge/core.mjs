@@ -548,7 +548,7 @@ const PROFILE_TTL = 5 * 60_000;
 
 export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
   const state = {
-    lcu: { connected: false, phase: 'None', isCustom: false, gameId: null, me: null },
+    lcu: { connected: false, phase: 'None', isCustom: false, gameId: null, me: null, queueId: null, queueName: null },
     lobby: null,
     champSelect: null,
     live: null,
@@ -598,6 +598,24 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
         if (gd) {
           state.lcu.isCustom = Boolean(gd.isCustomGame);
           state.lcu.gameId = gd.gameId ? String(gd.gameId) : state.lcu.gameId;
+          state.lcu.queueId = num(gd.queue?.id) ?? state.lcu.queueId;
+          const qid = state.lcu.queueId;
+          state.lcu.queueName =
+            state.lcu.isCustom
+              ? 'Personalizada'
+              : qid === 420
+                ? 'Solo/Dúo'
+                : qid === 440
+                  ? 'Flexible'
+                  : qid === 450
+                    ? 'ARAM'
+                    : qid === 1700
+                      ? 'Arena'
+                      : qid === 480 || qid === 490
+                        ? 'Rápida'
+                        : qid === 400 || qid === 430
+                          ? 'Normal'
+                          : null;
           for (const team of [gd.teamOne, gd.teamTwo]) {
             for (const p of Array.isArray(team) ? team : []) {
               const rid = riotIdOf(p?.riotIdGameName ?? p?.summonerName, p?.riotIdTagLine);
