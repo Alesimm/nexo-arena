@@ -219,6 +219,178 @@ export function recommendItems(champ: Champ, allItems: MetaItem[], enemyChamps: 
   };
 }
 
+/** Campeones con curación o robo de vida elevados frente a los que conviene Heridas Graves. */
+const HEAVY_HEALERS = new Set([
+  'Aatrox', 'Briar', 'DrMundo', 'Fiora', 'Irelia', 'Kayn', 'Maokai', 'Milio', 'Nami', 'Nasus',
+  'Olaf', 'RedKayn', 'Renekton', 'Senna', 'Sona', 'Soraka', 'Swain', 'Sylas', 'Trundle',
+  'Vladimir', 'Volibear', 'Warwick', 'Yuumi', 'Zac',
+]);
+
+export interface MatchupTip {
+  label: string;
+  detail: string;
+  tone: 'good' | 'warn' | 'info';
+}
+
+/** Analiza al rival directo y al equipo enemigo para ofrecer consejos de counter (estilo Blitz). */
+export function analyzeMatchup(myChamp: Champ, laneOpponent: Champ | undefined, enemyChamps: Champ[], mapId = 11): MatchupTip[] {
+  const tips: MatchupTip[] = [];
+  const enemyComp = teamComposition(enemyChamps);
+  const healers = enemyChamps.filter((c) => HEAVY_HEALERS.has(c.id));
+  const assassins = enemyChamps.filter((c) => c.tags.includes('Assassin'));
+
+  if (laneOpponent && mapId === 11) {
+    const myRange = myChamp.stats.attackrange ?? 150;
+    const oppRange = laneOpponent.stats.attackrange ?? 150;
+    if (myRange >= 400 && oppRange <= 225) {
+      tips.push({ label: `Ventaja de rango vs ${laneOpponent.name}`, detail: 'Castiga con básicos cuando se acerque a farmear y mantén distancia.', tone: 'good' });
+    } else if (myRange <= 225 && oppRange >= 400) {
+      tips.push({ label: `Rival a distancia (${laneOpponent.name})`, detail: 'Evita perder vida gratis en niveles 1–2; busca all-in cuando gaste sus habilidades.', tone: 'warn' });
+    }
+    if (laneOpponent.info.magic >= 7 && laneOpponent.info.attack <= 4) {
+      tips.push({ label: `Línea AP vs ${laneOpponent.name}`, detail: 'Una capa de Resistencia Mágica temprana reduce mucho su presión.', tone: 'info' });
+    } else if (laneOpponent.info.attack >= 7 && laneOpponent.info.magic <= 4) {
+      tips.push({ label: `Línea AD vs ${laneOpponent.name}`, detail: 'Botas Blindadas o armadura temprana mitigan sus intercambios.', tone: 'info' });
+    }
+  }
+
+  if (healers.length > 0) {
+    tips.push({
+      label: 'Alta curación rival',
+      detail: `${healers.map((h) => h.name).join(', ')}: prioriza Heridas Graves (800 oro) antes del 2.º objeto.`,
+      tone: 'warn',
+    });
+  }
+  if (enemyComp.tankCount >= 2) {
+    tips.push({
+      label: `${enemyComp.tankCount} tanques rivales`,
+      detail: 'Necesitarás penetración porcentual (Dominik / Vacío / Cuchilla Negra) en 3.º objeto.',
+      tone: 'warn',
+    });
+  }
+  if (assassins.length >= 2) {
+    tips.push({
+      label: 'Mucho burst / asesinos',
+      detail: `Cuidado con ${assassins.map((a) => a.name).join(', ')}: prioriza Zhonya, Ángel Guardián o Sterak.`,
+      tone: 'warn',
+    });
+  }
+  if (enemyComp.apPct >= 66) {
+    tips.push({ label: `Exceso de AP (${enemyComp.apPct}%)`, detail: 'Botas de Mercurio y un objeto de RM rinden el doble esta partida.', tone: 'info' });
+  } else if (enemyComp.adPct >= 66) {
+    tips.push({ label: `Exceso de AD (${enemyComp.adPct}%)`, detail: 'Botas Blindadas y armadura temprana frenan a todo el equipo rival.', tone: 'info' });
+  }
+  return tips.slice(0, 4);
+}
+
+export interface BuildVariant {
+  id: 'meta' | 'counter' | 'alt';
+  label: string;
+  subtitle: string;
+  plan: BuildPlan;
+}
+
+/**
+ * Genera 3 variantes de build (Meta del modo, Counter para esta partida y Alternativa)
+ * usando objetos reales del parche actual.
+ */
+export function recommendBuildVariants(
+  champ: Champ,
+  allItems: MetaItem[],
+  enemyChamps: Champ[],
+  mapId = 11,
+  laneOpponent?: Champ,
+): BuildVariant[] {
+  const base = recommendItems(champ, allItems, enemyChamps, mapId);
+  const arch = archetypeOf(champ);
+  const completed = allItems.filter((it) => isCompleted(it, mapId));
+  const healers = enemyChamps.filter((c) => HEAVY_HEALERS.has(c.id));
+  const enemyComp = teamComposition(enemyChamps);
+
+  // Variante 1: Meta según modo (en ARAM prioriza sustain/maná/peleas constantes)
+  let metaPlan = base;
+  if (mapId === 12) {
+    const usedAram = new Set<number>();
+    const aramIds: Record<ReturnType<typeof archetypeOf>, number[]> = {
+      marksman: [6672, 3031, 3072, 3094],
+      mage: [3118, 6653, 3089, 4645],
+      'assassin-ap': [3118, 4645, 3157, 3089],
+      'assassin-ad': [6697, 6692, 3142, 6694],
+      tank: [3084, 3083, 3068, 3075],
+      enchanter: [6617, 3107, 3504, 3222],
+      fighter: [6610, 3071, 3053, 6333],
+    };
+    const coreAram = pickByIdsOrScore(completed, aramIds[arch], () => 1, 3, usedAram).map((item) => ({ item, reason: 'Óptimo en peleas constantes de ARAM' }));
+    if (coreAram.length) metaPlan = { ...base, core: coreAram };
+  }
+
+  // Variante 2: Counter específica para los rivales de esta partida
+  const counterUsed = new Set<number>();
+  const counterCore: ItemRec[] = [];
+  if (base.core[0]) {
+    counterUsed.add(base.core[0].item.id);
+    counterCore.push(base.core[0]);
+  }
+  const pushCounter = (ids: number[], reason: string) => {
+    if (counterCore.length >= 3) return;
+    const hit = pickByIdsOrScore(completed, ids, () => 1, 1, counterUsed)[0];
+    if (hit) counterCore.push({ item: hit, reason });
+  };
+  if (healers.length > 0) {
+    pushCounter(
+      arch === 'mage' || arch === 'assassin-ap' || arch === 'enchanter' ? [3165] : arch === 'tank' ? [3075] : [3033, 6609],
+      `Counter a curación (${healers[0].name})`,
+    );
+  }
+  if (enemyComp.tankCount >= 2 || laneOpponent?.tags.includes('Tank')) {
+    pushCounter(
+      arch === 'mage' || arch === 'assassin-ap' ? [6653, 3135, 3137] : arch === 'marksman' ? [3036, 3153, 3033] : [3071, 3153, 3036],
+      'Counter a tanques y vida alta',
+    );
+  }
+  if (enemyComp.apPct >= 60 || (laneOpponent && laneOpponent.info.magic >= 7)) {
+    pushCounter(
+      arch === 'tank' ? [2504, 3065] : arch === 'mage' ? [3102, 3157] : [3156, 3091, 3139],
+      'Counter a daño mágico (AP)',
+    );
+  }
+  if (enemyComp.adPct >= 60 || (laneOpponent && laneOpponent.info.attack >= 7)) {
+    pushCounter(
+      arch === 'mage' || arch === 'assassin-ap' ? [3157] : arch === 'tank' ? [3075, 3143, 3110] : [6333, 3026],
+      'Counter a daño físico (AD)',
+    );
+  }
+  for (const c of base.core) {
+    if (counterCore.length >= 3) break;
+    if (!counterUsed.has(c.item.id)) {
+      counterUsed.add(c.item.id);
+      counterCore.push(c);
+    }
+  }
+  const counterPlan: BuildPlan = { ...base, core: counterCore };
+
+  // Variante 3: Alternativa (supervivencia para carries/magos, agresiva para tanques/luchadores)
+  const altUsed = new Set<number>();
+  const altIds: Record<ReturnType<typeof archetypeOf>, { ids: number[]; sub: string }> = {
+    marksman: { ids: [3153, 3085, 3072, 3026], sub: 'Velocidad de ataque y robo de vida' },
+    mage: { ids: [6653, 3157, 3116, 3135], sub: 'Daño sostenido y supervivencia' },
+    'assassin-ap': { ids: [3157, 3152, 3102, 3135], sub: 'Supervivencia en peleas de equipo' },
+    'assassin-ad': { ids: [6692, 3071, 6333, 3026], sub: 'Estilo luchador / supervivencia' },
+    tank: { ids: [3084, 3068, 3748, 3075], sub: 'Daño por vida máxima y presión' },
+    enchanter: { ids: [3107, 3222, 3190, 6616], sub: 'Máxima protección en equipo' },
+    fighter: { ids: [3153, 3748, 3071, 6333], sub: 'Duelo 1v1 y empuje dividido' },
+  };
+  const altSpec = altIds[arch];
+  const altCore = pickByIdsOrScore(completed, altSpec.ids, () => 1, 3, altUsed).map((item) => ({ item, reason: altSpec.sub }));
+  const altPlan: BuildPlan = { ...base, core: altCore.length ? altCore : base.core };
+
+  return [
+    { id: 'meta', label: mapId === 12 ? 'Meta ARAM' : 'Meta Grieta', subtitle: 'Ruta más fiable del parche actual', plan: metaPlan },
+    { id: 'counter', label: 'Counter partida', subtitle: enemyChamps.length ? 'Adaptada a los rivales actuales' : 'Enfoque reactivo / defensivo', plan: counterPlan },
+    { id: 'alt', label: 'Alternativa', subtitle: altSpec.sub, plan: altPlan },
+  ];
+}
+
 /** Selecciona la página oficial de runas y hechizos de Riot que mejor encaja con mapa y posición. */
 export function pickRuneRecommendation(recs: RuneRec[] | undefined, mapId = 11, position?: string | null): RuneRec | null {
   if (!recs?.length) return null;

@@ -11,6 +11,7 @@ import { cx, navigate, useRoute } from './ui/kit';
 
 // Cada sección se descarga al abrirla: la ventana del overlay solo carga lo que necesita.
 const QuickMatchPage = lazy(() => import('./pages/QuickMatch').then((m) => ({ default: m.QuickMatchPage })));
+const MyProfilePage = lazy(() => import('./pages/MyProfile').then((m) => ({ default: m.MyProfilePage })));
 const TournamentsPage = lazy(() => import('./pages/Tournaments').then((m) => ({ default: m.TournamentsPage })));
 const TournamentWizard = lazy(() => import('./pages/Tournaments').then((m) => ({ default: m.TournamentWizard })));
 const TournamentPage = lazy(() => import('./pages/Tournaments').then((m) => ({ default: m.TournamentPage })));
@@ -33,6 +34,7 @@ const NAV: { label: string; items: { path: string; label: string; icon: ReactNod
     items: [
       { path: '', label: 'Inicio', icon: icon(<path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z" />) },
       { path: 'vivo', label: 'En vivo', icon: icon(<path d="M3 12h4l3-8 4 16 3-8h4" />) },
+      { path: 'perfil', label: 'Mi perfil', icon: icon(<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 9c0-3.5 3.1-6 7-6s7 2.5 7 6" />) },
       { path: 'partida', label: 'Partida', icon: icon(<path d="M4 4l10 10M20 4 10 14M6 16l2 2M18 16l-2 2M4 20l3-3M20 20l-3-3" />) },
       { path: 'torneos', label: 'Torneos', icon: icon(<path d="M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 3 1.5 5 4 5m8-5h4c0 3-1.5 5-4 5m-4 3v4m-4 2h8" />) },
     ],
@@ -58,6 +60,8 @@ function page(route: string[]): ReactNode {
   switch (a) {
     case 'vivo':
       return <LivePage />;
+    case 'perfil':
+      return <MyProfilePage />;
     case 'partida':
       return <QuickMatchPage />;
     case 'torneos':

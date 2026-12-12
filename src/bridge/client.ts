@@ -254,6 +254,44 @@ export interface RiotRankInfo {
   wins: number;
   losses: number;
   winrate: number;
+  hotStreak?: boolean;
+  prevTier?: string | null;
+}
+
+export interface LcuMatchItem {
+  id: string;
+  at: number;
+  durationSec: number;
+  queueId: number;
+  mode: string;
+  championKey: string;
+  win: boolean;
+  k: number;
+  d: number;
+  a: number;
+  cs: number;
+  gold: number;
+  damage: number;
+  items: number[];
+}
+
+export interface LcuMeProfile {
+  source: 'lcu';
+  riotId: string;
+  puuid: string | null;
+  level: number | null;
+  profileIconId: number | null;
+  solo: RiotRankInfo | null;
+  flex: RiotRankInfo | null;
+  mastery: { championKey: string; level: number; points: number }[];
+  matches: LcuMatchItem[];
+}
+
+export async function fetchLcuMe(): Promise<LcuMeProfile> {
+  const res = await fetch('/bridge/lcu/me', { cache: 'no-store' });
+  const body = (await res.json().catch(() => null)) as (LcuMeProfile & { error?: string }) | null;
+  if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo leer tu perfil del cliente de LoL.');
+  return body;
 }
 
 export interface RiotAccountScout {
@@ -263,20 +301,21 @@ export interface RiotAccountScout {
   flex: RiotRankInfo | null;
   champMastery: { championKey: string; level: number; points: number } | null;
   topMastery: { championKey: string; level: number; points: number }[];
+  source?: 'lcu' | 'riot';
 }
 
 export async function scoutRiotAccounts(
-  players: { riotId: string; championKey?: string }[],
+  players: { riotId: string; championKey?: string; puuid?: string }[],
   region: string,
-): Promise<{ results: Record<string, RiotAccountScout>; partial?: boolean; warning?: string }> {
+): Promise<{ results: Record<string, RiotAccountScout>; partial?: boolean; warning?: string; source?: string }> {
   const res = await fetch('/bridge/riot/scout', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ players, region }),
   });
-  const body = (await res.json().catch(() => null)) as { results?: Record<string, RiotAccountScout>; partial?: boolean; warning?: string; error?: string } | null;
-  if (!res.ok || !body?.results) throw new Error(body?.error ?? 'No se pudieron consultar las cuentas de Riot.');
-  return { results: body.results, partial: body.partial, warning: body.warning };
+  const body = (await res.json().catch(() => null)) as { results?: Record<string, RiotAccountScout>; partial?: boolean; warning?: string; source?: string; error?: string } | null;
+  if (!res.ok || !body?.results) throw new Error(body?.error ?? 'No se pudieron consultar las cuentas.');
+  return { results: body.results, partial: body.partial, warning: body.warning, source: body.source };
 }
 
 /** Guarda (o borra, con cadena vacía) la clave de API en este equipo. */

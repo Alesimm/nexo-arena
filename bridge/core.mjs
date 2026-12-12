@@ -112,6 +112,73 @@ export function parseChampSelect(cs, session = null) {
   };
 }
 
+/** Parsea /lol-ranked/v1/current-ranked-stats o /lol-ranked/v1/ranked-stats/{puuid}. */
+export function parseLcuRanked(data) {
+  if (!data || typeof data !== 'object') return { solo: null, flex: null };
+  const rawList = Array.isArray(data.queues)
+    ? data.queues
+    : data.queueMap && typeof data.queueMap === 'object'
+      ? Object.values(data.queueMap)
+      : [];
+  const pick = (queueType) => {
+    const q = rawList.find((x) => x?.queueType === queueType);
+    if (!q || !q.tier || q.tier === 'NONE' || q.tier === 'UNRANKED') return null;
+    const wins = num(q.wins) ?? 0;
+    const losses = num(q.losses) ?? 0;
+    const games = wins + losses;
+    return {
+      tier: q.tier,
+      rank: q.division && q.division !== 'NA' ? q.division : '',
+      lp: num(q.leaguePoints) ?? 0,
+      wins,
+      losses,
+      winrate: games > 0 ? wins / games : 0,
+      hotStreak: Boolean(q.isHotStreak),
+      prevTier: q.previousSeasonEndTier && q.previousSeasonEndTier !== 'NONE' ? q.previousSeasonEndTier : null,
+    };
+  };
+  return { solo: pick('RANKED_SOLO_5x5'), flex: pick('RANKED_FLEX_SR') };
+}
+
+/** Parsea /lol-match-history/v1/products/lol/current-summoner/matches para la página Mi perfil. */
+export function parseLcuMatchList(data, myPuuid = null) {
+  const list = Array.isArray(data?.games?.games) ? data.games.games : Array.isArray(data?.games) ? data.games : [];
+  const out = [];
+  for (const g of list) {
+    const parts = Array.isArray(g.participants) ? g.participants : [];
+    const idents = Array.isArray(g.participantIdentities) ? g.participantIdentities : Array.isArray(g.identity) ? g.identity : [];
+    let me = null;
+    if (myPuuid) {
+      me = parts.find((p) => p.puuid === myPuuid);
+      if (!me) {
+        const pid = idents.find((i) => i?.player?.puuid === myPuuid)?.participantId;
+        if (pid != null) me = parts.find((p) => p.participantId === pid);
+      }
+    }
+    me ??= parts[0];
+    if (!me) continue;
+    const s = me.stats ?? {};
+    const items = [s.item0, s.item1, s.item2, s.item3, s.item4, s.item5, s.item6].filter((id) => typeof id === 'number' && id > 0);
+    out.push({
+      id: String(g.gameId ?? ''),
+      at: num(g.gameCreation) ?? Date.now(),
+      durationSec: num(g.gameDuration) ?? 0,
+      queueId: num(g.queueId) ?? 0,
+      mode: typeof g.gameMode === 'string' ? g.gameMode : 'CLASSIC',
+      championKey: me.championId != null ? String(me.championId) : '',
+      win: Boolean(s.win),
+      k: num(s.kills) ?? 0,
+      d: num(s.deaths) ?? 0,
+      a: num(s.assists) ?? 0,
+      cs: (num(s.totalMinionsKilled) ?? 0) + (num(s.neutralMinionsKilled) ?? 0),
+      gold: num(s.goldEarned) ?? 0,
+      damage: num(s.totalDamageDealtToChampions) ?? 0,
+      items,
+    });
+  }
+  return out;
+}
+
 /** Bloque de fin de partida del cliente (/lol-end-of-game/v1/eog-stats-block). */
 export function parseEog(block) {
   if (!block || !Array.isArray(block.teams) || block.teams.length < 2) return null;
@@ -490,6 +557,7 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
   const diagnostics = { lockfilePath: null, lcuLastOkAt: null, liveLastOkAt: null, lastError: null };
   const profileCache = new Map();
   const scoutCache = new Map();
+  const sessionPuuids = new Map(); // riotId (lower) -> puuid desde gameflow/lobby/champSelect
   let lastGame = null; // { gameId, isCustom, lastLive, historyTries }
   let busy = false;
   let lastPolledAt = 0;
@@ -515,6 +583,9 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
       if (connected && phase === 'Lobby') {
         const lob = await local.lcu('/lol-lobby/v2/lobby');
         state.lobby = lob.status === 200 ? parseLobby(lob.json) : null;
+        for (const p of state.lobby?.players ?? []) {
+          if (p.riotId && p.puuid) sessionPuuids.set(p.riotId.toLowerCase(), p.puuid);
+        }
       } else {
         state.lobby = null;
       }
@@ -527,6 +598,15 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
         if (gd) {
           state.lcu.isCustom = Boolean(gd.isCustomGame);
           state.lcu.gameId = gd.gameId ? String(gd.gameId) : state.lcu.gameId;
+          for (const team of [gd.teamOne, gd.teamTwo]) {
+            for (const p of Array.isArray(team) ? team : []) {
+              const rid = riotIdOf(p?.riotIdGameName ?? p?.summonerName, p?.riotIdTagLine);
+              if (rid && p?.puuid) {
+                sessionPuuids.set(rid.toLowerCase(), p.puuid);
+                sessionPuuids.set(rid.split('#')[0].toLowerCase(), p.puuid);
+              }
+            }
+          }
         }
         if (state.lcu.gameId && lastGame?.gameId !== state.lcu.gameId) {
           lastGame = { gameId: state.lcu.gameId, isCustom: state.lcu.isCustom, lastLive: null, historyTries: 0 };
@@ -636,16 +716,94 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
       demoStartedAt = body?.on ? (demoStartedAt ?? Date.now()) : null;
       return { status: 200, body: { demo: demoStartedAt != null } };
     }
+    if (pathname === '/bridge/lcu/me') {
+      const meRes = await local.lcu('/lol-summoner/v1/current-summoner');
+      if (meRes.status !== 200 || !meRes.json) {
+        return { status: 404, body: { error: 'Abre el cliente de League of Legends para cargar tu perfil automáticamente sin clave de API.' } };
+      }
+      const me = meRes.json;
+      const puuid = me.puuid ?? null;
+      const [rankedRes, masteryRes, historyRes] = await Promise.all([
+        local.lcu('/lol-ranked/v1/current-ranked-stats'),
+        local.lcu('/lol-champion-mastery/v1/local-player/champion-mastery'),
+        local.lcu('/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=19'),
+      ]);
+      const ranked = rankedRes.status === 200 ? parseLcuRanked(rankedRes.json) : { solo: null, flex: null };
+      const masteryList = Array.isArray(masteryRes.json) ? masteryRes.json : [];
+      const mastery = masteryList
+        .slice()
+        .sort((a, b) => (b.championPoints ?? 0) - (a.championPoints ?? 0))
+        .slice(0, 8)
+        .map((m) => ({ championKey: String(m.championId), level: num(m.championLevel) ?? 0, points: num(m.championPoints) ?? 0 }));
+      const matches = historyRes.status === 200 ? parseLcuMatchList(historyRes.json, puuid) : [];
+      return {
+        status: 200,
+        body: {
+          source: 'lcu',
+          riotId: riotIdOf(me.gameName ?? me.displayName, me.tagLine),
+          puuid,
+          level: num(me.summonerLevel) ?? null,
+          profileIconId: num(me.profileIconId) ?? null,
+          solo: ranked.solo,
+          flex: ranked.flex,
+          mastery,
+          matches,
+        },
+      };
+    }
     if (pathname === '/bridge/riot/scout' && method === 'POST') {
       const key = readEnvKey(root);
-      if (!key) return { status: 412, body: { error: 'Configura tu clave de API de Riot en Ajustes → Conexión para consultar cuentas públicas.' } };
       const region = typeof body?.region === 'string' && ROUTING[body.region] ? body.region : 'LAS';
       const list = Array.isArray(body?.players) ? body.players.slice(0, 10) : [];
       const results = {};
+      let usedLcu = false;
       let stopped = null;
+
+      // 1) Vía sin clave de API: si el cliente de LoL está abierto, consultamos /lol-ranked/v1/ranked-stats/{puuid}
+      //    usando los puuids que el propio cliente informó en gameflow/lobby/champSelect.
+      if (state.lcu.connected) {
+        await Promise.all(
+          list.map(async (item) => {
+            const rid = typeof item?.riotId === 'string' ? item.riotId.trim() : '';
+            if (!rid) return;
+            const low = rid.toLowerCase();
+            const puuid = item?.puuid || sessionPuuids.get(low) || sessionPuuids.get(low.split('#')[0]);
+            if (!puuid) return;
+            const cKey = `lcu:${puuid}`;
+            const hit = scoutCache.get(cKey);
+            if (hit && Date.now() - hit.at < PROFILE_TTL) {
+              results[low] = { ...hit.data, riotId: rid };
+              usedLcu = true;
+              return;
+            }
+            const r = await local.lcu(`/lol-ranked/v1/ranked-stats/${encodeURIComponent(puuid)}`);
+            if (r.status === 200 && r.json) {
+              const ranked = parseLcuRanked(r.json);
+              const entry = { riotId: rid, level: null, solo: ranked.solo, flex: ranked.flex, champMastery: null, topMastery: [], source: 'lcu' };
+              scoutCache.set(cKey, { at: Date.now(), data: entry });
+              results[low] = entry;
+              usedLcu = true;
+            }
+          }),
+        );
+      }
+
+      // 2) Respaldo / enriquecimiento con clave de API de Riot (maestría exacta + cuando LCU no trae puuid).
+      const remaining = key ? list.filter((item) => {
+        const rid = typeof item?.riotId === 'string' ? item.riotId.trim().toLowerCase() : '';
+        return rid.includes('#') && (!results[rid] || !results[rid].champMastery);
+      }) : [];
+
+      if (!key && !usedLcu) {
+        return {
+          status: 412,
+          body: { error: 'Abre el cliente de LoL (sin clave) o configura tu clave de Riot en Ajustes → Conexión para consultar cuentas públicas.' },
+        };
+      }
+
       // Consultas de 2 en 2 para respetar el límite de peticiones de Riot (20 req/s).
-      for (let i = 0; i < list.length; i += 2) {
-        const batch = list.slice(i, i + 2);
+      for (let i = 0; i < remaining.length; i += 2) {
+        const batch = remaining.slice(i, i + 2);
         const settled = await Promise.all(
           batch.map(async (item) => {
             const rid = typeof item?.riotId === 'string' ? item.riotId.trim() : '';
@@ -669,11 +827,11 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
             stopped = r.error;
             break;
           }
-          if (r.data) results[r.rid.toLowerCase()] = r.data;
+          if (r.data) results[r.rid.toLowerCase()] = { ...r.data, source: 'riot' };
         }
         if (stopped) break;
       }
-      if (stopped === 'key') {
+      if (stopped === 'key' && !usedLcu) {
         diagnostics.lastError = 'Clave de API de Riot rechazada (caducada o inválida).';
         return { status: 502, body: { error: diagnostics.lastError, results } };
       }
@@ -681,7 +839,7 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
         diagnostics.lastError = 'Límite temporal de Riot API alcanzado; mostrando resultados parciales.';
         return { status: 200, body: { results, partial: true, warning: diagnostics.lastError } };
       }
-      return { status: 200, body: { results, partial: false } };
+      return { status: 200, body: { results, partial: false, source: usedLcu && !key ? 'lcu' : 'riot' } };
     }
     if (pathname === '/bridge/riot/profile') {
       const key = readEnvKey(root);

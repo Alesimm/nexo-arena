@@ -64,17 +64,34 @@ export function LivePage() {
   const [scouting, setScouting] = useState(false);
   const [scoutMsg, setScoutMsg] = useState<string | null>(null);
 
-  const runScout = (players: { riotId: string; championKey?: string }[]) => {
+  const runScout = (players: { riotId: string; championKey?: string; puuid?: string }[]) => {
     setScouting(true);
     setScoutMsg(null);
     scoutRiotAccounts(players, app.settings.region)
       .then((res) => {
         setScouts(res.results);
-        setScoutMsg(res.warning ?? `Cuentas públicas analizadas: ${Object.keys(res.results).length}.`);
+        const via = res.source === 'lcu' ? 'vía cliente de LoL (sin clave de API)' : 'vía API de Riot';
+        setScoutMsg(res.warning ?? `Cuentas públicas analizadas (${Object.keys(res.results).length}) ${via}.`);
       })
       .catch((e: Error) => setScoutMsg(e.message))
       .finally(() => setScouting(false));
   };
+
+  // Auto-scouting sin clave de API al entrar en partida real cuando el cliente de LoL está abierto.
+  const autoKey = view && !view.demo && bridge?.lcu.connected ? `${bridge.lcu.gameId ?? 'live'}-${view.live.players.length}` : null;
+  const [autoDone, setAutoDone] = useState<string | null>(null);
+  useEffect(() => {
+    if (!autoKey || autoDone === autoKey || !view) return;
+    const list = view.pairs
+      .flatMap((p) => [p.blue, p.red])
+      .filter((r): r is NonNullable<typeof r> => Boolean(r && r.p.riotId))
+      .map((r) => ({ riotId: r.p.riotId, championKey: r.champ?.key }));
+    if (!list.length) return;
+    setAutoDone(autoKey);
+    scoutRiotAccounts(list, app.settings.region)
+      .then((res) => setScouts(res.results))
+      .catch(() => null);
+  }, [autoKey, autoDone, view, app.settings.region]);
 
   if (!bridge) {
     return (
@@ -91,7 +108,9 @@ export function LivePage() {
   }
 
   if (!view && bridge.champSelect) {
-    const csPlayers = [...bridge.champSelect.myTeam, ...bridge.champSelect.theirTeam].filter((m) => m.riotId.includes('#')).map((m) => ({ riotId: m.riotId, championKey: m.championKey }));
+    const csPlayers = [...bridge.champSelect.myTeam, ...bridge.champSelect.theirTeam]
+      .filter((m) => m.riotId || m.puuid)
+      .map((m) => ({ riotId: m.riotId, championKey: m.championKey, puuid: m.puuid }));
     return (
       <>
         <header className="page-head">
@@ -102,7 +121,7 @@ export function LivePage() {
           <div className="row gap wrap">
             {csPlayers.length > 0 && (
               <Btn onClick={() => runScout(csPlayers)} disabled={scouting}>
-                {scouting ? 'Analizando…' : 'Analizar cuentas (Riot)'}
+                {scouting ? 'Analizando…' : 'Analizar cuentas'}
               </Btn>
             )}
             {desktop && overlay.enabled && <Btn onClick={() => setOverlayMode('panel')}>Abrir overlay</Btn>}
@@ -160,11 +179,13 @@ export function LivePage() {
 
   const allRows = view.pairs.flatMap((p) => [p.blue, p.red]).filter((r): r is NonNullable<typeof r> => Boolean(r));
   const focusRow = view.me ?? allRows[0];
+  const focusPair = view.pairs.find((p) => p.blue === focusRow || p.red === focusRow);
+  const laneOpponent = focusPair ? (focusPair.blue === focusRow ? focusPair.red?.champ : focusPair.blue?.champ) : undefined;
   const myTeamId = focusRow?.p.team ?? 100;
   const allyChamps = allRows.filter((r) => r.p.team === myTeamId && r.champ).map((r) => r.champ as Champ);
   const enemyChamps = allRows.filter((r) => r.p.team !== myTeamId && r.champ).map((r) => r.champ as Champ);
   const mapId = view.live.gameMode === 'ARAM' ? 12 : 11;
-  const scoutInput = allRows.filter((r) => r.p.riotId.includes('#')).map((r) => ({ riotId: r.p.riotId, championKey: r.champ?.key }));
+  const scoutInput = allRows.filter((r) => r.p.riotId).map((r) => ({ riotId: r.p.riotId, championKey: r.champ?.key }));
 
   return (
     <>
@@ -178,7 +199,7 @@ export function LivePage() {
         <div className="row gap wrap">
           {!view.demo && scoutInput.length > 0 && (
             <Btn onClick={() => runScout(scoutInput)} disabled={scouting}>
-              {scouting ? 'Analizando…' : 'Analizar cuentas (Riot)'}
+              {scouting ? 'Analizando…' : 'Analizar cuentas'}
             </Btn>
           )}
           {desktop && overlay.enabled && <Btn onClick={() => setOverlayMode('panel')}>Abrir overlay</Btn>}
@@ -197,11 +218,12 @@ export function LivePage() {
       <MyTiles view={view} />
       <LiveBoard view={view} scouts={scouts} />
       {focusRow?.champ && (
-        <Panel title="Asistente de build y runas (estilo Blitz / Porofessor)">
+        <Panel title="Asistente de build, counters y runas (estilo Blitz / Porofessor)">
           <BuildAssistant
             champ={focusRow.champ}
             allyChamps={allyChamps}
             enemyChamps={enemyChamps}
+            laneOpponent={laneOpponent}
             mapId={mapId}
             position={focusRow.p.position}
             gameTime={view.live.gameTime}
@@ -291,11 +313,13 @@ export function OverlayPage({ mode }: { mode: string }) {
 
   const allRows = view ? view.pairs.flatMap((p) => [p.blue, p.red]).filter((r): r is NonNullable<typeof r> => Boolean(r)) : [];
   const focusRow = view?.me ?? allRows[0];
+  const focusPair = view?.pairs.find((p) => p.blue === focusRow || p.red === focusRow);
+  const laneOpponent = focusPair ? (focusPair.blue === focusRow ? focusPair.red?.champ : focusPair.blue?.champ) : undefined;
   const myTeamId = focusRow?.p.team ?? 100;
   const allyChamps = allRows.filter((r) => r.p.team === myTeamId && r.champ).map((r) => r.champ as Champ);
   const enemyChamps = allRows.filter((r) => r.p.team !== myTeamId && r.champ).map((r) => r.champ as Champ);
   const mapId = view?.live.gameMode === 'ARAM' ? 12 : 11;
-  const scoutInput = allRows.filter((r) => r.p.riotId.includes('#')).map((r) => ({ riotId: r.p.riotId, championKey: r.champ?.key }));
+  const scoutInput = allRows.filter((r) => r.p.riotId).map((r) => ({ riotId: r.p.riotId, championKey: r.champ?.key }));
 
   const runOverlayScout = () => {
     if (!scoutInput.length) return;
@@ -350,6 +374,7 @@ export function OverlayPage({ mode }: { mode: string }) {
               champ={focusRow.champ}
               allyChamps={allyChamps}
               enemyChamps={enemyChamps}
+              laneOpponent={laneOpponent}
               mapId={mapId}
               position={focusRow.p.position}
               gameTime={view?.live.gameTime}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { csBenchmark, pickRuneRecommendation, recommendItems, recommendMetaChampions, teamComposition } from '../src/core/builds';
+import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, recommendItems, recommendMetaChampions, teamComposition } from '../src/core/builds';
 import { clock, csPerMin, fmtGold, goldLead, killShare, lanePairs, winChance } from '../src/core/live';
 import { scoutPlayer } from '../src/core/scouting';
 import type { PlayerStats } from '../src/core/stats';
@@ -186,5 +186,27 @@ describe('asistente de builds, composición y meta', () => {
     expect(ahead?.target).toBe(8);
     const behind = csBenchmark('MID', 600, 50);
     expect(behind?.status).toBe('behind');
+  });
+
+  it('genera 3 variantes de build y detecta curadores rivales en analyzeMatchup', () => {
+    const jinx = { ...mkChamp('Jinx', '222', ['Marksman'], 9, 2, 2), stats: { attackrange: 525 } };
+    const aatrox = { ...mkChamp('Aatrox', '266', ['Fighter'], 8, 2, 6), stats: { attackrange: 175 } };
+    const items: MetaItem[] = [
+      mkItem(3006, 'Grebas de Berserker', 1100, ['Boots']),
+      mkItem(3047, 'Botas Blindadas', 1200, ['Boots', 'Armor']),
+      mkItem(6672, 'Mata-Kraken', 3100, ['Damage', 'AttackSpeed']),
+      mkItem(3031, 'Filo del Infinito', 3450, ['Damage', 'CriticalStrike']),
+      mkItem(3094, 'Cañón de Fuego Rápido', 2650, ['AttackSpeed', 'CriticalStrike']),
+      mkItem(3033, 'Recordatorio Letal', 3200, ['Damage', 'ArmorPenetration']),
+      mkItem(3153, 'Hoja del Rey Arruinado', 3200, ['Damage', 'AttackSpeed']),
+      mkItem(3072, 'Sanguinaria', 3400, ['Damage']),
+    ];
+    const variants = recommendBuildVariants(jinx, items, [aatrox], 11, aatrox);
+    expect(variants.map((v) => v.id)).toEqual(['meta', 'counter', 'alt']);
+    expect(variants[1].plan.core.some((c) => c.item.id === 3033)).toBe(true);
+
+    const tips = analyzeMatchup(jinx, aatrox, [aatrox], 11);
+    expect(tips.some((t) => t.label.includes('Ventaja de rango'))).toBe(true);
+    expect(tips.some((t) => t.label.includes('Alta curación'))).toBe(true);
   });
 });

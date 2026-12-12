@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createBridge, parseChampSelect, parseEog, parseHistory, parseLive, parseLobby } from '../bridge/core.mjs';
+import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby } from '../bridge/core.mjs';
 import { demoClock, demoGame } from '../bridge/demo.mjs';
 
 const eogBlock = {
@@ -72,7 +72,11 @@ function fakeClient() {
     async lcu(p) {
       if (!world.open) return { status: 0, json: null };
       if (p === '/lol-gameflow/v1/gameflow-phase') return { status: 200, json: world.phase };
-      if (p === '/lol-summoner/v1/current-summoner') return { status: 200, json: { gameName: 'Kaiser', tagLine: 'LAS' } };
+      if (p === '/lol-summoner/v1/current-summoner') return { status: 200, json: { gameName: 'Kaiser', tagLine: 'LAS', puuid: 'p1', summonerLevel: 180, profileIconId: 29 } };
+      if (p === '/lol-ranked/v1/current-ranked-stats') return { status: 200, json: { queues: [{ queueType: 'RANKED_SOLO_5x5', tier: 'EMERALD', division: 'II', leaguePoints: 64, wins: 30, losses: 20, isHotStreak: true }] } };
+      if (p.startsWith('/lol-ranked/v1/ranked-stats/')) return { status: 200, json: { queues: [{ queueType: 'RANKED_SOLO_5x5', tier: 'GOLD', division: 'I', leaguePoints: 45, wins: 12, losses: 8 }] } };
+      if (p === '/lol-champion-mastery/v1/local-player/champion-mastery') return { status: 200, json: [{ championId: 122, championLevel: 7, championPoints: 145000 }] };
+      if (p.startsWith('/lol-match-history/v1/products/lol/current-summoner/matches')) return { status: 200, json: { games: { games: [{ gameId: 99, gameCreation: 1700000000000, gameDuration: 1500, queueId: 420, gameMode: 'CLASSIC', participants: [{ puuid: 'p1', championId: 122, stats: { win: true, kills: 8, deaths: 2, assists: 5, totalMinionsKilled: 180, neutralMinionsKilled: 10, goldEarned: 13000, totalDamageDealtToChampions: 24000, item0: 3071, item1: 3047 } }] }] } } };
       if (p === '/lol-lobby/v2/lobby') return world.lobby ? { status: 200, json: world.lobby } : { status: 404, json: null };
       if (p === '/lol-champ-select/v1/session') return world.champSelect ? { status: 200, json: world.champSelect } : { status: 404, json: null };
       if (p === '/lol-gameflow/v1/session') return { status: 200, json: { gameData: { isCustomGame: world.custom, gameId: world.gameId } } };
@@ -384,6 +388,26 @@ describe('selección de campeones (ChampSelect LCU) y diagnóstico', () => {
 
       const noKey = await bridge.request({ method: 'POST', pathname: '/bridge/riot/scout', body: { region: 'LAS', players: [{ riotId: 'Kaiser#LAS' }] } });
       expect(noKey.status).toBe(412);
+
+      // Perfil personal LCU sin clave de API
+      const me = await bridge.request({ pathname: '/bridge/lcu/me' });
+      expect(me.status).toBe(200);
+      expect(me.body).toMatchObject({ riotId: 'Kaiser#LAS', level: 180, solo: { tier: 'EMERALD', rank: 'II', lp: 64, hotStreak: true } });
+      expect(me.body.mastery[0]).toMatchObject({ championKey: '122', level: 7, points: 145000 });
+      expect(me.body.matches[0]).toMatchObject({ id: '99', win: true, k: 8, d: 2, a: 5, cs: 190, items: [3071, 3047] });
+
+      // Scouting de oponente vía LCU usando puuid (sin clave de Riot)
+      const lcuScout = await bridge.request({
+        method: 'POST',
+        pathname: '/bridge/riot/scout',
+        body: { region: 'LAS', players: [{ riotId: 'Rival#LAS', puuid: 'p-rival' }] },
+      });
+      expect(lcuScout.status).toBe(200);
+      expect(lcuScout.body.source).toBe('lcu');
+      expect(lcuScout.body.results['rival#las'].solo).toMatchObject({ tier: 'GOLD', rank: 'I', lp: 45 });
+
+      expect(parseLcuRanked({ queues: [{ queueType: 'RANKED_SOLO_5x5', tier: 'NONE' }] }).solo).toBeNull();
+      expect(parseLcuMatchList(null)).toEqual([]);
     } finally {
       bridge.stop();
     }

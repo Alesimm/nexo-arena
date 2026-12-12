@@ -1,6 +1,6 @@
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { matchPlayer, useBridge, type BridgeState, type ChampSelectState, type LiveGame, type LivePlayer, type RiotAccountScout, type TeamTotals } from '../bridge/client';
-import { csBenchmark, pickRuneRecommendation, recommendItems, recommendMetaChampions, teamComposition } from '../core/builds';
+import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, recommendMetaChampions, teamComposition } from '../core/builds';
 import { clock, csPerMin, fmtGold, goldLead, killShare, LANE_ROLE, lanePairs, winChance, type LanePair } from '../core/live';
 import { scoutPlayer, type ScoutTag } from '../core/scouting';
 import { computeStats } from '../core/stats';
@@ -471,11 +471,12 @@ export function ChampSelectBoard({ cs, dense, scouts }: { cs: ChampSelectState; 
   );
 }
 
-/** Asistente estilo Blitz/Porofessor: build adaptada, runas oficiales del parche, CS objetivo y balance AD/AP. */
+/** Asistente estilo Blitz/Porofessor: múltiples builds, counters, runas oficiales, CS objetivo y balance AD/AP. */
 export function BuildAssistant({
   champ,
   enemyChamps,
   allyChamps,
+  laneOpponent,
   mapId = 11,
   position,
   gameTime,
@@ -484,6 +485,7 @@ export function BuildAssistant({
   champ: Champ;
   enemyChamps: Champ[];
   allyChamps: Champ[];
+  laneOpponent?: Champ;
   mapId?: number;
   position?: string | null;
   gameTime?: number;
@@ -491,8 +493,12 @@ export function BuildAssistant({
 }) {
   const { data: champs } = useChampions();
   const { data: meta, error } = useMetaData(champs?.version ?? null);
+  const [variantId, setVariantId] = useState<'meta' | 'counter' | 'alt'>('meta');
   const version = champs?.version ?? null;
-  const plan = useMemo(() => (meta ? recommendItems(champ, meta.items, enemyChamps, mapId) : null), [champ, meta, enemyChamps, mapId]);
+  const variants = useMemo(() => (meta ? recommendBuildVariants(champ, meta.items, enemyChamps, mapId, laneOpponent) : []), [champ, meta, enemyChamps, mapId, laneOpponent]);
+  const activeVariant = variants.find((v) => v.id === variantId) ?? variants[0] ?? null;
+  const plan = activeVariant?.plan ?? null;
+  const tips = useMemo(() => analyzeMatchup(champ, laneOpponent, enemyChamps, mapId), [champ, laneOpponent, enemyChamps, mapId]);
   const runeRec = useMemo(() => (meta ? pickRuneRecommendation(meta.recsByChampKey[champ.key], mapId, position) : null), [meta, champ.key, mapId, position]);
   const myComp = useMemo(() => teamComposition(allyChamps), [allyChamps]);
   const enemyComp = useMemo(() => teamComposition(enemyChamps), [enemyChamps]);
@@ -519,12 +525,21 @@ export function BuildAssistant({
             </strong>
             <small className="muted">
               Parche {version} · {mapId === 12 ? 'ARAM' : 'Grieta del Invocador'}
+              {activeVariant ? ` · ${activeVariant.subtitle}` : ''}
             </small>
           </div>
         </div>
 
+        <div className="segmented">
+          {variants.map((v) => (
+            <button key={v.id} type="button" className={cx(v.id === activeVariant?.id && 'on')} onClick={() => setVariantId(v.id)}>
+              {v.label}
+            </button>
+          ))}
+        </div>
+
         <div className="assist-block">
-          <span className="field-label">Objetos recomendados (Core + Botas)</span>
+          <span className="field-label">Objetos recomendados (Botas + Core)</span>
           <div className="assist-items">
             {plan.boots && (
               <div className="assist-item" title={plan.boots.reason}>
@@ -542,7 +557,9 @@ export function BuildAssistant({
                 <img src={img.item(version, item.id)} width={34} height={34} alt={item.name} />
                 <span>
                   <strong>{item.name}</strong>
-                  <small>{item.gold} oro</small>
+                  <small>
+                    {item.gold} oro · {reason}
+                  </small>
                 </span>
               </div>
             ))}
@@ -568,6 +585,20 @@ export function BuildAssistant({
       </div>
 
       <div className="assist-card">
+        {tips.length > 0 && (
+          <div className="assist-block">
+            <span className="field-label">Counters y lectura de la partida</span>
+            <ul className="assist-tips">
+              {tips.map((t) => (
+                <li key={t.label}>
+                  <span className={cx('scout-tag', t.tone)}>{t.label}</span>
+                  <small className="muted">{t.detail}</small>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {runeRec && (
           <div className="assist-block">
             <span className="field-label">Runas y hechizos meta oficiales (Riot)</span>
