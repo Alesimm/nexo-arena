@@ -36,9 +36,13 @@ export interface ItemRec {
 
 export interface BuildPlan {
   archetype: string;
+  starting: MetaItem[];
+  buildOrder: MetaItem[];
   boots: ItemRec | null;
   core: ItemRec[];
+  completed: MetaItem[];
   situational: ItemRec[];
+  abilityOrder: { priority: ('Q' | 'W' | 'E')[]; levels: ('Q' | 'W' | 'E' | 'R')[] };
 }
 
 function archetypeOf(c: Champ): 'marksman' | 'mage' | 'assassin-ap' | 'assassin-ad' | 'tank' | 'enchanter' | 'fighter' {
@@ -210,12 +214,86 @@ export function recommendItems(champ: Champ, allItems: MetaItem[], enemyChamps: 
     (it) => (it.description.toLowerCase().includes('heridas graves') || it.description.toLowerCase().includes('grievous') ? 3 : 0),
     'Heridas Graves (anti-curación)',
   );
+  // Completar la tira situacional (estilo Blitz) con opciones útiles del parche
+  const extraSitIds: Record<ReturnType<typeof archetypeOf>, [number, string][]> = {
+    marksman: [[3026, 'Ángel Guardián (supervivencia)'], [3139, 'Cimitarra Mercurial (contra CC)'], [3156, 'Fauces de Malmortius (contra AP)'], [3072, 'Sanguinaria (robo de vida)'], [3036, 'Recuerdos de Lord Dominik (tanques)']],
+    mage: [[3157, 'Reloj de Arena de Zhonya (contra burst)'], [3102, 'Velo de la Banshee (contra AP/CC)'], [3135, 'Bastón del Vacío (penetración)'], [3116, 'Cetro de Cristal de Rylai (control)'], [6653, 'Tormento de Liandry (vida alta)']],
+    'assassin-ap': [[3157, 'Zhonya (supervivencia)'], [3102, 'Velo de la Banshee (contra AP)'], [3135, 'Bastón del Vacío (penetración)'], [3100, 'Perdición del Liche (burst)']],
+    'assassin-ad': [[3814, 'Filo de la Noche (escudo de hechizos)'], [3026, 'Ángel Guardián (supervivencia)'], [3156, 'Fauces de Malmortius (contra AP)'], [6694, 'Rencor de Serylda (penetración)'], [3179, 'Guja Sombría (visión)']],
+    tank: [[3065, 'Rostro Espiritual (curación y RM)'], [3143, 'Presagio de Randuin (contra críticos)'], [3110, 'Corazón de Hielo (contra velocidad de ataque)'], [3083, 'Armadura de Warmog (regeneración)'], [3742, 'Coraza del Muerto (movilidad)']],
+    enchanter: [[3222, 'Bendición de Mikael (limpiar CC)'], [3107, 'Redención (curación en área)'], [3190, 'Medallón de los Solari (escudo grupal)'], [3504, 'Incensario Ardiente (velocidad de ataque)']],
+    fighter: [[6333, 'Baile de la Muerte (contra AD)'], [3053, 'Calibrador de Sterak (contra burst)'], [3156, 'Fauces de Malmortius (contra AP)'], [3026, 'Ángel Guardián (supervivencia)'], [3071, 'Cuchilla Negra (armadura)']],
+  };
+  for (const [id, reason] of extraSitIds[arch]) {
+    if (situational.length >= 8) break;
+    const hit = completed.find((it) => it.id === id && !used.has(it.id));
+    if (hit) {
+      used.add(hit.id);
+      situational.push({ item: hit, reason });
+    }
+  }
+
+  const byId = new Map(allItems.map((it) => [it.id, it]));
+  // 4) Objetos iniciales
+  const startIds =
+    mapId === 12
+      ? arch === 'mage' || arch === 'assassin-ap'
+        ? [3112, 2003]
+        : arch === 'tank'
+          ? [2051, 2003]
+          : [3184, 2003]
+      : arch === 'enchanter'
+        ? [3865, 2003]
+        : arch === 'mage' || arch === 'assassin-ap'
+          ? [1056, 2003]
+          : arch === 'tank'
+            ? [1054, 2003]
+            : [1055, 2003];
+  const starting = startIds.map((id) => byId.get(id)).filter((x): x is MetaItem => Boolean(x));
+
+  // 5) Build Order paso a paso (componentes reales del 1.º objeto + botas + componentes del 2.º objeto)
+  const buildOrder: MetaItem[] = [];
+  const pushComps = (it: MetaItem | undefined) => {
+    if (!it) return;
+    for (const cid of it.from.slice(0, 3)) {
+      const comp = byId.get(Number(cid));
+      if (comp) buildOrder.push(comp);
+    }
+    buildOrder.push(it);
+  };
+  pushComps(core[0]?.item);
+  if (bootItem) {
+    const basicBoot = byId.get(1001);
+    if (basicBoot) buildOrder.push(basicBoot);
+    buildOrder.push(bootItem);
+  }
+  pushComps(core[1]?.item);
+
+  // 6) 6 objetos completos (Core + Botas + 2 situacionales principales)
+  const completedSix: MetaItem[] = [
+    ...(core[0] ? [core[0].item] : []),
+    ...(bootItem ? [bootItem] : []),
+    ...core.slice(1).map((c) => c.item),
+    ...situational.slice(0, 2).map((s) => s.item),
+  ].slice(0, 6);
+
+  // 7) Orden de habilidades 1–18 (estilo Blitz)
+  const priority: ('Q' | 'W' | 'E')[] =
+    arch === 'enchanter' ? ['E', 'W', 'Q'] : arch === 'tank' ? ['Q', 'W', 'E'] : ['Q', 'E', 'W'];
+  const [p1, p2, p3] = priority;
+  const levels: ('Q' | 'W' | 'E' | 'R')[] = [
+    p1, p2, p3, p1, p1, 'R', p1, p2, p1, p2, 'R', p2, p2, p3, p3, 'R', p3, p3,
+  ];
 
   return {
     archetype: ARCHETYPE_LABEL[arch],
+    starting,
+    buildOrder: buildOrder.slice(0, 10),
     boots: bootItem ? { item: bootItem, reason: bootReason } : null,
     core,
+    completed: completedSix,
     situational,
+    abilityOrder: { priority, levels },
   };
 }
 
@@ -307,6 +385,33 @@ export function recommendBuildVariants(
   const healers = enemyChamps.filter((c) => HEAVY_HEALERS.has(c.id));
   const enemyComp = teamComposition(enemyChamps);
 
+  const rebuildForCore = (plan: BuildPlan, nextCore: ItemRec[]): BuildPlan => {
+    const byId = new Map(allItems.map((it) => [it.id, it]));
+    const order: MetaItem[] = [];
+    const pushComps = (it: MetaItem | undefined) => {
+      if (!it) return;
+      for (const cid of it.from.slice(0, 3)) {
+        const comp = byId.get(Number(cid));
+        if (comp) order.push(comp);
+      }
+      order.push(it);
+    };
+    pushComps(nextCore[0]?.item);
+    if (plan.boots) {
+      const basic = byId.get(1001);
+      if (basic) order.push(basic);
+      order.push(plan.boots.item);
+    }
+    pushComps(nextCore[1]?.item);
+    const compSix = [
+      ...(nextCore[0] ? [nextCore[0].item] : []),
+      ...(plan.boots ? [plan.boots.item] : []),
+      ...nextCore.slice(1).map((c) => c.item),
+      ...plan.situational.slice(0, 2).map((s) => s.item),
+    ].slice(0, 6);
+    return { ...plan, core: nextCore, buildOrder: order.slice(0, 10), completed: compSix };
+  };
+
   // Variante 1: Meta según modo (en ARAM prioriza sustain/maná/peleas constantes)
   let metaPlan = base;
   if (mapId === 12) {
@@ -321,7 +426,7 @@ export function recommendBuildVariants(
       fighter: [6610, 3071, 3053, 6333],
     };
     const coreAram = pickByIdsOrScore(completed, aramIds[arch], () => 1, 3, usedAram).map((item) => ({ item, reason: 'Óptimo en peleas constantes de ARAM' }));
-    if (coreAram.length) metaPlan = { ...base, core: coreAram };
+    if (coreAram.length) metaPlan = rebuildForCore(base, coreAram);
   }
 
   // Variante 2: Counter específica para los rivales de esta partida
@@ -367,7 +472,7 @@ export function recommendBuildVariants(
       counterCore.push(c);
     }
   }
-  const counterPlan: BuildPlan = { ...base, core: counterCore };
+  const counterPlan: BuildPlan = rebuildForCore(base, counterCore);
 
   // Variante 3: Alternativa (supervivencia para carries/magos, agresiva para tanques/luchadores)
   const altUsed = new Set<number>();
@@ -382,7 +487,7 @@ export function recommendBuildVariants(
   };
   const altSpec = altIds[arch];
   const altCore = pickByIdsOrScore(completed, altSpec.ids, () => 1, 3, altUsed).map((item) => ({ item, reason: altSpec.sub }));
-  const altPlan: BuildPlan = { ...base, core: altCore.length ? altCore : base.core };
+  const altPlan: BuildPlan = altCore.length ? rebuildForCore(base, altCore) : base;
 
   return [
     { id: 'meta', label: mapId === 12 ? 'Meta ARAM' : 'Meta Grieta', subtitle: 'Ruta más fiable del parche actual', plan: metaPlan },

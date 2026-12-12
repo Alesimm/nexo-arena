@@ -203,7 +203,6 @@ function setMode(next) {
     w.setOpacity(1);
     placePanel(w);
     w.setAlwaysOnTop(true, 'screen-saver');
-    app.focus({ steal: true });
     w.show();
     w.moveTop();
     w.focus();

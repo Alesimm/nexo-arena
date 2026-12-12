@@ -8,8 +8,9 @@ import { focusMainWindow, setOverlayMode, useDesktop } from '../desktop';
 import { useApp } from '../store/store';
 import { Avatar, ChampSelect, playerName, WinBar } from '../ui/bits';
 import { Btn, cx, Empty, Field, navigate, Panel, Segmented } from '../ui/kit';
+import { BlitzBuildBoard } from './Builds';
 import { LiveBanner } from '../ui/LiveBanner';
-import { BuildAssistant, ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
+import { ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
 
 const hotkeyLabel = (accelerator: string) => accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
 
@@ -48,7 +49,7 @@ function MetaExplorer() {
           />
         </Field>
       </div>
-      <BuildAssistant champ={champ} allyChamps={[champ]} enemyChamps={[]} mapId={mapId} position={posMap[role]} />
+      <BlitzBuildBoard champ={champ} allyChamps={[champ]} enemyChamps={[]} mapId={mapId} position={posMap[role]} compact />
     </Panel>
   );
 }
@@ -218,18 +219,16 @@ export function LivePage() {
       <MyTiles view={view} />
       <LiveBoard view={view} scouts={scouts} />
       {focusRow?.champ && (
-        <Panel title="Asistente de build, counters y runas (estilo Blitz / Porofessor)">
-          <BuildAssistant
-            champ={focusRow.champ}
-            allyChamps={allyChamps}
-            enemyChamps={enemyChamps}
-            laneOpponent={laneOpponent}
-            mapId={mapId}
-            position={focusRow.p.position}
-            gameTime={view.live.gameTime}
-            currentCs={focusRow.p.cs}
-          />
-        </Panel>
+        <BlitzBuildBoard
+          champ={focusRow.champ}
+          allyChamps={allyChamps}
+          enemyChamps={enemyChamps}
+          laneOpponent={laneOpponent}
+          mapId={mapId}
+          position={focusRow.p.position}
+          gameTime={view.live.gameTime}
+          currentCs={focusRow.p.cs}
+        />
       )}
       <div className="grid-2 wide-left">
         <Panel title="Objetivos">
@@ -370,7 +369,7 @@ export function OverlayPage({ mode }: { mode: string }) {
           <GroupTab />
         ) : tab === 'assist' ? (
           focusRow?.champ ? (
-            <BuildAssistant
+            <BlitzBuildBoard
               champ={focusRow.champ}
               allyChamps={allyChamps}
               enemyChamps={enemyChamps}
@@ -379,6 +378,7 @@ export function OverlayPage({ mode }: { mode: string }) {
               position={focusRow.p.position}
               gameTime={view?.live.gameTime}
               currentCs={focusRow.p.cs}
+              compact
             />
           ) : (
             <div className="live-wait">
