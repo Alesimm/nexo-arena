@@ -96,9 +96,11 @@ function RankRow({ title, info }: { title: string; info: RiotRankInfo | null }) 
     <div className="bp-rank-row">
       <TierEmblem tier={info?.tier} />
       <div className="bp-rank-info">
-        <div className="row between center-y">
-          <span>{title}</span>
-          <strong style={{ color }}>{label}</strong>
+        <div className="bp-rank-head">
+          <span className="bp-rank-q">{title}</span>
+          <strong className="bp-rank-tier" style={{ color }}>
+            {label}
+          </strong>
         </div>
         {info ? (
           <>

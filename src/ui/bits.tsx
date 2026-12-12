@@ -277,6 +277,7 @@ export function Wheel({
   actionLabel = 'Girar ruleta',
   fast = false,
   sound = true,
+  spinSignal = 0,
 }: {
   entries: { label: string; weight?: number }[];
   onResult: (index: number) => void;
@@ -284,10 +285,12 @@ export function Wheel({
   actionLabel?: string;
   fast?: boolean;
   sound?: boolean;
+  spinSignal?: number;
 }) {
   const [angle, setAngle] = useState(0);
   const [spinning, setSpinning] = useState(false);
   const pendingRef = useRef<number | null>(null);
+  const lastSigRef = useRef(spinSignal);
   const n = entries.length;
   const slice = 360 / Math.max(1, n);
   const r = 98;
@@ -316,6 +319,13 @@ export function Wheel({
     setSpinning(true);
     setAngle(next);
   };
+
+  useEffect(() => {
+    if (spinSignal > lastSigRef.current) {
+      lastSigRef.current = spinSignal;
+      spin();
+    }
+  }, [spinSignal]);
 
   const done = () => {
     if (!spinning) return;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { sample, shuffle, uid } from '../core/rng';
+import { sample, uid } from '../core/rng';
 import { assignRoles, sortByRole } from '../core/teams';
 import { ROLE_LABEL, type Player, type Team } from '../core/types';
 import { TEAM_NAMES } from '../data/content';
@@ -24,7 +24,8 @@ function makeBuckets(teamCount: number, customNames?: string[]): Bucket[] {
 }
 
 /**
- * Ruleta visual e interactiva para sortear jugadores uno a uno en equipos (5v5, 1v1–5v5, torneos).
+ * Ruleta visual e interactiva para sortear jugadores uno a uno en equipos.
+ * En modo automático gira la ruleta de verdad en cada turno hasta llenar todos los huecos.
  */
 export function TeamWheelDrawer({
   players,
@@ -49,26 +50,25 @@ export function TeamWheelDrawer({
   const [fast, setFast] = useState(true);
   const [sound, setSound] = useState(true);
   const [autoRunning, setAutoRunning] = useState(false);
-  const autoRef = useRef<number | undefined>(undefined);
+  const [spinSignal, setSpinSignal] = useState(0);
+  const nextTimerRef = useRef<number | undefined>(undefined);
 
-  // Reinicia si cambia la cantidad de equipos, tamaño o lista base de jugadores.
   const sig = `${teamCount}-${teamSize}-${players.map((p) => p.id).join(',')}`;
   const prevSig = useRef(sig);
   useEffect(() => {
     if (prevSig.current === sig) return;
     prevSig.current = sig;
-    window.clearInterval(autoRef.current);
+    window.clearTimeout(nextTimerRef.current);
     setAutoRunning(false);
     setPool(players.map((p) => p.id));
     setBuckets(makeBuckets(teamCount));
     setLastPick(null);
   }, [sig, players, teamCount]);
 
-  useEffect(() => () => window.clearInterval(autoRef.current), []);
+  useEffect(() => () => window.clearTimeout(nextTimerRef.current), []);
 
   const assignedCount = buckets.reduce((s, b) => s + b.playerIds.length, 0);
   const done = assignedCount >= totalSlots || pool.length === 0;
-  // Reparto en ronda: Equipo 1 -> Equipo 2 -> ... para que todos se llenen parejos.
   const nextTeamIdx = buckets.reduce((best, b, i) => (b.playerIds.length < buckets[best].playerIds.length ? i : best), 0);
   const nextTeam = buckets[nextTeamIdx];
 
@@ -101,43 +101,27 @@ export function TeamWheelDrawer({
     setBuckets(nextBuckets);
     if (pickedPlayer) setLastPick({ player: pickedPlayer, teamName: nextTeam.name, hue: nextTeam.hue });
     if (assignedCount + 1 >= totalSlots || nextPool.length === 0) {
+      setAutoRunning(false);
       finalize(nextBuckets);
+    } else if (autoRunning) {
+      window.clearTimeout(nextTimerRef.current);
+      nextTimerRef.current = window.setTimeout(() => setSpinSignal((n) => n + 1), 350);
     }
   };
 
   const startAutoDraw = () => {
     if (done || autoRunning) return;
     setAutoRunning(true);
-    let curPool = shuffle(pool);
-    let curBuckets = buckets.map((b) => ({ ...b, playerIds: [...b.playerIds] }));
-    let count = assignedCount;
-    window.clearInterval(autoRef.current);
-    autoRef.current = window.setInterval(() => {
-      if (count >= totalSlots || curPool.length === 0) {
-        window.clearInterval(autoRef.current);
-        setAutoRunning(false);
-        finalize(curBuckets);
-        return;
-      }
-      const tidx = curBuckets.reduce((best, b, i) => (b.playerIds.length < curBuckets[best].playerIds.length ? i : best), 0);
-      const pid = curPool[0];
-      curPool = curPool.slice(1);
-      curBuckets = curBuckets.map((b, i) => (i === tidx ? { ...b, playerIds: [...b.playerIds, pid] } : b));
-      count++;
-      const p = byId.get(pid);
-      setPool(curPool);
-      setBuckets(curBuckets);
-      if (p) setLastPick({ player: p, teamName: curBuckets[tidx].name, hue: curBuckets[tidx].hue });
-      if (count >= totalSlots || curPool.length === 0) {
-        window.clearInterval(autoRef.current);
-        setAutoRunning(false);
-        finalize(curBuckets);
-      }
-    }, 340);
+    setSpinSignal((n) => n + 1);
+  };
+
+  const stopAutoDraw = () => {
+    window.clearTimeout(nextTimerRef.current);
+    setAutoRunning(false);
   };
 
   const reset = () => {
-    window.clearInterval(autoRef.current);
+    window.clearTimeout(nextTimerRef.current);
     setAutoRunning(false);
     setPool(players.map((p) => p.id));
     setBuckets(makeBuckets(teamCount));
@@ -149,12 +133,12 @@ export function TeamWheelDrawer({
       <div className="tw-stage">
         <div className="tw-banner">
           {done ? (
-            <strong>¡Equipos completos! ({totalSlots} jugadores sorteados)</strong>
+            <strong>¡Equipos listos! ({totalSlots} sorteados)</strong>
           ) : (
             <>
               <span className="tw-dot" style={{ background: `hsl(${nextTeam.hue} 70% 56%)` }} />
               <span>
-                Siguiente hueco: <strong>{nextTeam.name}</strong> ({nextTeam.playerIds.length + 1}/{teamSize})
+                Turno: <strong>{nextTeam.name}</strong> ({nextTeam.playerIds.length + 1}/{teamSize})
               </span>
             </>
           )}
@@ -162,10 +146,10 @@ export function TeamWheelDrawer({
 
         {!done && (
           <Wheel
-            key={pool.join(',')}
             size={300}
             fast={fast}
             sound={sound}
+            spinSignal={spinSignal}
             actionLabel={`Girar para ${nextTeam.name}`}
             entries={pool.map((id) => ({ label: playerName(byId.get(id)), weight: 1 }))}
             onResult={assignIndex}
@@ -174,7 +158,7 @@ export function TeamWheelDrawer({
 
         {lastPick && (
           <div className="tw-pick" style={{ borderColor: `hsl(${lastPick.hue} 65% 55%)` }}>
-            <Avatar player={lastPick.player} size={36} />
+            <Avatar player={lastPick.player} size={34} />
             <div>
               <strong>{playerName(lastPick.player)}</strong>
               <small>entra en {lastPick.teamName}</small>
@@ -182,10 +166,15 @@ export function TeamWheelDrawer({
           </div>
         )}
 
-        <div className="row gap wrap center">
-          {!done && (
-            <Btn kind="primary" small onClick={startAutoDraw} disabled={autoRunning}>
-              {autoRunning ? 'Sorteando…' : 'Sortear todos rápido'}
+        <div className="row gap-s wrap center">
+          {!done && !autoRunning && (
+            <Btn kind="primary" small onClick={startAutoDraw}>
+              🎡 Girar todos automáticamente
+            </Btn>
+          )}
+          {!done && autoRunning && (
+            <Btn small onClick={stopAutoDraw}>
+              Detener giro automático
             </Btn>
           )}
           <Btn small kind="ghost" onClick={() => setFast((f) => !f)}>
@@ -196,7 +185,7 @@ export function TeamWheelDrawer({
           </Btn>
           {assignedCount > 0 && (
             <Btn small kind="ghost" onClick={reset}>
-              Reiniciar ruleta
+              Reiniciar
             </Btn>
           )}
         </div>
