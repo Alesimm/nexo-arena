@@ -807,6 +807,14 @@ html[data-motion='off'] *, html[data-motion='off'] *::before, html[data-motion='
 .ab-cell.on.w { background: color-mix(in srgb, #14b8a6 26%, transparent); color: #2dd4bf; }
 .ab-cell.on.e { background: color-mix(in srgb, #3b82f6 26%, transparent); color: #60a5fa; }
 .ab-cell.on.r { background: color-mix(in srgb, #eab308 32%, transparent); color: #fde047; }
+
+/* ───────── Arrastre y opciones rápidas dentro del Overlay ───────── */
+.ov-head { -webkit-app-region: drag; cursor: grab; }
+.ov-head button, .ov-head a, .ov-head input, .ov-head select, .ov-head .segmented { -webkit-app-region: no-drag; cursor: pointer; }
+.ov-compact.moving { justify-content: center; }
+.ov-bar.ov-drag { -webkit-app-region: drag; cursor: move; border-color: var(--accent-hover); box-shadow: 0 0 0 2px var(--accent-soft); }
+.ov-bar.ov-drag button { -webkit-app-region: no-drag; cursor: pointer; }
+.ov-opts { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
 @media (max-width: 980px) { .assist-grid, .tw-layout, .preset-grid, .preset-grid.three, .blitz-body, .blitz-shell.compact .blitz-body { grid-template-columns: 1fr; } .top-status { display: none; } }
 
 /* ───────── Pantallas pequeñas ───────── */

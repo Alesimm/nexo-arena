@@ -2,12 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
 import { clock } from '../core/live';
 import { computeStats } from '../core/stats';
-import { ROLES, ROLE_LABEL } from '../core/types';
+import { OVERLAY_CORNERS, ROLES, ROLE_LABEL, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { useChampions, type Champ } from '../data/ddragon';
-import { focusMainWindow, setOverlayMode, useDesktop } from '../desktop';
-import { useApp } from '../store/store';
+import { focusMainWindow, pushOverlayConfig, resetOverlayPos, setCompactMove, setOverlayMode, useDesktop } from '../desktop';
+import { saveSettings, useApp } from '../store/store';
 import { Avatar, ChampSelect, playerName, WinBar } from '../ui/bits';
-import { Btn, cx, Empty, Field, navigate, Panel, Segmented } from '../ui/kit';
+import { Btn, cx, Empty, Field, navigate, Panel, Segmented, Switch } from '../ui/kit';
 import { BlitzBuildBoard } from './Builds';
 import { LiveBanner } from '../ui/LiveBanner';
 import { ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
@@ -232,7 +232,7 @@ export function LivePage() {
       )}
       <div className="grid-2 wide-left">
         <Panel title="Objetivos">
-          <ObjectiveFeed live={view.live} />
+          <ObjectiveFeed live={view.live} myTeam={view.myTeam} hasMe={Boolean(view.me)} />
         </Panel>
         <Panel title="Qué se muestra">
           <p className="muted">Solo lo que el propio juego enseña en su marcador. La app no calcula temporizadores de enemigos ni revela nada oculto, y nunca actúa por ti.</p>
@@ -275,13 +275,28 @@ function GroupTab() {
   );
 }
 
+const CORNER_ICON: Record<OverlayCorner, string> = {
+  'top-left': '↖',
+  'top-center': '⬆',
+  'top-right': '↗',
+  'bottom-left': '↙',
+  'bottom-right': '↘',
+};
+
 export function OverlayPage({ mode }: { mode: string }) {
   const app = useApp();
   const { bridge, view } = useLive();
   const [tab, setTab] = useState<'match' | 'assist' | 'group'>('match');
+  const [showOpts, setShowOpts] = useState(false);
   const [scouts, setScouts] = useState<Record<string, RiotAccountScout>>({});
   const [scouting, setScouting] = useState(false);
   const overlay = app.settings.overlay;
+
+  const updateOverlay = (change: Partial<OverlaySettings>) => {
+    const next = { ...overlay, ...change };
+    saveSettings({ overlay: next });
+    void pushOverlayConfig(next);
+  };
 
   useEffect(() => {
     document.documentElement.classList.add('is-overlay');
@@ -289,11 +304,28 @@ export function OverlayPage({ mode }: { mode: string }) {
   }, []);
 
   useEffect(() => {
-    if (mode !== 'panel') return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && void setOverlayMode('auto');
+    if (mode !== 'panel' && mode !== 'compact-move') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (mode === 'compact-move') void setCompactMove(false);
+      else void setOverlayMode('auto');
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [mode]);
+
+  if (mode === 'compact-move') {
+    return (
+      <div className="ov-compact moving" style={{ zoom: overlay.scale }}>
+        <div className="ov-bar ov-drag">
+          <span className="ov-clock">⠿ Arrastra este marcador</span>
+          <Btn small kind="primary" onClick={() => setCompactMove(false)}>
+            Fijar aquí
+          </Btn>
+        </div>
+      </div>
+    );
+  }
 
   if (mode !== 'panel') {
     return (
@@ -349,14 +381,17 @@ export function OverlayPage({ mode }: { mode: string }) {
             Grupo
           </button>
         </div>
-        <span className="ov-hint">
-          {view ? clock(view.live.gameTime) : ''} · {hotkeyLabel(overlay.hotkey)} o Esc
+        <span className="ov-hint" title="Arrastra desde esta barra para mover el panel">
+          {view ? clock(view.live.gameTime) : ''} · Arrastra para mover · {hotkeyLabel(overlay.hotkey)}
         </span>
         {view && !view.demo && scoutInput.length > 0 && (
           <Btn small onClick={runOverlayScout} disabled={scouting}>
             {scouting ? '…' : 'Cuentas'}
           </Btn>
         )}
+        <Btn small kind={showOpts ? 'primary' : 'default'} onClick={() => setShowOpts((v) => !v)}>
+          Opciones
+        </Btn>
         <Btn small onClick={() => focusMainWindow('vivo')}>
           Abrir app
         </Btn>
@@ -364,6 +399,37 @@ export function OverlayPage({ mode }: { mode: string }) {
           ✕
         </button>
       </header>
+      {showOpts && (
+        <div className="ov-opts">
+          <Switch label="Mostrar marcador arriba" checked={overlay.autoShow} onChange={(autoShow) => updateOverlay({ autoShow })} />
+          <div className="row gap-s wrap center-y">
+            <small className="muted">Posición:</small>
+            {OVERLAY_CORNERS.map((c) => (
+              <Btn key={c} small kind={overlay.corner === c ? 'primary' : 'ghost'} onClick={() => updateOverlay({ corner: c, autoShow: true })}>
+                {CORNER_ICON[c]}
+              </Btn>
+            ))}
+            <Btn small onClick={() => setCompactMove(true)}>
+              Mover marcador con ratón
+            </Btn>
+            <Btn small kind="ghost" onClick={() => resetOverlayPos()}>
+              Centrar panel
+            </Btn>
+          </div>
+          <div className="row gap wrap center-y">
+            <label className="row gap-s center-y" style={{ fontSize: 12 }}>
+              <span className="muted">Opacidad {Math.round(overlay.opacity * 100)}%</span>
+              <input type="range" min={0.4} max={1} step={0.05} value={overlay.opacity} onChange={(e) => updateOverlay({ opacity: Number(e.target.value) })} style={{ width: 90 }} />
+            </label>
+            <Btn small kind={overlay.showGold ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showGold: !overlay.showGold })}>
+              Oro: {overlay.showGold ? 'Sí' : 'No'}
+            </Btn>
+            <Btn small kind={overlay.showObjectives ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showObjectives: !overlay.showObjectives })}>
+              Objetivos: {overlay.showObjectives ? 'Sí' : 'No'}
+            </Btn>
+          </div>
+        </div>
+      )}
       <div className="ov-body">
         {tab === 'group' ? (
           <GroupTab />

@@ -13,6 +13,8 @@ export function LiveBanner({ action }: { action?: boolean }) {
   const fresh = result && Date.now() - result.at < 6 * 3600_000 && !app.games.some((g) => g.externalId && g.externalId === result.gameId);
 
   if (live) {
+    const myTeam = live.players.find((p) => live.me && p.riotId === live.me)?.team === 200 ? 200 : 100;
+    const enemyTeam = myTeam === 200 ? 100 : 200;
     const kills = (team: number) => live.players.filter((p) => p.team === team).reduce((s, p) => s + (p.k ?? 0), 0);
     return (
       <div className="live-banner on">
@@ -24,9 +26,9 @@ export function LiveBanner({ action }: { action?: boolean }) {
           </span>
         </div>
         <span className="live-score">
-          <b className="blue">{kills(100)}</b>
+          <b className="blue">{kills(myTeam)}</b>
           <i>asesinatos</i>
-          <b className="red">{kills(200)}</b>
+          <b className="red">{kills(enemyTeam)}</b>
         </span>
         {action && (
           <Btn kind="primary" small onClick={() => navigate('vivo')}>

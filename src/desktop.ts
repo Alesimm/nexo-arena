@@ -54,6 +54,8 @@ export function useDesktop(): DesktopState | null {
 
 export const pushOverlayConfig = (config: OverlaySettings) => call('overlay/config', config).then(set);
 export const setOverlayMode = (mode: OverlayMode | 'auto') => call('overlay/mode', { mode }).then(set);
+export const setCompactMove = (on: boolean) => call('overlay/move-compact', { on }).then(set);
+export const resetOverlayPos = () => call('overlay/reset-pos', {}).then(set);
 export const focusMainWindow = (route?: string) => call('focus', { route: route ?? null });
 
 /** Guarda una copia automática en disco (%APPDATA%/Nexo Arena/app-state.json) en Electron. */

@@ -30,9 +30,13 @@ export interface LiveView {
   demo: boolean;
   custom: boolean;
   version: string | null;
+  /** Equipo del jugador local (100 o 200). Tu equipo siempre se muestra en azul a la izquierda. */
+  myTeam: 100 | 200;
+  ally: TeamTotals;
+  enemy: TeamTotals;
   pairs: LanePair<LiveRow>[];
   me?: LiveRow;
-  /** Probabilidad de victoria del lado azul según los puntos internos del grupo. */
+  /** Probabilidad de victoria de tu equipo según los puntos internos del grupo. */
   chance: number | null;
   matched: number;
 }
@@ -55,19 +59,32 @@ export function useLive(): { bridge: BridgeState | null; view: LiveView | null }
       const tags = scoutPlayer(player, pStats, champ?.id, role);
       return { p, player, champ, record: tally && tally.games > 0 ? { games: tally.games, wins: tally.wins } : undefined, tags, isMe: Boolean(live.me && p.riotId === live.me), team: p.team, position: p.position, itemGold: p.itemGold };
     });
+    const me = rows.find((r) => r.isMe);
+    const myTeam: 100 | 200 = me?.p.team === 200 ? 200 : 100;
+    const flip = myTeam === 200;
+    const enemyTeam = flip ? 100 : 200;
+    const rawPairs = lanePairs(rows);
+    const pairs = flip
+      ? rawPairs.map((pair) => ({ blue: pair.red, red: pair.blue, role: pair.role, goldDiff: -pair.goldDiff }))
+      : rawPairs;
+    const ally = flip ? live.teams.red : live.teams.blue;
+    const enemy = flip ? live.teams.blue : live.teams.red;
     const ratings = (team: number) => rows.filter((r) => r.team === team && r.player).map((r) => r.player!.rating);
-    const blue = ratings(100);
-    const red = ratings(200);
+    const allyRatings = ratings(myTeam);
+    const enemyRatings = ratings(enemyTeam);
     const enough = (side: number[], team: number) => side.length >= Math.ceil(rows.filter((r) => r.team === team).length / 2);
     return {
       live,
       demo: bridge.demo,
       custom: bridge.lcu.isCustom,
       version: champs?.version ?? null,
-      pairs: lanePairs(rows),
-      me: rows.find((r) => r.isMe),
-      chance: enough(blue, 100) && enough(red, 200) ? winChance(blue, red) : null,
-      matched: blue.length + red.length,
+      myTeam,
+      ally,
+      enemy,
+      pairs,
+      me,
+      chance: enough(allyRatings, myTeam) && enough(enemyRatings, enemyTeam) ? winChance(allyRatings, enemyRatings) : null,
+      matched: allyRatings.length + enemyRatings.length,
     };
   }, [live, bridge, app.players, champs, stats]);
   return { bridge, view };
@@ -111,19 +128,21 @@ function Objectives({ team, dense }: { team: TeamTotals; dense?: boolean }) {
   );
 }
 
-/** Barra de oro: qué parte del oro gastado en objetos es de cada lado, siempre con su cifra. */
-function GoldMeter({ live }: { live: LiveGame }) {
-  const { share, diff } = goldLead(live.teams.blue.gold, live.teams.red.gold);
+/** Barra de oro: qué parte del oro gastado en objetos es de tu equipo frente al rival. */
+function GoldMeter({ ally, enemy, hasMe }: { ally: TeamTotals; enemy: TeamTotals; hasMe: boolean }) {
+  const { share, diff } = goldLead(ally.gold, enemy.gold);
   const even = Math.abs(diff) < 100;
+  const blueLabel = hasMe ? 'tu equipo' : 'el lado azul';
+  const redLabel = hasMe ? 'el rival' : 'el lado rojo';
   return (
     <div className="lb-gold">
-      <span className="lb-gold-n">{fmtGold(live.teams.blue.gold)}</span>
-      <div className="lb-gold-track" role="img" aria-label={`Oro en objetos: azul ${fmtGold(live.teams.blue.gold)}, rojo ${fmtGold(live.teams.red.gold)}`}>
+      <span className="lb-gold-n">{fmtGold(ally.gold)}</span>
+      <div className="lb-gold-track" role="img" aria-label={`Oro en objetos: ${blueLabel} ${fmtGold(ally.gold)}, ${redLabel} ${fmtGold(enemy.gold)}`}>
         <i className="blue" style={{ flexGrow: Math.max(0.05, share) }} />
         <i className="red" style={{ flexGrow: Math.max(0.05, 1 - share) }} />
       </div>
-      <span className="lb-gold-n">{fmtGold(live.teams.red.gold)}</span>
-      <span className="lb-gold-lead">{even ? 'Oro igualado' : `+${fmtGold(diff)} de oro para el lado ${diff > 0 ? 'azul' : 'rojo'}`}</span>
+      <span className="lb-gold-n">{fmtGold(enemy.gold)}</span>
+      <span className="lb-gold-lead">{even ? 'Oro igualado' : `+${fmtGold(diff)} de oro para ${diff > 0 ? blueLabel : redLabel}`}</span>
     </div>
   );
 }
@@ -220,33 +239,34 @@ function Cell({ row, side, view, dense, scout }: { row?: LiveRow; side: 'blue' |
   );
 }
 
-/** Marcador completo: cabecera con el resultado parcial, oro, objetivos y las líneas enfrentadas. */
+/** Marcador completo: cabecera con tu equipo siempre en azul y el rival en rojo. */
 export function LiveBoard({ view, dense, scouts }: { view: LiveView; dense?: boolean; scouts?: Record<string, RiotAccountScout> }) {
-  const { live } = view;
+  const { live, ally, enemy } = view;
+  const hasMe = Boolean(view.me);
   return (
     <section className={cx('lb', dense && 'dense')}>
       <header className="lb-head">
         <div className="lb-team blue">
-          <span className="lb-side">Lado azul</span>
-          <Objectives team={live.teams.blue} />
+          <span className="lb-side">{hasMe ? 'Tu equipo' : 'Lado azul'}</span>
+          <Objectives team={ally} />
         </div>
         <div className="lb-score">
-          <b className="blue">{live.teams.blue.kills}</b>
+          <b className="blue">{ally.kills}</b>
           <span className="lb-clock">
             {clock(live.gameTime)}
             <small>{view.demo ? 'Simulación' : view.custom ? 'Personalizada' : 'En vivo'}</small>
           </span>
-          <b className="red">{live.teams.red.kills}</b>
+          <b className="red">{enemy.kills}</b>
         </div>
         <div className="lb-team red">
-          <Objectives team={live.teams.red} />
-          <span className="lb-side">Lado rojo</span>
+          <Objectives team={enemy} />
+          <span className="lb-side">{hasMe ? 'Enemigos' : 'Lado rojo'}</span>
         </div>
       </header>
-      <GoldMeter live={live} />
+      <GoldMeter ally={ally} enemy={enemy} hasMe={hasMe} />
       {view.chance != null && (
         <p className="lb-chance">
-          Pronóstico del grupo antes de empezar: <strong>{pct(Math.max(view.chance, 1 - view.chance))}</strong> para el lado {view.chance >= 0.5 ? 'azul' : 'rojo'}, según los puntos internos.
+          Pronóstico del grupo antes de empezar: <strong>{pct(Math.max(view.chance, 1 - view.chance))}</strong> para {view.chance >= 0.5 ? (hasMe ? 'tu equipo' : 'el lado azul') : (hasMe ? 'el rival' : 'el lado rojo')}, según los puntos internos.
         </p>
       )}
       <div className="lb-rows">
@@ -296,45 +316,49 @@ export function MyTiles({ view }: { view: LiveView }) {
 
 const FEED_LABEL: Record<string, string> = { tower: 'destruye una torre', inhib: 'destruye un inhibidor', dragon: 'se lleva el dragón', baron: 'se lleva el Barón', herald: 'se lleva el Heraldo' };
 
-/** Últimos objetivos, del más reciente al más antiguo. */
-export function ObjectiveFeed({ live }: { live: LiveGame }) {
+/** Últimos objetivos, del más reciente al más antiguo (azul = tu equipo, rojo = rival). */
+export function ObjectiveFeed({ live, myTeam = 100, hasMe = false }: { live: LiveGame; myTeam?: 100 | 200; hasMe?: boolean }) {
   if (!live.feed.length) return <p className="muted">Todavía no ha caído ningún objetivo.</p>;
   return (
     <ul className="lb-feed">
       {live.feed
         .slice()
         .reverse()
-        .map((e, i) => (
-          <li key={`${e.t}-${i}`}>
-            <span className="lb-feed-t">{clock(e.t)}</span>
-            <i className={e.team === 200 ? 'red' : 'blue'} aria-hidden="true" />
-            <span>
-              El lado {e.team === 200 ? 'rojo' : 'azul'} {FEED_LABEL[e.kind]}
-            </span>
-          </li>
-        ))}
+        .map((e, i) => {
+          const isAlly = e.team === myTeam;
+          return (
+            <li key={`${e.t}-${i}`}>
+              <span className="lb-feed-t">{clock(e.t)}</span>
+              <i className={isAlly ? 'blue' : 'red'} aria-hidden="true" />
+              <span>
+                {hasMe ? (isAlly ? 'Tu equipo' : 'El rival') : isAlly ? 'El lado azul' : 'El lado rojo'} {FEED_LABEL[e.kind]}
+              </span>
+            </li>
+          );
+        })}
     </ul>
   );
 }
 
-/** Mini marcador del overlay: una sola línea que no tapa el juego. */
+/** Mini marcador del overlay: tu equipo siempre en azul y el rival en rojo. */
 export function LiveBar({ view, showGold, showObjectives }: { view: LiveView; showGold: boolean; showObjectives: boolean }) {
-  const { live } = view;
-  const { diff } = goldLead(live.teams.blue.gold, live.teams.red.gold);
+  const { live, ally, enemy } = view;
+  const { diff } = goldLead(ally.gold, enemy.gold);
+  const hasMe = Boolean(view.me);
   return (
     <div className="ov-bar">
       <span className="ov-clock">{clock(live.gameTime)}</span>
-      {showObjectives && <Objectives team={live.teams.blue} dense />}
+      {showObjectives && <Objectives team={ally} dense />}
       <span className="ov-score">
-        <b className="blue">{live.teams.blue.kills}</b>
+        <b className="blue">{ally.kills}</b>
         <i>–</i>
-        <b className="red">{live.teams.red.kills}</b>
+        <b className="red">{enemy.kills}</b>
       </span>
-      {showObjectives && <Objectives team={live.teams.red} dense />}
+      {showObjectives && <Objectives team={enemy} dense />}
       {showGold && (
         <span className="ov-gold" title="Diferencia de oro en objetos">
           <i className={Math.abs(diff) < 100 ? undefined : diff > 0 ? 'blue' : 'red'} aria-hidden="true" />
-          {Math.abs(diff) < 100 ? 'Oro igualado' : `+${fmtGold(diff)} ${diff > 0 ? 'azul' : 'rojo'}`}
+          {Math.abs(diff) < 100 ? 'Oro igualado' : `+${fmtGold(diff)} ${diff > 0 ? (hasMe ? 'tú' : 'azul') : (hasMe ? 'rival' : 'rojo')}`}
         </span>
       )}
     </div>

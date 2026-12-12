@@ -43,6 +43,9 @@ let panelOpenedAt = 0;
 let lastToggleAt = 0;
 let watcher = null;
 let watcherKey = null;
+let panelPos = null;
+let compactPos = null;
+let compactMoving = false;
 let config = { enabled: true, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
 
 const clamp = (v, lo, hi, fallback) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
@@ -102,7 +105,7 @@ function getCompactWin() {
     transparent: true,
     backgroundColor: '#00000000',
     resizable: false,
-    movable: false,
+    movable: true,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -117,8 +120,14 @@ function getCompactWin() {
   compactWin.setAlwaysOnTop(true, 'screen-saver');
   compactWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   guard(compactWin);
+  compactWin.on('moved', () => {
+    if (!alive(compactWin)) return;
+    const [cx, cy] = compactWin.getPosition();
+    compactPos = { x: cx, y: cy };
+  });
   compactWin.on('closed', () => {
     compactWin = null;
+    compactMoving = false;
     if (mode === 'compact') mode = 'hidden';
   });
   return compactWin;
@@ -134,7 +143,7 @@ function getPanelWin() {
     transparent: true,
     backgroundColor: '#00000000',
     resizable: false,
-    movable: false,
+    movable: true,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -148,6 +157,11 @@ function getPanelWin() {
   panelWin.setAlwaysOnTop(true, 'screen-saver');
   panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   guard(panelWin);
+  panelWin.on('moved', () => {
+    if (!alive(panelWin)) return;
+    const [px, py] = panelWin.getPosition();
+    panelPos = { x: px, y: py };
+  });
   // Al hacer clic fuera del panel (en el juego) se cierra solo; margen de 400 ms al abrir.
   panelWin.on('blur', () => {
     if (mode === 'panel' && Date.now() - panelOpenedAt > 400) setMode('auto');
@@ -162,10 +176,12 @@ function getPanelWin() {
 function placeCompact(w) {
   const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
   const cw = Math.round(620 * config.scale);
-  const ch = Math.round(54 * config.scale);
+  const ch = Math.round((compactMoving ? 68 : 54) * config.scale);
   const margin = 10;
-  const left = config.corner.endsWith('left') ? x + margin : config.corner.endsWith('right') ? x + width - cw - margin : x + (width - cw) / 2;
-  const top = config.corner.startsWith('top') ? y + margin : y + height - ch - margin;
+  const defLeft = config.corner.endsWith('left') ? x + margin : config.corner.endsWith('right') ? x + width - cw - margin : x + (width - cw) / 2;
+  const defTop = config.corner.startsWith('top') ? y + margin : y + height - ch - margin;
+  const left = compactPos ? clamp(compactPos.x, x, x + width - cw, defLeft) : defLeft;
+  const top = compactPos ? clamp(compactPos.y, y, y + height - ch, defTop) : defTop;
   w.setResizable(true);
   w.setBounds({ x: Math.round(left), y: Math.round(top), width: cw, height: ch });
   w.setResizable(false);
@@ -175,14 +191,47 @@ function placePanel(w) {
   const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
   const pw = Math.round(Math.min(width - 80, 1060 * config.scale));
   const ph = Math.round(Math.min(height - 80, 690 * config.scale));
+  const defLeft = x + (width - pw) / 2;
+  const defTop = y + (height - ph) / 2;
+  const left = panelPos ? clamp(panelPos.x, x, x + width - pw, defLeft) : defLeft;
+  const top = panelPos ? clamp(panelPos.y, y, y + height - ph, defTop) : defTop;
   w.setResizable(true);
-  w.setBounds({ x: Math.round(x + (width - pw) / 2), y: Math.round(y + (height - ph) / 2), width: pw, height: ph });
+  w.setBounds({ x: Math.round(left), y: Math.round(top), width: pw, height: ph });
   w.setResizable(false);
+}
+
+function setCompactMove(on) {
+  compactMoving = Boolean(on);
+  if (!config.enabled) return;
+  if (compactMoving) {
+    if (alive(panelWin)) {
+      panelWin.hide();
+      route(panelWin, '#/overlay/idle');
+    }
+    mode = 'compact';
+    const w = getCompactWin();
+    route(w, '#/overlay/compact-move');
+    w.setIgnoreMouseEvents(false);
+    w.setFocusable(true);
+    w.setOpacity(1);
+    placeCompact(w);
+    w.setAlwaysOnTop(true, 'screen-saver');
+    w.show();
+    w.moveTop();
+    w.focus();
+  } else {
+    if (alive(compactWin)) {
+      compactWin.setIgnoreMouseEvents(true);
+      compactWin.setFocusable(false);
+    }
+    setMode('auto');
+  }
 }
 
 function setMode(next) {
   if (next === 'auto') next = config.autoShow && inGame && lolFocused ? 'compact' : 'hidden';
   if (!config.enabled) next = 'hidden';
+  if (next !== 'compact') compactMoving = false;
   mode = next;
 
   if (next !== 'panel' && alive(panelWin)) {
@@ -348,14 +397,18 @@ function applyConfig(body) {
     scale: clamp(body?.scale, 0.8, 1.4, config.scale),
   };
   const rebind = next.hotkey !== config.hotkey || next.enabled !== config.enabled || (next.enabled && !shortcutOk);
+  if (next.corner !== config.corner) compactPos = null;
   config = next;
   if (rebind) registerHotkey();
   if (!config.enabled) {
     setMode('hidden');
     if (alive(compactWin)) compactWin.destroy();
     if (alive(panelWin)) panelWin.destroy();
-  } else if (mode === 'hidden') setMode('auto');
-  else setMode(mode);
+  } else if (mode === 'panel') {
+    setMode('panel');
+  } else {
+    setMode('auto');
+  }
 }
 
 const desktopState = () => ({
@@ -371,7 +424,13 @@ const desktopState = () => ({
 function desktopRequest(pathname, body) {
   if (pathname === '/desktop/overlay/config') applyConfig(body);
   else if (pathname === '/desktop/overlay/mode' && ['hidden', 'compact', 'panel', 'auto'].includes(body?.mode)) setMode(body.mode);
-  else if (pathname === '/desktop/focus' && alive(win)) {
+  else if (pathname === '/desktop/overlay/move-compact') setCompactMove(body?.on);
+  else if (pathname === '/desktop/overlay/reset-pos') {
+    panelPos = null;
+    compactPos = null;
+    if (mode === 'panel') setMode('panel');
+    else setMode('auto');
+  } else if (pathname === '/desktop/focus' && alive(win)) {
     if (mode === 'panel') setMode('auto');
     if (win.isMinimized()) win.restore();
     win.show();
