@@ -4,7 +4,7 @@ import { img, useChampions } from '../data/ddragon';
 import { SPELL_BY_KEY } from '../data/meta';
 import { savePlayer, useApp } from '../store/store';
 import { ChampIcon, WinBar } from '../ui/bits';
-import { Btn, cx, Empty, navigate, Panel, pct, Segmented } from '../ui/kit';
+import { Btn, cx, Empty, Panel, pct, Segmented } from '../ui/kit';
 
 const TIER_ES: Record<string, string> = {
   IRON: 'Hierro',
@@ -79,12 +79,10 @@ function matchBadges(m: LcuMatchItem): { label: string; tone: 'gold' | 'good' | 
 
 function TierEmblem({ tier }: { tier?: string | null }) {
   const color = (tier && TIER_COLOR[tier]) || '#64748b';
+  const label = tier ? (TIER_ES[tier] ?? tier) : 'Sin clasificar';
   return (
-    <span className="tier-crest" style={{ '--crest': color } as React.CSSProperties} aria-hidden="true">
-      <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
-        <path d="M12 2 20 6v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-4z" fill="currentColor" opacity=".22" stroke="currentColor" strokeWidth="1.8" />
-        <path d="M12 6.5 16 11l-4 5.5L8 11l4-4.5z" fill="currentColor" />
-      </svg>
+    <span className="tier-crest" style={{ '--crest': color } as React.CSSProperties} title={label}>
+      <img src={img.rankCrest(tier)} width={34} height={34} alt={label} />
     </span>
   );
 }
@@ -179,7 +177,7 @@ export function MyProfilePage() {
   if (!bridge) {
     return (
       <Empty title="Disponible en la app de escritorio">
-        Abre Nexo Arena en el mismo PC donde juegas League of Legends para ver tu perfil, rango e historial automáticamente sin clave de API.
+        Abre Nexo Arena en el mismo PC donde juegas League of Legends para consultar tu perfil, rangos e historial automáticamente.
       </Empty>
     );
   }
@@ -189,7 +187,7 @@ export function MyProfilePage() {
       <>
         {error && <div className="notice warn">{error}</div>}
         <Empty
-          title={bridge.lcu.connected ? 'Cargando tu cuenta de LoL…' : 'Abre el cliente de League of Legends'}
+          title={bridge.lcu.connected ? 'Cargando tu perfil de invocador…' : 'Abre League of Legends'}
           action={
             bridge.lcu.connected ? (
               <Btn kind="primary" onClick={load} disabled={loading}>
@@ -198,7 +196,7 @@ export function MyProfilePage() {
             ) : undefined
           }
         >
-          Al tener League of Legends abierto, Nexo Arena lee tu rango, maestrías e historial directamente desde el cliente sin pedir clave de API.
+          Cuando inicies sesión en el cliente de League of Legends, tu rango, maestrías e historial se sincronizan automáticamente.
         </Empty>
       </>
     );
@@ -241,7 +239,7 @@ export function MyProfilePage() {
               {gameName}
               {tagLine && <span>#{tagLine}</span>}
             </h1>
-            <small className="muted">Conectado vía cliente de LoL (sin clave de API)</small>
+            <small className="muted">Perfil sincronizado · {app.settings.region}</small>
           </div>
         </div>
         <div className="row gap-s wrap">
@@ -493,17 +491,6 @@ export function MyProfilePage() {
         </Panel>
       )}
 
-      {bridge.live && (
-        <div className="bp-live-float">
-          <div>
-            <strong>Partida en curso</strong>
-            <small className="muted">Vuelve al marcador en vivo para ver equipos, skins y builds.</small>
-          </div>
-          <Btn kind="primary" small onClick={() => navigate('vivo')}>
-            Volver a la partida
-          </Btn>
-        </div>
-      )}
     </div>
   );
 }

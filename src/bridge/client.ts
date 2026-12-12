@@ -93,6 +93,11 @@ export interface ChampSelectState {
   phase: string;
   timeLeftSec: number;
   localCellId: number | null;
+  queueId?: number | null;
+  queueName?: string | null;
+  gameMode?: string;
+  benchEnabled?: boolean;
+  benchChampions?: string[];
   myTeam: ChampSelectMember[];
   theirTeam: ChampSelectMember[];
   bans: { myTeam: string[]; theirTeam: string[] };
@@ -281,9 +286,18 @@ export interface LcuMatchItem {
   items: number[];
 }
 
+export interface OpggAramAugment {
+  id: number;
+  name: string;
+  desc: string;
+  tier: number;
+  performance: number;
+  popular: number;
+}
+
 export interface OpggBuildData {
   source: 'opgg';
-  summary: { games: number; winRate: number; pickRate: number; banRate: number; tier: number } | null;
+  summary: { games: number; winRate: number; pickRate: number; banRate: number; kda?: number; tier: number; rank?: number } | null;
   core: { ids: number[]; play: number; win: number; winRate: number; pickRate: number } | null;
   boots: { ids: number[]; play: number; win: number; winRate: number; pickRate: number } | null;
   starter: { ids: number[]; play: number; win: number } | null;
@@ -292,11 +306,12 @@ export interface OpggBuildData {
   runes: { primaryStyleId: number; primaryIds: number[]; secondaryStyleId: number; secondaryIds: number[]; play: number; win: number } | null;
   skills: { order: ('Q' | 'W' | 'E' | 'R')[]; priority: ('Q' | 'W' | 'E')[]; play: number; win: number } | null;
   counters: { championId: string; name: string; play: number; win: number; winRate: number }[];
+  augments?: OpggAramAugment[];
 }
 
-export async function fetchOpggBuild(champion: string, position: string, mode: string): Promise<OpggBuildData | null> {
+export async function fetchOpggBuild(champion: string, position: string, mode: string, championKey?: string): Promise<OpggBuildData | null> {
   try {
-    const q = `champion=${encodeURIComponent(champion)}&position=${encodeURIComponent(position)}&mode=${encodeURIComponent(mode)}`;
+    const q = `champion=${encodeURIComponent(champion)}&position=${encodeURIComponent(position)}&mode=${encodeURIComponent(mode)}${championKey ? `&championKey=${encodeURIComponent(championKey)}` : ''}`;
     const res = await fetch(`/bridge/meta/build?${q}`);
     if (!res.ok) return null;
     return (await res.json()) as OpggBuildData;
@@ -305,7 +320,33 @@ export async function fetchOpggBuild(champion: string, position: string, mode: s
   }
 }
 
+export interface ModeChampEval {
+  champion: string;
+  mode: string;
+  games: number;
+  winRate: number;
+  pickRate: number;
+  banRate: number;
+  kda: number;
+  tier: number;
+  rank: number;
+}
+
+export async function fetchModeEvals(champions: string[], mode: string, position = 'MID'): Promise<Record<string, ModeChampEval>> {
+  if (!champions.length) return {};
+  try {
+    const q = `champions=${encodeURIComponent(champions.join(','))}&mode=${encodeURIComponent(mode)}&position=${encodeURIComponent(position)}`;
+    const res = await fetch(`/bridge/meta/mode-eval?${q}`);
+    if (!res.ok) return {};
+    const body = (await res.json()) as { results?: Record<string, ModeChampEval> };
+    return body.results ?? {};
+  } catch {
+    return {};
+  }
+}
+
 export interface OpggTierPick {
+  position?: string;
   name: string;
   play: number;
   win: number;

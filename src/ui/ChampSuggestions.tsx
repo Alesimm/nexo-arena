@@ -1,21 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { fetchLcuMe, fetchOpggPicks, type ChampSelectState, type LcuMeProfile, type OpggPicksData } from '../bridge/client';
+import { fetchLcuMe, fetchModeEvals, fetchOpggPicks, type ChampSelectState, type LcuMeProfile, type ModeChampEval, type OpggPicksData } from '../bridge/client';
 import { teamComposition } from '../core/builds';
 import { LANE_ROLE } from '../core/live';
 import { ROLES, ROLE_LABEL } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
-import { cx } from './kit';
-import { BlitzBuildBoard } from '../pages/Builds';
+import { BlitzBuildBoard, tierBadge } from './BlitzBuildBoard';
+import { cx, Segmented } from './kit';
 
 const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-
-const TIER_META = (tier: number): { label: string; cls: string } => {
-  if (tier <= 0) return { label: 'S+', cls: 's' };
-  if (tier === 1) return { label: 'S', cls: 's' };
-  if (tier === 2) return { label: 'A', cls: 'a' };
-  if (tier === 3) return { label: 'B', cls: 'b' };
-  return { label: 'C', cls: 'c' };
-};
 
 interface ScoredPick {
   champ: Champ;
@@ -29,29 +21,35 @@ interface ScoredPick {
 
 /**
  * Vista de Selección de campeones estilo Blitz:
- * - Izquierda: Tier List de Picks por rol (OP.GG real) + Sinergias con aliados elegidos.
- * - Derecha: Tus Picks Favoritos (maestrías/historial) + Grid 3x2 de Sugerencias Personalizadas.
+ * - En ARAM / ARAM Caos: evalúa tu campeón, toda la banca disponible y tu equipo con Tier real D–S, % WR y KDA.
+ * - En Grieta (Ranked / Normal / Custom): Tier List de Picks por rol, Sinergias aliadas, Picks favoritos y Grid 3x2.
  */
 export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
   const { data: champs } = useChampions();
   const version = champs?.version ?? null;
   const meSlot = cs.myTeam.find((m) => cs.localCellId != null && m.cellId === cs.localCellId);
   const autoRole = meSlot?.position ? (LANE_ROLE[meSlot.position] ?? 'MID') : 'MID';
+  const detectedAram = Boolean(cs.benchEnabled || cs.gameMode === 'ARAM' || (cs.queueName ?? '').toUpperCase().includes('ARAM'));
 
+  const [viewMode, setViewMode] = useState<'rift' | 'aram'>(detectedAram ? 'aram' : 'rift');
   const [role, setRole] = useState<string>(autoRole);
   const [vsKey, setVsKey] = useState<string>('');
   const [mode, setMode] = useState<'balanced' | 'meta' | 'mains'>('balanced');
   const [showAllTier, setShowAllTier] = useState(false);
   const [showAllSyn, setShowAllSyn] = useState(false);
   const [picks, setPicks] = useState<OpggPicksData | null>(null);
+  const [aramEvals, setAramEvals] = useState<Record<string, ModeChampEval>>({});
   const [lcuMe, setLcuMe] = useState<LcuMeProfile | null>(null);
   const [previewChamp, setPreviewChamp] = useState<Champ | null>(null);
+
+  useEffect(() => {
+    setViewMode(detectedAram ? 'aram' : 'rift');
+  }, [detectedAram]);
 
   useEffect(() => {
     if (meSlot?.position && LANE_ROLE[meSlot.position]) setRole(LANE_ROLE[meSlot.position]);
   }, [meSlot?.position]);
 
-  // Carga maestrías del usuario (sin API key, vía LCU).
   useEffect(() => {
     let alive = true;
     fetchLcuMe()
@@ -62,7 +60,6 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
     };
   }, []);
 
-  // Índice rápido por nombre normalizado e ID para cruzar OP.GG <-> Data Dragon.
   const champByNorm = useMemo(() => {
     const map = new Map<string, Champ>();
     if (!champs) return map;
@@ -73,7 +70,35 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
     return map;
   }, [champs]);
 
-  // Aliado principal para consultar sinergias reales (prioriza rol distinto al nuestro con campeón ya elegido).
+  // En ARAM / ARAM Caos: evaluamos tu campeón, la banca y el equipo aliado con stats reales.
+  const aramPool = useMemo(() => {
+    if (!champs) return { mine: undefined as Champ | undefined, bench: [] as Champ[], team: [] as Champ[] };
+    const mine = meSlot?.championKey ? champs.byKey[meSlot.championKey] : undefined;
+    const bench = (cs.benchChampions ?? []).map((k) => champs.byKey[k]).filter((c): c is Champ => Boolean(c));
+    const team = cs.myTeam
+      .filter((m) => m.cellId !== cs.localCellId && m.championKey)
+      .map((m) => champs.byKey[m.championKey!])
+      .filter((c): c is Champ => Boolean(c));
+    return { mine, bench, team };
+  }, [champs, meSlot?.championKey, cs.benchChampions, cs.myTeam, cs.localCellId]);
+
+  const aramIdsKey = useMemo(() => {
+    const ids = [aramPool.mine?.id, ...aramPool.bench.map((c) => c.id), ...aramPool.team.map((c) => c.id)].filter((x): x is string => Boolean(x));
+    return [...new Set(ids)].join(',');
+  }, [aramPool]);
+
+  useEffect(() => {
+    if (viewMode !== 'aram' || !aramIdsKey) return;
+    let alive = true;
+    fetchModeEvals(aramIdsKey.split(','), 'ARAM').then((res) => {
+      if (alive) setAramEvals((prev) => ({ ...prev, ...res }));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [viewMode, aramIdsKey]);
+
+  // Aliado principal para sinergias en Grieta.
   const anchorAlly = useMemo(() => {
     if (!champs) return null;
     const candidate = cs.myTeam.find((m) => m.cellId !== cs.localCellId && m.championKey && LANE_ROLE[m.position ?? ''] && LANE_ROLE[m.position ?? ''] !== role);
@@ -84,6 +109,7 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
   }, [cs.myTeam, cs.localCellId, champs, role]);
 
   useEffect(() => {
+    if (viewMode !== 'rift') return;
     let alive = true;
     fetchOpggPicks(role, anchorAlly?.champ.id, anchorAlly?.role).then((res) => {
       if (alive) setPicks(res);
@@ -91,7 +117,7 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
     return () => {
       alive = false;
     };
-  }, [role, anchorAlly?.champ.id, anchorAlly?.role]);
+  }, [viewMode, role, anchorAlly?.champ.id, anchorAlly?.role]);
 
   const enemyPicks = useMemo(() => {
     if (!champs) return [];
@@ -160,7 +186,6 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
     for (const { entry, champ } of tierEntries) {
       if (unavailableKeys.has(champ.key)) continue;
       const reasons: string[] = [];
-      // Puntuación base desde el meta real OP.GG (winRate + tier)
       let score = 50 + (entry.winRate - 0.48) * 180 + Math.max(0, 4 - entry.tier) * 4;
       if (entry.tier <= 1) reasons.push('Tier S del parche');
 
@@ -203,7 +228,7 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
     return out.sort((a, b) => b.score - a.score).slice(0, 6);
   }, [tierEntries, synEntries, allyPicks, unavailableKeys, masteryByKey, mode, anchorAlly]);
 
-  if (!champs || !version) return <p className="muted">Cargando campeones y tier list del meta…</p>;
+  if (!champs || !version) return <p className="muted">Cargando campeones y estadísticas del parche…</p>;
 
   if (previewChamp) {
     const posMap: Record<string, string> = { TOP: 'TOP', JUNGLE: 'JUNGLE', MID: 'MIDDLE', ADC: 'BOTTOM', SUPPORT: 'UTILITY' };
@@ -214,18 +239,114 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
             ← Volver a Sugerencias de pick
           </button>
           <small className="muted">
-            {ROLE_LABEL[role]} {vsChamp ? `vs ${vsChamp.name}` : ''}
+            {viewMode === 'aram' ? 'ARAM / ARAM Caos' : `${ROLE_LABEL[role]}${vsChamp ? ` vs ${vsChamp.name}` : ''}`}
           </small>
         </div>
         <BlitzBuildBoard
           champ={previewChamp}
           allyChamps={[...allyPicks, previewChamp]}
           enemyChamps={enemyPicks}
-          laneOpponent={vsChamp}
-          position={posMap[role]}
+          laneOpponent={viewMode === 'aram' ? undefined : vsChamp}
+          mapId={viewMode === 'aram' ? 12 : 11}
+          queueName={viewMode === 'aram' ? 'ARAM' : cs.queueName ?? 'Solo/Dúo'}
+          position={viewMode === 'aram' ? 'MIDDLE' : posMap[role]}
           compact
         />
       </div>
+    );
+  }
+
+  // Vista dedicada para ARAM / ARAM Caos: calificación D–S real para tu roll, la banca y aliados.
+  if (viewMode === 'aram') {
+    const selectable = [...(aramPool.mine ? [aramPool.mine] : []), ...aramPool.bench];
+    const rankedSelectable = selectable
+      .map((c) => ({ champ: c, ev: aramEvals[c.id], isMine: c.id === aramPool.mine?.id }))
+      .sort((a, b) => (a.ev?.tier ?? 9) - (b.ev?.tier ?? 9) || (b.ev?.winRate ?? 0) - (a.ev?.winRate ?? 0));
+    const bestId = rankedSelectable[0]?.champ.id;
+    const comp = teamComposition([...(aramPool.mine ? [aramPool.mine] : []), ...aramPool.team]);
+
+    return (
+      <section className="csug-shell">
+        <header className="csug-top">
+          <div className="row gap-s center-y wrap">
+            <span className="csug-pill">❄️ Análisis ARAM / ARAM Caos</span>
+            <span className="muted" style={{ fontSize: 12 }}>
+              Rango real D–S según rendimiento del parche actual · Equipo: {comp.adPct}% AD / {comp.apPct}% AP
+            </span>
+          </div>
+          <Segmented
+            value={viewMode}
+            onChange={setViewMode}
+            options={[
+              { value: 'aram', label: 'ARAM / Caos' },
+              { value: 'rift', label: 'Grieta' },
+            ]}
+          />
+        </header>
+
+        <div className="csug-aram-block">
+          <div className="csug-sugs-head">
+            <div>
+              <h3>Tus opciones disponibles ({selectable.length})</h3>
+              <p className="muted">Tu campeón actual y toda la banca, ordenados de Tier S+ a D según su win rate en ARAM.</p>
+            </div>
+          </div>
+
+          {rankedSelectable.length === 0 ? (
+            <p className="muted">Esperando campeones asignados en sala…</p>
+          ) : (
+            <div className="csug-grid">
+              {rankedSelectable.map(({ champ, ev, isMine }) => {
+                const tb = tierBadge(ev?.tier);
+                const mast = masteryByKey.get(champ.key);
+                const isBest = champ.id === bestId && rankedSelectable.length > 1;
+                return (
+                  <button key={champ.id} type="button" className={cx('csug-pick-card', isBest && 'best-pick')} onClick={() => setPreviewChamp(champ)}>
+                    <span className="csug-score">
+                      {isMine ? <em className="tag">Actual</em> : isBest ? <em className="scout-tag good">Mejor opción</em> : <em className="muted">Banca</em>}
+                    </span>
+                    <span className="csug-pick-avatar">
+                      <img src={img.square(version, champ.id)} width={60} height={60} alt={champ.name} />
+                      {mast && mast.level >= 5 && <em className="csug-mast">M{mast.level}</em>}
+                      <b className={cx('csug-tbadge', tb.cls)}>{tb.label}</b>
+                    </span>
+                    <strong>{champ.name}</strong>
+                    <small className="csug-rank">
+                      {ev ? `Tier ${tb.label} · ${(ev.winRate * 100).toFixed(1)}% WR · ${ev.kda.toFixed(1)} KDA` : 'Evaluando estadísticas…'}
+                    </small>
+                    <span className="csug-hint">
+                      {ev ? `${ev.games.toLocaleString('es')} partidas · Click para build y aumentos` : 'Click para ver build ARAM'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {aramPool.team.length > 0 && (
+          <div className="csug-card">
+            <div className="csug-card-head">
+              <strong>Tu equipo en ARAM ({aramPool.team.length + (aramPool.mine ? 1 : 0)})</strong>
+            </div>
+            <div className="row gap wrap">
+              {aramPool.team.map((c) => {
+                const ev = aramEvals[c.id];
+                const tb = tierBadge(ev?.tier);
+                return (
+                  <button key={c.id} type="button" className="meta-pill" onClick={() => setPreviewChamp(c)}>
+                    <img src={img.square(version, c.id)} width={24} height={24} alt={c.name} />
+                    <strong>{c.name}</strong>
+                    <span className={cx('tier-pill', tb.cls)}>{tb.label}</span>
+                    {ev && <small>{(ev.winRate * 100).toFixed(1)}%</small>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        <div className="csug-patch">Parche {version} · Estadísticas reales de ARAM</div>
+      </section>
     );
   }
 
@@ -237,6 +358,14 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
       <header className="csug-top">
         <span className="csug-pill">✨ Sugerencias</span>
         <div className="csug-filters">
+          <Segmented
+            value={viewMode}
+            onChange={setViewMode}
+            options={[
+              { value: 'rift', label: 'Grieta' },
+              { value: 'aram', label: 'ARAM / Caos' },
+            ]}
+          />
           <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Rol">
             {ROLES.map((r) => (
               <option key={r} value={r}>
@@ -272,12 +401,12 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
             </div>
             {!tierEntries.length ? (
               <p className="muted" style={{ fontSize: 12 }}>
-                Cargando tier list real…
+                Cargando tier list actual…
               </p>
             ) : (
               <div className="csug-list">
                 {visibleTier.map(({ entry, champ }) => {
-                  const tm = TIER_META(entry.tier);
+                  const tm = tierBadge(entry.tier);
                   const taken = unavailableKeys.has(champ.key);
                   return (
                     <button key={champ.id} type="button" className={cx('csug-tier-row', taken && 'taken')} onClick={() => setPreviewChamp(champ)} title={`Ver build de ${champ.name}`}>
@@ -359,7 +488,7 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
                   </button>
                 ))
               ) : (
-                <small className="muted">Abre LoL para ver tus maestrías</small>
+                <small className="muted">Abre League of Legends para sincronizar tus maestrías</small>
               )}
             </div>
           </div>
@@ -367,7 +496,7 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
           <div className="csug-sugs-head">
             <div>
               <h3>Sugerencias Personalizadas</h3>
-              <p className="muted">Se actualiza según el meta de OP.GG, tus maestrías, aliados y rival de línea.</p>
+              <p className="muted">Actualizado en tiempo real según el meta, tus maestrías, sinergias aliadas y rival de línea.</p>
             </div>
             <div className="segmented">
               <button type="button" className={cx(mode === 'balanced' && 'on')} onClick={() => setMode('balanced')}>
@@ -384,7 +513,7 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
 
           <div className="csug-grid">
             {suggestions.map((s, idx) => {
-              const tm = TIER_META(s.tier);
+              const tm = tierBadge(s.tier);
               const dash = 44;
               const off = dash - (dash * s.score) / 100;
               return (
@@ -408,7 +537,7 @@ export function ChampSuggestions({ cs }: { cs: ChampSelectState }) {
               );
             })}
           </div>
-          <div className="csug-patch">Parche {version} · Datos OP.GG</div>
+          <div className="csug-patch">Parche {version} · Estadísticas del parche actual</div>
         </div>
       </div>
     </section>

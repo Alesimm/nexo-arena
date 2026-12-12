@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby, parseOpggAnalysis, parseOpggSynergies, parseOpggTierList } from '../bridge/core.mjs';
+import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby, parseOpggAnalysis, parseOpggAramAugments, parseOpggSynergies, parseOpggTierList } from '../bridge/core.mjs';
 import { demoClock, demoGame } from '../bridge/demo.mjs';
 
 const eogBlock = {
@@ -449,11 +449,11 @@ describe('builds reales OP.GG MCP', () => {
   });
 
   it('parsea tier list por línea y sinergias reales de OP.GG', () => {
-    const tierText = 'LolListLaneMetaChampions("es_ES","jungle",Data(Positions([Jungle("Lee Sin",false,5794,2884,43024,0.5,0.2,0.97,0.31,3.06,1,1,1,11),Jungle("Bel\'Veth",false,643,361,4537,0.56,0.02,0.96,0.02,2.55,2,2,2,21)])))';
+    const tierText = 'LolListLaneMetaChampions("es_ES","all",Data(Positions([Jungle("Lee Sin",false,5794,2884,43024,0.5,0.2,0.97,0.31,3.06,1,1,1,11),Top("Malphite",false,1997,1060,8490,0.53,0.07,0.8,0.16,2.53,1,1,1,1)])))';
     const tiers = parseOpggTierList(tierText);
     expect(tiers).toHaveLength(2);
-    expect(tiers[0]).toMatchObject({ name: 'Lee Sin', play: 5794, win: 2884, tier: 1, rank: 1 });
-    expect(tiers[1]).toMatchObject({ name: "Bel'Veth", tier: 2 });
+    expect(tiers[0]).toMatchObject({ position: 'JUNGLE', name: 'Lee Sin', play: 5794, win: 2884, tier: 1, rank: 1 });
+    expect(tiers[1]).toMatchObject({ position: 'TOP', name: 'Malphite', tier: 1 });
     expect(parseOpggTierList('')).toEqual([]);
 
     const synText = 'LolGetChampionSynergies("Darius","top","jungle","es_ES",Data([Synergie(122,"Darius","TOP",64,"Lee Sin","JUNGLE",1,0,831,419,0.5,SynergyTierData(1,2,2,1))]))';
@@ -461,5 +461,22 @@ describe('builds reales OP.GG MCP', () => {
     expect(syns).toHaveLength(1);
     expect(syns[0]).toMatchObject({ allyName: 'Darius', championId: '64', name: 'Lee Sin', play: 831, win: 419, tier: 1 });
     expect(parseOpggSynergies(null)).toEqual([]);
+
+    // ARAM AverageStats (6 campos sin ban_rate) + aumentos ARAM Caos + banca en ChampSelect
+    const aramParsed = parseOpggAnalysis('LolGetChampionAnalysis("Ahri",Data(Summary(AverageStats(440,0.5,0.09,3.4,3,74))))');
+    expect(aramParsed?.summary).toMatchObject({ games: 440, winRate: 0.5, kda: 3.4, tier: 3, rank: 74, banRate: 0 });
+
+    const augs = parseOpggAramAugments('LolListAramAugments("es_ES",103,Data([Augment(1136,"A cachetazo limpio","Ganas <status>fuerza</status>.",1,85.5,0.21)]))');
+    expect(augs).toHaveLength(1);
+    expect(augs[0]).toMatchObject({ id: 1136, name: 'A cachetazo limpio', desc: 'Ganas fuerza.', tier: 1 });
+
+    const aramCs = parseChampSelect({
+      benchEnabled: true,
+      benchChampions: [{ championId: 103 }, { championId: 99 }],
+      localPlayerCellId: 0,
+      myTeam: [{ cellId: 0, championId: 122 }],
+      theirTeam: [],
+    });
+    expect(aramCs).toMatchObject({ benchEnabled: true, gameMode: 'ARAM', benchChampions: ['103', '99'] });
   });
 });

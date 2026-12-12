@@ -20,7 +20,6 @@ const RankingsPage = lazy(() => import('./pages/Rankings').then((m) => ({ defaul
 const PlayersPage = lazy(() => import('./pages/Players').then((m) => ({ default: m.PlayersPage })));
 const PlayerProfilePage = lazy(() => import('./pages/Players').then((m) => ({ default: m.PlayerProfilePage })));
 const RoulettesPage = lazy(() => import('./pages/Roulettes').then((m) => ({ default: m.RoulettesPage })));
-const MinigamesPage = lazy(() => import('./pages/Minigames').then((m) => ({ default: m.MinigamesPage })));
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })));
 
 const icon = (d: ReactNode) => (
@@ -39,7 +38,6 @@ const NAV_ITEMS: { path: string; label: string; icon: ReactNode }[] = [
   { path: 'jugadores', label: 'Jugadores', icon: icon(<path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm-6 9c0-3.3 2.7-6 6-6s6 2.7 6 6m1-9a3 3 0 1 0-1-5.8M21 20c0-2.8-1.7-5-4-5.7" />) },
   { path: 'clasificacion', label: 'Ranking', icon: icon(<path d="M5 20V11m7 9V4m7 16v-6" />) },
   { path: 'ruletas', label: 'Ruletas', icon: icon(<path d="M12 3v18m9-9H3m15.4-6.4L5.6 18.4m12.8 0L5.6 5.6M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z" />) },
-  { path: 'minijuegos', label: 'Minijuegos', icon: icon(<path d="M7 8h10a5 5 0 0 1 5 5v2a3 3 0 0 1-5.5 1.7L15.5 15h-7l-1 1.7A3 3 0 0 1 2 15v-2a5 5 0 0 1 5-5zm0 3v3m-1.5-1.5h3M16 11.5h.01M18 13.5h.01" />) },
 ];
 
 function page(route: string[]): ReactNode {
@@ -61,8 +59,6 @@ function page(route: string[]): ReactNode {
       return b ? <PlayerProfilePage key={b} id={b} /> : <PlayersPage />;
     case 'ruletas':
       return <RoulettesPage />;
-    case 'minijuegos':
-      return <MinigamesPage />;
     case 'riot':
       return <SettingsPage section="conexion" />;
     case 'ajustes':
@@ -141,7 +137,7 @@ function Shell({ route }: { route: string[] }) {
               {n.icon}
               <span>{n.label}</span>
               {n.path === 'partida' && app.pending && <i className="nav-dot" title="Partida en preparación" />}
-              {n.path === 'vivo' && inGame && <i className="nav-dot live" title="Partida en curso" />}
+              {n.path === 'vivo' && (inGame || inChampSelect) && <i className="nav-dot live" title={inGame ? 'Partida en curso' : 'Selección de campeones'} />}
             </a>
           ))}
         </nav>
@@ -160,6 +156,18 @@ function Shell({ route }: { route: string[] }) {
       </main>
       <ChampDatalist />
       <ConfirmHost />
+      {current !== 'vivo' && (inChampSelect || inGame) && (
+        <div className={cx('floating-return', inChampSelect ? 'cs' : 'live')} role="status">
+          <span className="floating-dot" aria-hidden="true" />
+          <div className="floating-copy">
+            <strong>{inChampSelect ? `Selección de campeones · ${bridge?.champSelect?.timeLeftSec ?? 0}s` : `Partida en curso · ${clock(bridge?.live?.gameTime ?? 0)}`}</strong>
+            <small>{inChampSelect ? (bridge?.champSelect?.queueName ?? 'En sala de selección') : 'Marcador, builds y seguimiento en tiempo real'}</small>
+          </div>
+          <button type="button" className="btn primary small" onClick={() => navigate('vivo')}>
+            {inChampSelect ? 'Volver a Selección' : 'Volver a En vivo'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

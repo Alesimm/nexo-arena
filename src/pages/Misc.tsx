@@ -121,13 +121,19 @@ export function HomePage() {
             </div>
           </div>
           <div className="home-lol-stats">
-            <div>
-              <small className="muted">Solo / Dúo</small>
-              <strong>{fmtRank(meProfile.solo)}</strong>
+            <div className="home-rank-item">
+              <img src={img.rankCrest(meProfile.solo?.tier)} width={30} height={30} alt="" />
+              <div>
+                <small className="muted">Solo / Dúo</small>
+                <strong>{fmtRank(meProfile.solo)}</strong>
+              </div>
             </div>
-            <div>
-              <small className="muted">Flexible</small>
-              <strong>{fmtRank(meProfile.flex)}</strong>
+            <div className="home-rank-item">
+              <img src={img.rankCrest(meProfile.flex?.tier)} width={30} height={30} alt="" />
+              <div>
+                <small className="muted">Flexible</small>
+                <strong>{fmtRank(meProfile.flex)}</strong>
+              </div>
             </div>
             {recentMe && (
               <div>

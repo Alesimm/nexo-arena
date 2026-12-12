@@ -135,6 +135,8 @@ export const img = {
   item: (version: string, id: number) => `${CDN}/cdn/${version}/img/item/${id}.png`,
   spell: (version: string, id: string) => `${CDN}/cdn/${version}/img/spell/${id}.png`,
   profileIcon: (version: string, id: number) => `${CDN}/cdn/${version}/img/profileicon/${id}.png`,
+  rankCrest: (tier?: string | null) =>
+    `https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-static-assets/global/default/images/ranked-mini-crests/${(tier || 'unranked').toLowerCase()}.svg`,
 };
 
 /** Convierte el nombre interno que da el cliente en partida (p. ej. "game_character_displayname_Annie") en id. */

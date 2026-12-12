@@ -2,58 +2,18 @@ import { useEffect, useMemo, useState } from 'react';
 import { PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
 import { clock } from '../core/live';
 import { computeStats } from '../core/stats';
-import { OVERLAY_CORNERS, ROLES, ROLE_LABEL, type OverlayCorner, type OverlaySettings } from '../core/types';
+import { OVERLAY_CORNERS, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { useChampions, type Champ } from '../data/ddragon';
 import { focusMainWindow, pushOverlayConfig, resetOverlayPos, setCompactMove, setOverlayMode, useDesktop } from '../desktop';
 import { saveSettings, useApp } from '../store/store';
-import { Avatar, ChampSelect, playerName, WinBar } from '../ui/bits';
-import { Btn, cx, Empty, Field, navigate, Panel, Segmented, Switch } from '../ui/kit';
-import { BlitzBuildBoard } from './Builds';
+import { Avatar, playerName, WinBar } from '../ui/bits';
+import { BlitzBuildBoard } from '../ui/BlitzBuildBoard';
+import { Btn, cx, Empty, navigate, Panel, Segmented, Switch } from '../ui/kit';
 import { LiveBanner } from '../ui/LiveBanner';
 import { ChampSuggestions } from '../ui/ChampSuggestions';
 import { BlitzMatchCards, ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
 
 const hotkeyLabel = (accelerator: string) => accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
-
-/** Explorador rápido de builds y runas oficiales del parche actual (disponible incluso fuera de partida). */
-function MetaExplorer() {
-  const { data: champs } = useChampions();
-  const [champId, setChampId] = useState('Ahri');
-  const [role, setRole] = useState<string>('MID');
-  const [mapId, setMapId] = useState<number>(11);
-  const champ = champs?.byId[champId] ?? champs?.list[0];
-  if (!champ) return null;
-  const posMap: Record<string, string> = { TOP: 'TOP', JUNGLE: 'JUNGLE', MID: 'MIDDLE', ADC: 'BOTTOM', SUPPORT: 'UTILITY' };
-  return (
-    <Panel title="Explorador de builds y runas del meta (parche actual)">
-      <div className="row gap wrap center-y">
-        <Field label="Campeón">
-          <ChampSelect value={champ.id} onChange={(id) => id && setChampId(id)} />
-        </Field>
-        <Field label="Rol">
-          <select value={role} onChange={(e) => setRole(e.target.value)}>
-            {ROLES.map((r) => (
-              <option key={r} value={r}>
-                {ROLE_LABEL[r]}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Mapa" group>
-          <Segmented
-            value={mapId}
-            onChange={setMapId}
-            options={[
-              { value: 11, label: 'Grieta' },
-              { value: 12, label: 'ARAM' },
-            ]}
-          />
-        </Field>
-      </div>
-      <BlitzBuildBoard champ={champ} allyChamps={[champ]} enemyChamps={[]} mapId={mapId} position={posMap[role]} compact />
-    </Panel>
-  );
-}
 
 // ───────────────────────── Pantalla «En vivo» ─────────────────────────
 
@@ -75,8 +35,7 @@ export function LivePage() {
     scoutRiotAccounts(players, app.settings.region)
       .then((res) => {
         setScouts(res.results);
-        const via = res.source === 'lcu' ? 'vía cliente de LoL (sin clave de API)' : 'vía API de Riot';
-        setScoutMsg(res.warning ?? `Cuentas públicas analizadas (${Object.keys(res.results).length}) ${via}.`);
+        setScoutMsg(res.warning ?? `Cuentas analizadas (${Object.keys(res.results).length}).`);
       })
       .catch((e: Error) => setScoutMsg(e.message))
       .finally(() => setScouting(false));
@@ -156,7 +115,8 @@ export function LivePage() {
             champ={meChamp}
             allyChamps={allyChamps}
             enemyChamps={enemyChamps}
-            queueName={bridge.lcu.queueName}
+            mapId={cs.benchEnabled || cs.gameMode === 'ARAM' ? 12 : 11}
+            queueName={cs.queueName ?? bridge.lcu.queueName}
             position={meSlot?.position}
             compact
           />
@@ -204,7 +164,6 @@ export function LivePage() {
             </p>
           </Panel>
         </div>
-        <MetaExplorer />
       </>
     );
   }

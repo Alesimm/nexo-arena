@@ -3,23 +3,84 @@ import { cryptoRng, pick, sample, shuffle, uid } from '../core/rng';
 import { DEFAULT_ROLE_SET, ROLE_LABEL, ROLES, type CustomWheel, type GameSide, type Team } from '../core/types';
 import { CHALLENGES, COMPS, DICE_FACES, RESTRICTIONS, type CompChallenge } from '../data/content';
 import { img, ROLE_TAGS, TAG_LABEL, useChampions, type Champ } from '../data/ddragon';
-import { deleteWheel, saveWheel, setPending, useApp } from '../store/store';
+import { deleteWheel, savePlayer, saveWheel, setPending, useApp } from '../store/store';
 import { Avatar, ChampIcon, ChampMulti, PlayerPicker, playerName, useReel, Wheel } from '../ui/bits';
-import { askConfirm, Btn, Chip, cx, Empty, Field, navigate, Panel, RoleIcon, Segmented, Tabs } from '../ui/kit';
+import { askConfirm, Btn, Chip, cx, Field, navigate, Panel, RoleIcon, Segmented, Tabs } from '../ui/kit';
 import { TeamWheelDrawer } from '../ui/TeamWheel';
 
 type TabId = 'equipos' | 'campeon' | 'rol' | 'draft' | 'restricciones' | 'dados' | 'compos' | 'propias';
 
+const MODE_PRESETS = [
+  { id: 'grieta', label: 'Grieta 5v5', desc: '2 equipos × 5 · con roles', gameMode: 'Grieta del Invocador', teamSize: 5, teamCount: 2, roleMode: 'preference' as const },
+  { id: 'aram', label: 'ARAM / Caos', desc: '2 equipos · sin roles fijos', gameMode: 'ARAM', teamSize: 5, teamCount: 2, roleMode: 'none' as const },
+  { id: 'arena', label: 'Arena 2v2v2v2', desc: 'Hasta 4 dúos en pareja', gameMode: 'Personalizado', teamSize: 2, teamCount: 4, roleMode: 'none' as const },
+  { id: 'duelo', label: 'Duelo 1v1', desc: 'Abismo de los Lamentos', gameMode: '1v1 Abismo de los Lamentos', teamSize: 1, teamCount: 2, roleMode: 'none' as const },
+  { id: 'custom', label: 'Personalizado', desc: 'Configura tamaño y equipos', gameMode: 'Personalizado', teamSize: 3, teamCount: 2, roleMode: 'random' as const },
+] as const;
+
 function TeamRoulette() {
   const app = useApp();
   const [selected, setSelected] = useState<string[]>(() => app.players.map((p) => p.id));
+  const [presetId, setPresetId] = useState<(typeof MODE_PRESETS)[number]['id']>('grieta');
+  const [gameMode, setGameMode] = useState<string>('Grieta del Invocador');
   const [teamSize, setTeamSize] = useState(5);
+  const [teamCount, setTeamCount] = useState(2);
   const [roleMode, setRoleMode] = useState<'preference' | 'random' | 'none'>('preference');
+  const [quickName, setQuickName] = useState('');
   const [drawn, setDrawn] = useState<Team[] | null>(null);
   const [firstPick, setFirstPick] = useState<{ team: string; side: 'blue' | 'red'; roll: number } | null>(null);
   const [rollingDie, setRollingDie] = useState(false);
+  const [modeRollMsg, setModeRollMsg] = useState<string | null>(null);
+
   const picked = useMemo(() => app.players.filter((p) => selected.includes(p.id)), [app.players, selected]);
-  const need = teamSize * 2;
+  const need = teamSize * teamCount;
+
+  const applyPreset = (id: (typeof MODE_PRESETS)[number]['id']) => {
+    const p = MODE_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setPresetId(id);
+    setGameMode(p.gameMode);
+    if (id === 'arena') {
+      const autoTeams = Math.min(4, Math.max(2, Math.floor(selected.length / 2) || 2));
+      setTeamSize(2);
+      setTeamCount(autoTeams);
+    } else if (id === 'aram') {
+      const autoSize = Math.min(5, Math.max(1, Math.floor(selected.length / 2) || 5));
+      setTeamSize(autoSize);
+      setTeamCount(2);
+    } else {
+      setTeamSize(p.teamSize);
+      setTeamCount(p.teamCount);
+    }
+    setRoleMode(p.roleMode);
+    setDrawn(null);
+  };
+
+  const spinMode = () => {
+    const pool = MODE_PRESETS.filter((p) => p.id !== 'custom');
+    const chosen = pick(pool);
+    applyPreset(chosen.id);
+    setModeRollMsg(`Modo sorteado: ${chosen.label} (${chosen.desc})`);
+  };
+
+  const addQuickPlayer = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = quickName.trim().slice(0, 24);
+    if (!name) return;
+    const createdId = savePlayer({
+      username: name,
+      nickname: name,
+      riotId: '',
+      region: app.settings.region,
+      avatar: { kind: 'emblem', hue: Math.floor(cryptoRng() * 360) },
+      favoriteChampions: [],
+      roles: [],
+      skill: 5,
+    });
+    setSelected((prev) => [...prev, createdId]);
+    setQuickName('');
+    setDrawn(null);
+  };
 
   const rollFirstPick = () => {
     if (rollingDie) return;
@@ -39,32 +100,27 @@ function TeamRoulette() {
     }, 80);
   };
 
-  if (app.players.length < 2) {
-    return (
-      <Empty title="Faltan jugadores" action={<Btn kind="primary" onClick={() => navigate('jugadores')}>Ir a jugadores</Btn>}>
-        Añade al menos dos jugadores para sortear equipos con la ruleta.
-      </Empty>
-    );
-  }
-
   const playMatch = () => {
     if (!drawn || drawn.length < 2) return;
     const sides: [GameSide, GameSide] = [
       { name: drawn[0].name, players: drawn[0].playerIds.map((playerId) => ({ playerId, role: drawn[0].roles[playerId] })) },
       { name: drawn[1].name, players: drawn[1].playerIds.map((playerId) => ({ playerId, role: drawn[1].roles[playerId] })) },
     ];
-    setPending({ teamSize, gameMode: app.settings.match.gameMode, sides, startedAt: Date.now() });
+    setPending({ teamSize, gameMode, sides, startedAt: Date.now() });
     navigate('partida');
   };
 
   return (
     <div className="col gap">
       <Panel
-        title={`Ruleta de equipos · ${selected.length} jugadores elegidos`}
+        title="1. Elige el modo de juego y los participantes"
         actions={
           <div className="row gap-s wrap">
+            <Btn small onClick={spinMode}>
+              🎡 Sortear modo de juego
+            </Btn>
             <Btn small kind="ghost" onClick={() => (setSelected(app.players.map((p) => p.id)), setDrawn(null))}>
-              Todos
+              Todos ({app.players.length})
             </Btn>
             <Btn small kind="ghost" onClick={() => (setSelected([]), setDrawn(null))}>
               Ninguno
@@ -72,9 +128,23 @@ function TeamRoulette() {
           </div>
         }
       >
+        <div className="mode-preset-grid">
+          {MODE_PRESETS.map((p) => (
+            <button key={p.id} type="button" className={cx('mode-preset-btn', presetId === p.id && 'on')} onClick={() => applyPreset(p.id)}>
+              <strong>{p.label}</strong>
+              <small>{p.desc}</small>
+            </button>
+          ))}
+        </div>
+
+        {modeRollMsg && <div className="notice ok">{modeRollMsg}</div>}
+
         <div className="row gap wrap center-y">
-          <Field label="Modalidad" group>
-            <Segmented value={teamSize} onChange={(n) => (setTeamSize(n), setDrawn(null))} options={[1, 2, 3, 4, 5].map((n) => ({ value: n, label: `${n}v${n}` }))} />
+          <Field label="Jugadores por equipo" group>
+            <Segmented value={teamSize} onChange={(n) => (setTeamSize(n), setDrawn(null))} options={[1, 2, 3, 4, 5].map((n) => ({ value: n, label: `${n}` }))} />
+          </Field>
+          <Field label="Cantidad de equipos" group>
+            <Segmented value={teamCount} onChange={(n) => (setTeamCount(n), setDrawn(null))} options={[2, 3, 4].map((n) => ({ value: n, label: `${n} equipos` }))} />
           </Field>
           <Field label="Roles" group>
             <Segmented
@@ -88,23 +158,36 @@ function TeamRoulette() {
             />
           </Field>
         </div>
-        <PlayerPicker players={app.players} selected={selected} onChange={(ids) => (setSelected(ids), setDrawn(null))} />
+
+        <form className="row gap-s" onSubmit={addQuickPlayer}>
+          <input value={quickName} onChange={(e) => setQuickName(e.target.value)} placeholder="Añadir persona rápida al sorteo (escribe un nombre y pulsa Enter)…" maxLength={24} />
+          <Btn small type="submit" disabled={!quickName.trim()}>
+            + Añadir
+          </Btn>
+        </form>
+
+        {app.players.length > 0 ? (
+          <PlayerPicker players={app.players} selected={selected} onChange={(ids) => (setSelected(ids), setDrawn(null))} />
+        ) : (
+          <p className="muted">Añade al menos {need} personas arriba para girar la ruleta principal.</p>
+        )}
+
         {selected.length < need && (
           <div className="notice warn">
-            Faltan {need - selected.length} jugadores para sortear un {teamSize}v{teamSize}.
+            Seleccionados: {selected.length} de {need} necesarios ({teamCount} equipos de {teamSize}). Puedes añadir más personas arriba o ajustar el tamaño del equipo.
           </div>
         )}
       </Panel>
 
       {selected.length >= need && (
         <Panel
-          title={`Ruleta principal (${teamSize}v${teamSize} · Equipos y roles)`}
+          title={`2. Ruleta principal · ${MODE_PRESETS.find((x) => x.id === presetId)?.label ?? gameMode} (${teamCount}×${teamSize})`}
           actions={
             <div className="row gap-s wrap">
               <Btn small onClick={rollFirstPick} disabled={rollingDie}>
                 {rollingDie ? 'Lanzando dado…' : '🎲 Dado: ¿quién elige primero?'}
               </Btn>
-              {drawn && (
+              {drawn && drawn.length === 2 && (
                 <Btn kind="primary" onClick={playMatch}>
                   Jugar esta partida →
                 </Btn>
@@ -122,9 +205,9 @@ function TeamRoulette() {
           )}
           <TeamWheelDrawer
             players={picked}
-            teamCount={2}
+            teamCount={teamCount}
             teamSize={teamSize}
-            roleSet={DEFAULT_ROLE_SET[teamSize] ?? []}
+            roleSet={roleMode === 'none' ? [] : DEFAULT_ROLE_SET[teamSize] ?? []}
             roleMode={roleMode}
             onComplete={setDrawn}
           />
