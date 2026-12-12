@@ -112,6 +112,121 @@ export function parseChampSelect(cs, session = null) {
   };
 }
 
+/**
+ * Parsea la respuesta compacta de OP.GG MCP (lol_get_champion_analysis) en datos reales
+ * del parche actual: core items, botas, iniciales, runas, hechizos, habilidades y counters.
+ */
+export function parseOpggAnalysis(text) {
+  if (typeof text !== 'string' || !text.includes('LolGetChampionAnalysis(')) return null;
+  const body = text.slice(text.indexOf('LolGetChampionAnalysis('));
+  const coreMatches = [...body.matchAll(/CoreItems\(\[([0-9,\s]*)\],\[([^\]]*)\],(\d+),(\d+),([0-9.]+)\)/g)].map((m) => {
+    const ids = m[1].split(',').map((s) => Number(s.trim())).filter((n) => n > 0);
+    const play = Number(m[3]) || 0;
+    const win = Number(m[4]) || 0;
+    return { ids, play, win, winRate: play > 0 ? win / play : 0, pickRate: Number(m[5]) || 0 };
+  });
+  const core = coreMatches.find((c) => c.ids.length >= 3) ?? null;
+  const boots = coreMatches.find((c) => c.ids.length === 1 && c.ids[0] >= 3000 && c.ids[0] < 3200) ?? null;
+  const starter = coreMatches.find((c) => c.ids.length >= 1 && c.ids.some((id) => id < 2100 || id === 3865 || id === 3112 || id === 3184 || id === 2051)) ?? null;
+  const spells = coreMatches.find((c) => c.ids.length === 2 && c.ids.every((id) => id > 0 && id < 60)) ?? null;
+  const extraItems = coreMatches.filter((c) => c.ids.length === 1 && c.ids[0] >= 2500 && c !== boots).map((c) => c.ids[0]);
+
+  const runeMatch = body.match(/Runes\(\d+,(\d+),"[^"]*",\[([0-9,\s]+)\],\[[^\]]*\],(\d+),"[^"]*",\[([0-9,\s]+)\],\[[^\]]*\],\[([0-9,\s]*)\],\[[^\]]*\],(\d+),(\d+)/);
+  const runes = runeMatch
+    ? {
+        primaryStyleId: Number(runeMatch[1]),
+        primaryIds: runeMatch[2].split(',').map((s) => Number(s.trim())).filter(Boolean),
+        secondaryStyleId: Number(runeMatch[3]),
+        secondaryIds: runeMatch[4].split(',').map((s) => Number(s.trim())).filter(Boolean),
+        play: Number(runeMatch[6]) || 0,
+        win: Number(runeMatch[7]) || 0,
+      }
+    : null;
+
+  const skillsMatch = body.match(/Skills\(\[([^\]]+)\],(\d+),(\d+)/);
+  const order = skillsMatch
+    ? skillsMatch[1].replace(/"/g, '').split(',').map((s) => s.trim()).filter((s) => ['Q', 'W', 'E', 'R'].includes(s))
+    : [];
+  const masteryMatch = body.match(/SkillMasteries\(\[([^\]]+)\],(\d+),(\d+)/);
+  const priority = masteryMatch
+    ? masteryMatch[1].replace(/"/g, '').split(',').map((s) => s.trim()).filter((s) => ['Q', 'W', 'E'].includes(s))
+    : [];
+
+  const avgMatch = body.match(/AverageStats\((\d+),([0-9.]+),([0-9.]+),([0-9.]+),([0-9.]+),(\d+)/);
+  const summary = avgMatch
+    ? { games: Number(avgMatch[1]), winRate: Number(avgMatch[2]), pickRate: Number(avgMatch[3]), banRate: Number(avgMatch[4]), tier: Number(avgMatch[6]) }
+    : null;
+
+  const counters = [...body.matchAll(/Counter\((\d+),"([^"]+)",(\d+),(\d+)\)/g)]
+    .slice(0, 6)
+    .map((m) => {
+      const play = Number(m[3]) || 0;
+      const win = Number(m[4]) || 0;
+      return { championId: String(m[1]), name: m[2], play, win, winRate: play > 0 ? win / play : 0 };
+    });
+
+  if (!core && !runes && !order.length) return null;
+  return {
+    source: 'opgg',
+    summary,
+    core,
+    boots,
+    starter,
+    extraItems: [...new Set(extraItems)].slice(0, 8),
+    spells: spells?.ids ?? [],
+    runes,
+    skills: order.length ? { order, priority: priority.length === 3 ? priority : ['Q', 'E', 'W'], play: Number(skillsMatch?.[2] ?? 0), win: Number(skillsMatch?.[3] ?? 0) } : null,
+    counters,
+  };
+}
+
+const OPGG_POS = { TOP: 'top', JUNGLE: 'jungle', MID: 'mid', MIDDLE: 'mid', ADC: 'adc', BOTTOM: 'adc', SUPPORT: 'support', UTILITY: 'support' };
+const OPGG_CHAMP_MAP = { MonkeyKing: 'WUKONG', AurelionSol: 'AURELION_SOL', DrMundo: 'DR_MUNDO', JarvanIV: 'JARVAN_IV', KogMaw: 'KOG_MAW', LeeSin: 'LEE_SIN', MasterYi: 'MASTER_YI', MissFortune: 'MISS_FORTUNE', RekSai: 'REK_SAI', Renata: 'RENATA_GLASC', TahmKench: 'TAHM_KENCH', TwistedFate: 'TWISTED_FATE', XinZhao: 'XIN_ZHAO', KSante: 'KSANTE', Belveth: 'BEL_VETH' };
+
+async function fetchOpggBuild(championId, position, mode) {
+  const champ = OPGG_CHAMP_MAP[championId] ?? String(championId).replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
+  const pos = OPGG_POS[String(position ?? 'MID').toUpperCase()] ?? 'mid';
+  const gameMode = mode === 'ARAM' ? 'aram' : mode === 'Flexible' ? 'flex' : 'ranked';
+  const res = await fetch('https://mcp-api.op.gg/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'lol_get_champion_analysis',
+        arguments: {
+          champion: champ,
+          position: pos,
+          game_mode: gameMode,
+          lang: 'es_ES',
+          client_app: 'NexoArena/0.9.7',
+          desired_output_fields: [
+            'champion',
+            'position',
+            'data.summary.average_stats.{play,win_rate,pick_rate,ban_rate,kda,tier,rank}',
+            'data.summary.positions[].counters[].{champion_id,champion_name,play,win}',
+            'data.core_items.{ids[],ids_names[],play,win,pick_rate}',
+            'data.boots.{ids[],ids_names[],play,win,pick_rate}',
+            'data.starter_items.{ids[],ids_names[],play,win,pick_rate}',
+            'data.last_items[].{ids[],ids_names[],play,win,pick_rate}',
+            'data.fourth_items[].{ids[],ids_names[],play,win,pick_rate}',
+            'data.summoner_spells.{ids[],ids_names[],play,win,pick_rate}',
+            'data.runes.{primary_page_id,primary_rune_ids[],secondary_page_id,secondary_rune_ids[],stat_mod_ids[],play,win,pick_rate}',
+            'data.skills.{order[],play,win,pick_rate}',
+            'data.skill_masteries.{ids[],play,win,pick_rate}',
+          ],
+        },
+      },
+    }),
+  });
+  if (!res.ok) return null;
+  const json = await res.json().catch(() => null);
+  const text = json?.result?.content?.[0]?.text;
+  return parseOpggAnalysis(text);
+}
+
 /** Parsea /lol-ranked/v1/current-ranked-stats o /lol-ranked/v1/ranked-stats/{puuid}. */
 export function parseLcuRanked(data) {
   if (!data || typeof data !== 'object') return { solo: null, flex: null };
@@ -173,6 +288,11 @@ export function parseLcuMatchList(data, myPuuid = null) {
       cs: (num(s.totalMinionsKilled) ?? 0) + (num(s.neutralMinionsKilled) ?? 0),
       gold: num(s.goldEarned) ?? 0,
       damage: num(s.totalDamageDealtToChampions) ?? 0,
+      spells: [num(me.spell1Id), num(me.spell2Id)].filter((x) => x && x > 0),
+      firstBlood: Boolean(s.firstBloodKill),
+      multiKill: num(s.largestMultiKill) ?? 0,
+      spree: num(s.largestKillingSpree) ?? 0,
+      vision: num(s.visionScore) ?? 0,
       items,
     });
   }
@@ -558,6 +678,7 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
   const diagnostics = { lockfilePath: null, lcuLastOkAt: null, liveLastOkAt: null, lastError: null };
   const profileCache = new Map();
   const scoutCache = new Map();
+  const buildCache = new Map();
   const sessionPuuids = new Map(); // riotId (lower) -> puuid desde gameflow/lobby/champSelect
   let lastGame = null; // { gameId, isCustom, lastLive, historyTries }
   let busy = false;
@@ -734,6 +855,24 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
     if (pathname === '/bridge/demo' && method === 'POST') {
       demoStartedAt = body?.on ? (demoStartedAt ?? Date.now()) : null;
       return { status: 200, body: { demo: demoStartedAt != null } };
+    }
+    if (pathname === '/bridge/meta/build') {
+      const champ = (searchParams.get('champion') ?? '').trim();
+      const pos = (searchParams.get('position') ?? 'MID').trim();
+      const mode = (searchParams.get('mode') ?? 'Solo/Dúo').trim();
+      if (!champ) return { status: 400, body: { error: 'Falta el campeón.' } };
+      const key = `${champ}:${pos}:${mode}`;
+      const hit = buildCache.get(key);
+      if (hit && Date.now() - hit.at < 15 * 60_000) return { status: 200, body: hit.data };
+      try {
+        const data = await fetchOpggBuild(champ, pos, mode);
+        if (!data) return { status: 404, body: { error: 'Sin datos en vivo para esta combinación.' } };
+        if (buildCache.size >= 80) buildCache.delete(buildCache.keys().next().value);
+        buildCache.set(key, { at: Date.now(), data });
+        return { status: 200, body: data };
+      } catch {
+        return { status: 502, body: { error: 'No se pudo consultar la API de builds.' } };
+      }
     }
     if (pathname === '/bridge/lcu/me') {
       const meRes = await local.lcu('/lol-summoner/v1/current-summoner');

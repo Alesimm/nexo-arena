@@ -273,7 +273,36 @@ export interface LcuMatchItem {
   cs: number;
   gold: number;
   damage: number;
+  spells?: number[];
+  firstBlood?: boolean;
+  multiKill?: number;
+  spree?: number;
+  vision?: number;
   items: number[];
+}
+
+export interface OpggBuildData {
+  source: 'opgg';
+  summary: { games: number; winRate: number; pickRate: number; banRate: number; tier: number } | null;
+  core: { ids: number[]; play: number; win: number; winRate: number; pickRate: number } | null;
+  boots: { ids: number[]; play: number; win: number; winRate: number; pickRate: number } | null;
+  starter: { ids: number[]; play: number; win: number } | null;
+  extraItems: number[];
+  spells: number[];
+  runes: { primaryStyleId: number; primaryIds: number[]; secondaryStyleId: number; secondaryIds: number[]; play: number; win: number } | null;
+  skills: { order: ('Q' | 'W' | 'E' | 'R')[]; priority: ('Q' | 'W' | 'E')[]; play: number; win: number } | null;
+  counters: { championId: string; name: string; play: number; win: number; winRate: number }[];
+}
+
+export async function fetchOpggBuild(champion: string, position: string, mode: string): Promise<OpggBuildData | null> {
+  try {
+    const q = `champion=${encodeURIComponent(champion)}&position=${encodeURIComponent(position)}&mode=${encodeURIComponent(mode)}`;
+    const res = await fetch(`/bridge/meta/build?${q}`);
+    if (!res.ok) return null;
+    return (await res.json()) as OpggBuildData;
+  } catch {
+    return null;
+  }
 }
 
 export interface LcuMeProfile {

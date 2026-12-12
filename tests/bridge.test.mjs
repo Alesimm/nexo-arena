@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby } from '../bridge/core.mjs';
+import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby, parseOpggAnalysis } from '../bridge/core.mjs';
 import { demoClock, demoGame } from '../bridge/demo.mjs';
 
 const eogBlock = {
@@ -411,5 +411,40 @@ describe('selección de campeones (ChampSelect LCU) y diagnóstico', () => {
     } finally {
       bridge.stop();
     }
+  });
+});
+
+describe('builds reales OP.GG MCP', () => {
+  it('parsea core items, botas, iniciales, hechizos, runas, habilidades, resumen y counters', () => {
+    const sample = [
+      'LolGetChampionAnalysis("CAMILLE","TOP",Data(',
+      'AverageStats(12400,0.518,0.062,0.041,2.31,2,14),',
+      'Counter(122,"Darius",820,360),Counter(24,"Jax",610,275),',
+      'CoreItems([3078,3074,3053],["Trinidad","Hidra","Sterak"],4100,2214,0.34),',
+      'CoreItems([3047],["Botas blindadas"],6200,3224,0.52),',
+      'CoreItems([1055,2003],["Espada de Doran","Poción"],9100,4641,0.75),',
+      'CoreItems([4,12],["Destello","Teleportar"],10500,5460,0.84),',
+      'CoreItems([6333],["Baile de la Muerte"],1800,990,0.15),',
+      'Runes(1,8000,"Precisión",[8005,9111,9104,8014],["a"],8400,"Valor",[8473,8451],["b"],[5005,5008,5011],["c"],8200,4346,0.66),',
+      'Skills(["Q","W","E","Q","Q","R","Q","E","Q","E","R","E","E","W","W"],7100,3763,0.57),',
+      'SkillMasteries(["Q","E","W"],9000,4770,0.72)))',
+    ].join('');
+
+    const parsed = parseOpggAnalysis(sample);
+    expect(parsed).not.toBeNull();
+    expect(parsed.source).toBe('opgg');
+    expect(parsed.summary).toMatchObject({ games: 12400, winRate: 0.518, tier: 2 });
+    expect(parsed.core).toMatchObject({ ids: [3078, 3074, 3053], play: 4100, win: 2214 });
+    expect(parsed.boots).toMatchObject({ ids: [3047] });
+    expect(parsed.starter).toMatchObject({ ids: [1055, 2003] });
+    expect(parsed.spells).toEqual([4, 12]);
+    expect(parsed.extraItems).toEqual([6333]);
+    expect(parsed.runes).toMatchObject({ primaryStyleId: 8000, primaryIds: [8005, 9111, 9104, 8014], secondaryStyleId: 8400, secondaryIds: [8473, 8451] });
+    expect(parsed.skills).toMatchObject({ priority: ['Q', 'E', 'W'] });
+    expect(parsed.skills.order.slice(0, 6)).toEqual(['Q', 'W', 'E', 'Q', 'Q', 'R']);
+    expect(parsed.counters).toHaveLength(2);
+    expect(parsed.counters[0]).toMatchObject({ championId: '122', name: 'Darius', play: 820, win: 360 });
+    expect(parseOpggAnalysis('')).toBeNull();
+    expect(parseOpggAnalysis(null)).toBeNull();
   });
 });

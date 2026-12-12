@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { fetchLcuMe, matchPlayer, useBridge, type LcuMeProfile, type RiotRankInfo } from '../bridge/client';
+import { fetchLcuMe, matchPlayer, useBridge, type LcuMatchItem, type LcuMeProfile, type RiotRankInfo } from '../bridge/client';
 import { img, useChampions } from '../data/ddragon';
+import { SPELL_BY_KEY } from '../data/meta';
 import { savePlayer, useApp } from '../store/store';
 import { ChampIcon, WinBar } from '../ui/bits';
-import { Btn, Empty, fmtDate, Panel, pct, Segmented, Stat } from '../ui/kit';
+import { Btn, cx, Empty, navigate, Panel, pct, Segmented } from '../ui/kit';
 
 const TIER_ES: Record<string, string> = {
   IRON: 'Hierro',
@@ -18,9 +19,22 @@ const TIER_ES: Record<string, string> = {
   CHALLENGER: 'Retador',
 };
 
+const TIER_COLOR: Record<string, string> = {
+  IRON: '#9ca3af',
+  BRONZE: '#cd7f32',
+  SILVER: '#cbd5e1',
+  GOLD: '#f59e0b',
+  PLATINUM: '#38bdf8',
+  EMERALD: '#10b981',
+  DIAMOND: '#60a5fa',
+  MASTER: '#c084fc',
+  GRANDMASTER: '#f87171',
+  CHALLENGER: '#fde047',
+};
+
 const QUEUE_NAME: Record<number, string> = {
   400: 'Normal reclutamiento',
-  420: 'Solo/Dúo',
+  420: 'Solo / Dúo',
   430: 'Selección a ciegas',
   440: 'Flexible',
   450: 'ARAM',
@@ -30,39 +44,81 @@ const QUEUE_NAME: Record<number, string> = {
   0: 'Personalizada',
 };
 
-function RankCard({ title, info }: { title: string; info: RiotRankInfo | null }) {
-  if (!info) {
-    return (
-      <div className="rank-card">
-        <span className="field-label">{title}</span>
-        <strong>Sin clasificar</strong>
-        <small className="muted">Aún sin partidas clasificatorias esta temporada.</small>
-      </div>
-    );
-  }
-  const apex = ['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(info.tier);
-  const label = `${TIER_ES[info.tier] ?? info.tier}${apex ? '' : ` ${info.rank}`}`;
-  const games = info.wins + info.losses;
+function fmtAgo(at: number): string {
+  const diff = Math.max(0, Date.now() - at);
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 60) return `Hace ${Math.max(1, mins)} min`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `Hace ${hrs} h`;
+  return `Hace ${Math.floor(hrs / 24)} d`;
+}
+
+function fmtDur(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function matchBadges(m: LcuMatchItem): { label: string; tone: 'gold' | 'good' | 'info' }[] {
+  const out: { label: string; tone: 'gold' | 'good' | 'info' }[] = [];
+  const mins = Math.max(1, m.durationSec / 60);
+  const kda = (m.k + m.a) / Math.max(1, m.d);
+  const dpm = m.damage / mins;
+  const gpm = m.gold / mins;
+  if (m.win && kda >= 5) out.push({ label: '🏆 MVP', tone: 'gold' });
+  if (m.multiKill && m.multiKill >= 5) out.push({ label: '⚡ Pentakill', tone: 'gold' });
+  else if (m.multiKill === 4) out.push({ label: '⚡ Cuádruple', tone: 'gold' });
+  else if (m.multiKill === 3) out.push({ label: '⚡ Triple', tone: 'info' });
+  if (m.firstBlood) out.push({ label: '🩸 Primera Sangre', tone: 'gold' });
+  if (dpm >= 1100) out.push({ label: '💥 Daño masivo', tone: 'good' });
+  if (gpm >= 520) out.push({ label: '💰 Rico en oro', tone: 'gold' });
+  if (m.spree && m.spree >= 6) out.push({ label: `🔥 Racha ×${m.spree}`, tone: 'good' });
+  if (m.a >= 18) out.push({ label: '🤝 Gran soporte', tone: 'info' });
+  return out.slice(0, 4);
+}
+
+function TierEmblem({ tier }: { tier?: string | null }) {
+  const color = (tier && TIER_COLOR[tier]) || '#64748b';
   return (
-    <div className="rank-card">
-      <div className="row between center-y">
-        <span className="field-label">{title}</span>
-        {info.hotStreak && <span className="scout-tag good">En racha</span>}
+    <span className="tier-crest" style={{ '--crest': color } as React.CSSProperties} aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+        <path d="M12 2 20 6v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-4z" fill="currentColor" opacity=".22" stroke="currentColor" strokeWidth="1.8" />
+        <path d="M12 6.5 16 11l-4 5.5L8 11l4-4.5z" fill="currentColor" />
+      </svg>
+    </span>
+  );
+}
+
+function RankRow({ title, info }: { title: string; info: RiotRankInfo | null }) {
+  const color = info?.tier ? TIER_COLOR[info.tier] ?? '#cbd5e1' : 'var(--muted)';
+  const apex = info && ['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(info.tier);
+  const label = info ? `${TIER_ES[info.tier] ?? info.tier}${apex ? '' : ` ${info.rank}`} · ${info.lp} PL` : 'Sin clasificar';
+  const games = info ? info.wins + info.losses : 0;
+  return (
+    <div className="bp-rank-row">
+      <TierEmblem tier={info?.tier} />
+      <div className="bp-rank-info">
+        <div className="row between center-y">
+          <span>{title}</span>
+          <strong style={{ color }}>{label}</strong>
+        </div>
+        {info ? (
+          <>
+            <WinBar wins={info.wins} games={games} />
+            <small className="muted">
+              {info.wins}V – {info.losses}D{info.hotStreak ? ' · 🔥 En racha' : ''}
+            </small>
+          </>
+        ) : (
+          <small className="muted">Sin partidas clasificatorias</small>
+        )}
       </div>
-      <div className="rank-card-main">
-        <strong>{label}</strong>
-        <span>{info.lp} PL</span>
-      </div>
-      <WinBar wins={info.wins} games={games} />
-      <small className="muted">
-        {info.wins}V · {info.losses}D ({games} partidas)
-        {info.prevTier ? ` · Temp. anterior: ${TIER_ES[info.prevTier] ?? info.prevTier}` : ''}
-      </small>
     </div>
   );
 }
 
 type FilterMode = 'all' | 'ranked' | 'aram' | 'other';
+type SubTab = 'overview' | 'champions' | 'mastery';
 
 export function MyProfilePage() {
   const app = useApp();
@@ -72,6 +128,7 @@ export function MyProfilePage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterMode>('all');
+  const [subTab, setSubTab] = useState<SubTab>('overview');
   const [linkedMsg, setLinkedMsg] = useState<string | null>(null);
 
   const load = () => {
@@ -104,8 +161,6 @@ export function MyProfilePage() {
     const k = list.reduce((s, m) => s + m.k, 0);
     const d = list.reduce((s, m) => s + m.d, 0);
     const a = list.reduce((s, m) => s + m.a, 0);
-    const csMin = list.reduce((s, m) => s + (m.durationSec > 60 ? m.cs / (m.durationSec / 60) : 0), 0) / list.length;
-    const avgDmg = Math.round(list.reduce((s, m) => s + m.damage, 0) / list.length);
     const byChamp = new Map<string, { games: number; wins: number; k: number; d: number; a: number }>();
     for (const m of list) {
       if (!m.championKey) continue;
@@ -117,60 +172,44 @@ export function MyProfilePage() {
       c.a += m.a;
       byChamp.set(m.championKey, c);
     }
-    const topChamps = [...byChamp.entries()].sort((x, y) => y[1].games - x[1].games).slice(0, 6);
-    return { games: list.length, wins, wr: wins / list.length, kda: (k + a) / Math.max(1, d), csMin, avgDmg, topChamps };
+    const topChamps = [...byChamp.entries()].sort((x, y) => y[1].games - x[1].games);
+    return { games: list.length, wins, losses: list.length - wins, wr: wins / list.length, kda: (k + a) / Math.max(1, d), topChamps };
   }, [filtered]);
 
   if (!bridge) {
     return (
-      <>
-        <header className="page-head">
-          <div>
-            <h1>Mi perfil de LoL</h1>
-            <p className="muted">Tu rango, maestrías e historial reciente leídos directamente desde tu cliente, sin necesidad de clave de API.</p>
-          </div>
-        </header>
-        <Empty title="Disponible en la app de escritorio">Abre Nexo Arena en el mismo PC donde juegas League of Legends para ver tu perfil automáticamente.</Empty>
-      </>
+      <Empty title="Disponible en la app de escritorio">
+        Abre Nexo Arena en el mismo PC donde juegas League of Legends para ver tu perfil, rango e historial automáticamente sin clave de API.
+      </Empty>
     );
   }
 
   if (!profile) {
     return (
       <>
-        <header className="page-head">
-          <div>
-            <h1>Mi perfil de LoL</h1>
-            <p className="muted">Tu rango, maestrías e historial reciente sin clave de API de Riot.</p>
-          </div>
-          {bridge.lcu.connected && (
-            <Btn kind="primary" onClick={load} disabled={loading}>
-              {loading ? 'Cargando…' : 'Cargar perfil'}
-            </Btn>
-          )}
-        </header>
         {error && <div className="notice warn">{error}</div>}
         <Empty
           title={bridge.lcu.connected ? 'Cargando tu cuenta de LoL…' : 'Abre el cliente de League of Legends'}
           action={
             bridge.lcu.connected ? (
               <Btn kind="primary" onClick={load} disabled={loading}>
-                Reintentar
+                {loading ? 'Cargando…' : 'Cargar mi perfil'}
               </Btn>
             ) : undefined
           }
         >
-          Al tener el cliente de LoL abierto en este equipo, Nexo Arena lee tu rango, tus maestrías y tus últimas 20 partidas automáticamente, sin pedirte ninguna clave de API.
+          Al tener League of Legends abierto, Nexo Arena lee tu rango, maestrías e historial directamente desde el cliente sin pedir clave de API.
         </Empty>
       </>
     );
   }
 
   const version = champs?.version ?? null;
+  const [gameName, tagLine] = (profile.riotId || 'Invocador').split('#');
   const alreadyInGroup = Boolean(profile.riotId && matchPlayer({ riotId: profile.riotId, team: 100 }, app.players));
 
   const addMeToGroup = () => {
-    const name = profile.riotId.split('#')[0].trim().slice(0, 24) || 'Jugador';
+    const name = gameName.trim().slice(0, 24) || 'Jugador';
     const topChampId = profile.mastery[0] ? champs?.byKey[profile.mastery[0].championKey]?.id : undefined;
     savePlayer({
       username: name,
@@ -182,58 +221,228 @@ export function MyProfilePage() {
       roles: [],
       skill: 5,
     });
-    setLinkedMsg('Tu cuenta se ha añadido a la lista de Jugadores del grupo.');
+    setLinkedMsg('Tu cuenta se añadió a la lista de Jugadores del grupo.');
   };
 
   return (
-    <>
-      <header className="profile-hero">
-        {profile.profileIconId != null && version ? (
-          <img src={img.profileIcon(version, profile.profileIconId)} width={84} height={84} alt="" style={{ borderRadius: 16, border: '1px solid var(--border-strong)' }} />
-        ) : (
-          <div style={{ width: 84, height: 84, borderRadius: 16, background: 'var(--surface-3)' }} />
-        )}
-        <div className="profile-hero-main">
-          <h1>{profile.riotId || 'Mi cuenta'}</h1>
-          <p className="muted">
-            Nivel {profile.level ?? '—'} · Datos leídos directamente de tu cliente de LoL (sin clave de API)
-          </p>
+    <div className="bp-page">
+      <header className="bp-header">
+        <div className="row gap center-y">
+          <div className="bp-avatar">
+            {profile.profileIconId != null && version ? (
+              <img src={img.profileIcon(version, profile.profileIconId)} width={68} height={68} alt="" />
+            ) : (
+              <div className="bp-avatar-empty" />
+            )}
+            {profile.level != null && <b>{profile.level}</b>}
+          </div>
+          <div>
+            <h1 className="bp-name">
+              {gameName}
+              {tagLine && <span>#{tagLine}</span>}
+            </h1>
+            <small className="muted">Conectado vía cliente de LoL (sin clave de API)</small>
+          </div>
         </div>
-        <div className="row gap wrap">
+        <div className="row gap-s wrap">
           {!alreadyInGroup && profile.riotId && (
-            <Btn onClick={addMeToGroup}>Añadirme al grupo</Btn>
+            <Btn small onClick={addMeToGroup}>
+              Añadirme al grupo
+            </Btn>
           )}
-          <Btn kind="primary" onClick={load} disabled={loading}>
+          <Btn small kind="primary" onClick={load} disabled={loading}>
             {loading ? 'Actualizando…' : 'Actualizar'}
           </Btn>
         </div>
       </header>
-      {linkedMsg && <div className="notice ok">{linkedMsg}</div>}
 
-      <div className="grid-2">
-        <RankCard title="Clasificatoria Solo / Dúo" info={profile.solo} />
-        <RankCard title="Clasificatoria Flexible" info={profile.flex} />
+      <div className="bp-tabs">
+        <button type="button" className={cx(subTab === 'overview' && 'on')} onClick={() => setSubTab('overview')}>
+          Resumen
+        </button>
+        <button type="button" className={cx(subTab === 'champions' && 'on')} onClick={() => setSubTab('champions')}>
+          Campeones ({summary?.topChamps.length ?? 0})
+        </button>
+        <button type="button" className={cx(subTab === 'mastery' && 'on')} onClick={() => setSubTab('mastery')}>
+          Maestrías ({profile.mastery.length})
+        </button>
       </div>
 
-      {summary && (
-        <div className="stat-row">
-          <Stat label="Últimas partidas" value={`${summary.wins}V – ${summary.games - summary.wins}D`} sub={`${pct(summary.wr)} victorias`} />
-          <Stat label="KDA medio" value={summary.kda.toFixed(2)} />
-          <Stat label="CS / min medio" value={summary.csMin.toFixed(1)} />
-          <Stat label="Daño medio" value={`${(summary.avgDmg / 1000).toFixed(1)}k`} sub="a campeones" />
+      {linkedMsg && <div className="notice ok">{linkedMsg}</div>}
+
+      {subTab === 'overview' && (
+        <div className="bp-layout">
+          <aside className="bp-side">
+            <div className="bp-card">
+              <div className="blitz-sec-label">Rangos actuales</div>
+              <RankRow title="Solo / Dúo" info={profile.solo} />
+              <RankRow title="Flexible" info={profile.flex} />
+            </div>
+
+            <div className="bp-card">
+              <div className="blitz-sec-label">Campeones recientes</div>
+              {!summary?.topChamps.length ? (
+                <p className="muted">Sin partidas en este filtro.</p>
+              ) : (
+                <div className="bp-champ-list">
+                  {summary.topChamps.slice(0, 6).map(([key, c]) => {
+                    const ch = champs?.byKey[key];
+                    const wr = Math.round((c.wins / c.games) * 100);
+                    return (
+                      <div key={key} className="bp-champ-row">
+                        <ChampIcon id={ch?.id} size={30} />
+                        <span className="bp-champ-name">
+                          <strong>{ch?.name ?? key}</strong>
+                          <small className="muted">{c.games} partidas</small>
+                        </span>
+                        <span className="bp-champ-stat">
+                          <b className={wr >= 50 ? 'up' : 'down'}>{wr}%</b>
+                          <small className="muted">{((c.k + c.a) / Math.max(1, c.d)).toFixed(1)} KDA</small>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </aside>
+
+          <section className="bp-feed">
+            <div className="bp-session-bar">
+              <div className="row gap center-y wrap">
+                <span className="muted">Sesión reciente:</span>
+                {summary ? (
+                  <>
+                    <strong>
+                      {summary.wins}V {summary.losses}D ({pct(summary.wr)})
+                    </strong>
+                    <span className="muted">· {summary.kda.toFixed(1)} KDA</span>
+                  </>
+                ) : (
+                  <span className="muted">Sin partidas</span>
+                )}
+              </div>
+              <div className="row gap-s center-y wrap">
+                {summary?.topChamps.slice(0, 5).map(([key, c]) => {
+                  const ch = champs?.byKey[key];
+                  return (
+                    <span key={key} className="bp-mini-champ" title={`${ch?.name ?? key}: ${c.wins}V ${c.games - c.wins}D`}>
+                      <ChampIcon id={ch?.id} size={26} />
+                      <em>
+                        {c.wins}V {c.games - c.wins}D
+                      </em>
+                    </span>
+                  );
+                })}
+                <Segmented
+                  value={filter}
+                  onChange={setFilter}
+                  options={[
+                    { value: 'all', label: 'Todas' },
+                    { value: 'ranked', label: 'Ranked' },
+                    { value: 'aram', label: 'ARAM' },
+                    { value: 'other', label: 'Otras' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            {filtered.length === 0 ? (
+              <Panel>
+                <p className="muted">No hay partidas recientes en este filtro.</p>
+              </Panel>
+            ) : (
+              <div className="bp-matches">
+                {filtered.map((m) => {
+                  const ch = champs?.byKey[m.championKey];
+                  const mins = Math.max(1, m.durationSec / 60);
+                  const kda = (m.k + m.a) / Math.max(1, m.d);
+                  const dpm = Math.round(m.damage / mins);
+                  const gpm = Math.round(m.gold / mins);
+                  const badges = matchBadges(m);
+                  const spells = (m.spells ?? []).map((id) => SPELL_BY_KEY[id]).filter(Boolean);
+                  return (
+                    <article key={m.id} className={cx('bp-match', m.win ? 'win' : 'loss')}>
+                      <div className="bp-match-top">
+                        <div className="bp-match-champ">
+                          {ch && version ? <img src={img.square(version, ch.id)} width={50} height={50} alt={ch.name} /> : <i />}
+                        </div>
+                        <div className="bp-match-main">
+                          <div className="bp-match-head">
+                            <strong className={m.win ? 'v-win' : 'v-loss'}>{m.win ? 'Victoria' : 'Derrota'}</strong>
+                            <span>· {QUEUE_NAME[m.queueId] ?? m.mode}</span>
+                            <span>· {fmtDur(m.durationSec)}</span>
+                            <span>· {fmtAgo(m.at)}</span>
+                          </div>
+                          <div className="bp-match-metrics">
+                            <div>
+                              <strong className={kda >= 3 ? 'v-win' : undefined}>{kda.toFixed(1)} KDA</strong>
+                              <small>
+                                {m.k} / {m.d} / {m.a}
+                              </small>
+                            </div>
+                            <div>
+                              <strong>{dpm.toLocaleString('es')} DPM</strong>
+                              <small>{m.damage.toLocaleString('es')} daño</small>
+                            </div>
+                            <div>
+                              <strong>{gpm.toLocaleString('es')} GPM</strong>
+                              <small>
+                                {m.cs} CS ({(m.cs / mins).toFixed(1)}/m)
+                              </small>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="bp-match-gear">
+                          {spells.length > 0 && version && (
+                            <div className="bp-spells">
+                              {spells.slice(0, 2).map((sp) => (
+                                <img key={sp.id} src={img.spell(version, sp.id)} width={22} height={22} alt={sp.name} title={sp.name} />
+                              ))}
+                            </div>
+                          )}
+                          <div className="bp-items-grid">
+                            {Array.from({ length: 6 }, (_, i) => {
+                              const id = m.items[i];
+                              return id && version ? (
+                                <img key={`${id}-${i}`} src={img.item(version, id)} width={24} height={24} alt="" loading="lazy" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
+                              ) : (
+                                <i key={`empty-${i}`} />
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {badges.length > 0 && (
+                        <div className="bp-badges">
+                          {badges.map((b) => (
+                            <span key={b.label} className={cx('bp-badge', b.tone)}>
+                              {b.label}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </div>
       )}
 
-      <div className="grid-2">
-        <Panel title="Campeones recientes">
+      {subTab === 'champions' && (
+        <Panel title="Rendimiento por campeón (últimas 20 partidas)">
           {!summary?.topChamps.length ? (
-            <p className="muted">Sin partidas en este filtro.</p>
+            <p className="muted">Sin datos de campeones recientes.</p>
           ) : (
             <table className="table">
               <thead>
                 <tr>
                   <th>Campeón</th>
-                  <th className="num">PJ</th>
+                  <th className="num">Partidas</th>
                   <th className="num">KDA</th>
                   <th>Victorias</th>
                 </tr>
@@ -245,11 +454,11 @@ export function MyProfilePage() {
                     <tr key={key}>
                       <td>
                         <span className="row gap-s center-y">
-                          <ChampIcon id={ch?.id} size={24} /> {ch?.name ?? key}
+                          <ChampIcon id={ch?.id} size={28} /> {ch?.name ?? key}
                         </span>
                       </td>
                       <td className="num">{c.games}</td>
-                      <td className="num">{((c.k + c.a) / Math.max(1, c.d)).toFixed(1)}</td>
+                      <td className="num">{((c.k + c.a) / Math.max(1, c.d)).toFixed(2)}</td>
                       <td>
                         <WinBar wins={c.wins} games={c.games} />
                       </td>
@@ -260,78 +469,41 @@ export function MyProfilePage() {
             </table>
           )}
         </Panel>
+      )}
 
-        <Panel title="Mayor maestría">
-          {profile.mastery.length === 0 ? (
-            <p className="muted">Sin datos de maestría disponibles.</p>
-          ) : (
-            <div className="row gap wrap">
-              {profile.mastery.map((m) => {
-                const ch = champs?.byKey[m.championKey];
-                return (
-                  <span key={m.championKey} className="champ-pill">
-                    <ChampIcon id={ch?.id} size={24} />
-                    {ch?.name ?? m.championKey} · M{m.level} · {Math.round(m.points / 1000)}k
-                  </span>
-                );
-              })}
-            </div>
-          )}
-        </Panel>
-      </div>
-
-      <Panel
-        title={`Historial reciente (${filtered.length})`}
-        actions={
-          <Segmented
-            value={filter}
-            onChange={setFilter}
-            options={[
-              { value: 'all', label: 'Todas' },
-              { value: 'ranked', label: 'Clasificatorias' },
-              { value: 'aram', label: 'ARAM' },
-              { value: 'other', label: 'Otras' },
-            ]}
-          />
-        }
-      >
-        {filtered.length === 0 ? (
-          <p className="muted">No hay partidas recientes en este filtro.</p>
-        ) : (
-          <ul className="history">
-            {filtered.map((m) => {
+      {subTab === 'mastery' && (
+        <Panel title="Tus mayores maestrías">
+          <div className="bp-mastery-grid">
+            {profile.mastery.map((m) => {
               const ch = champs?.byKey[m.championKey];
-              const mins = Math.max(1, Math.round(m.durationSec / 60));
-              const csm = m.durationSec > 60 ? (m.cs / (m.durationSec / 60)).toFixed(1) : '0.0';
               return (
-                <li key={m.id} className={m.win ? 'win' : 'loss'}>
-                  <ChampIcon id={ch?.id} size={34} />
-                  <span className="history-main">
-                    <strong>
-                      {m.win ? 'Victoria' : 'Derrota'} · {ch?.name ?? m.championKey}
-                    </strong>
-                    <small>
-                      {QUEUE_NAME[m.queueId] ?? m.mode} · {mins} min · {fmtDate(m.at)}
-                    </small>
-                  </span>
-                  <span className="strong">
-                    {m.k}/{m.d}/{m.a}
-                  </span>
-                  <span className="muted">
-                    {m.cs} CS ({csm}/m) · {(m.damage / 1000).toFixed(1)}k daño
-                  </span>
-                  <span className="lb-items">
-                    {version &&
-                      m.items.slice(0, 6).map((id, i) => (
-                        <img key={`${id}-${i}`} src={img.item(version, id)} width={22} height={22} alt="" loading="lazy" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
-                      ))}
-                  </span>
-                </li>
+                <div
+                  key={m.championKey}
+                  className="bp-mastery-card"
+                  style={ch ? { backgroundImage: `linear-gradient(180deg, rgba(14,15,20,.6), rgba(14,15,20,.95)), url(${img.splash(ch.id)})` } : undefined}
+                >
+                  <ChampIcon id={ch?.id} size={42} />
+                  <strong>{ch?.name ?? m.championKey}</strong>
+                  <span className="scout-tag good">Maestría {m.level}</span>
+                  <small className="muted">{m.points.toLocaleString('es')} puntos</small>
+                </div>
               );
             })}
-          </ul>
-        )}
-      </Panel>
-    </>
+          </div>
+        </Panel>
+      )}
+
+      {bridge.live && (
+        <div className="bp-live-float">
+          <div>
+            <strong>Partida en curso</strong>
+            <small className="muted">Vuelve al marcador en vivo para ver equipos, skins y builds.</small>
+          </div>
+          <Btn kind="primary" small onClick={() => navigate('vivo')}>
+            Volver a la partida
+          </Btn>
+        </div>
+      )}
+    </div>
   );
 }
