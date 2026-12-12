@@ -1,13 +1,105 @@
 import { useMemo, useState } from 'react';
 import { cryptoRng, pick, sample, shuffle, uid } from '../core/rng';
-import { ROLE_LABEL, ROLES, type CustomWheel } from '../core/types';
+import { DEFAULT_ROLE_SET, ROLE_LABEL, ROLES, type CustomWheel, type GameSide, type Team } from '../core/types';
 import { CHALLENGES, COMPS, DICE_FACES, RESTRICTIONS, type CompChallenge } from '../data/content';
 import { img, ROLE_TAGS, TAG_LABEL, useChampions, type Champ } from '../data/ddragon';
-import { deleteWheel, saveWheel, useApp } from '../store/store';
+import { deleteWheel, saveWheel, setPending, useApp } from '../store/store';
 import { Avatar, ChampIcon, ChampMulti, PlayerPicker, playerName, useReel, Wheel } from '../ui/bits';
-import { Btn, Chip, cx, Field, Panel, RoleIcon, Tabs } from '../ui/kit';
+import { Btn, Chip, cx, Empty, Field, navigate, Panel, RoleIcon, Segmented, Tabs } from '../ui/kit';
+import { TeamWheelDrawer } from '../ui/TeamWheel';
 
-type TabId = 'campeon' | 'rol' | 'draft' | 'restricciones' | 'dados' | 'compos' | 'propias';
+type TabId = 'equipos' | 'campeon' | 'rol' | 'draft' | 'restricciones' | 'dados' | 'compos' | 'propias';
+
+function TeamRoulette() {
+  const app = useApp();
+  const [selected, setSelected] = useState<string[]>(() => app.players.map((p) => p.id));
+  const [teamSize, setTeamSize] = useState(5);
+  const [roleMode, setRoleMode] = useState<'preference' | 'random' | 'none'>('preference');
+  const [drawn, setDrawn] = useState<Team[] | null>(null);
+  const picked = useMemo(() => app.players.filter((p) => selected.includes(p.id)), [app.players, selected]);
+  const need = teamSize * 2;
+
+  if (app.players.length < 2) {
+    return (
+      <Empty title="Faltan jugadores" action={<Btn kind="primary" onClick={() => navigate('jugadores')}>Ir a jugadores</Btn>}>
+        Añade al menos dos jugadores para sortear equipos con la ruleta.
+      </Empty>
+    );
+  }
+
+  const playMatch = () => {
+    if (!drawn || drawn.length < 2) return;
+    const sides: [GameSide, GameSide] = [
+      { name: drawn[0].name, players: drawn[0].playerIds.map((playerId) => ({ playerId, role: drawn[0].roles[playerId] })) },
+      { name: drawn[1].name, players: drawn[1].playerIds.map((playerId) => ({ playerId, role: drawn[1].roles[playerId] })) },
+    ];
+    setPending({ teamSize, gameMode: app.settings.match.gameMode, sides, startedAt: Date.now() });
+    navigate('partida');
+  };
+
+  return (
+    <div className="col gap">
+      <Panel
+        title={`Ruleta de equipos · ${selected.length} jugadores elegidos`}
+        actions={
+          <div className="row gap-s wrap">
+            <Btn small kind="ghost" onClick={() => (setSelected(app.players.map((p) => p.id)), setDrawn(null))}>
+              Todos
+            </Btn>
+            <Btn small kind="ghost" onClick={() => (setSelected([]), setDrawn(null))}>
+              Ninguno
+            </Btn>
+          </div>
+        }
+      >
+        <div className="row gap wrap center-y">
+          <Field label="Modalidad" group>
+            <Segmented value={teamSize} onChange={(n) => (setTeamSize(n), setDrawn(null))} options={[1, 2, 3, 4, 5].map((n) => ({ value: n, label: `${n}v${n}` }))} />
+          </Field>
+          <Field label="Roles" group>
+            <Segmented
+              value={roleMode}
+              onChange={(m) => (setRoleMode(m), setDrawn(null))}
+              options={[
+                { value: 'preference', label: 'Preferencias' },
+                { value: 'random', label: 'Al azar' },
+                { value: 'none', label: 'Sin roles' },
+              ]}
+            />
+          </Field>
+        </div>
+        <PlayerPicker players={app.players} selected={selected} onChange={(ids) => (setSelected(ids), setDrawn(null))} />
+        {selected.length < need && (
+          <div className="notice warn">
+            Faltan {need - selected.length} jugadores para sortear un {teamSize}v{teamSize}.
+          </div>
+        )}
+      </Panel>
+
+      {selected.length >= need && (
+        <Panel
+          title={`Sorteo en vivo (${teamSize}v${teamSize})`}
+          actions={
+            drawn && (
+              <Btn kind="primary" onClick={playMatch}>
+                Jugar esta partida →
+              </Btn>
+            )
+          }
+        >
+          <TeamWheelDrawer
+            players={picked}
+            teamCount={2}
+            teamSize={teamSize}
+            roleSet={DEFAULT_ROLE_SET[teamSize] ?? []}
+            roleMode={roleMode}
+            onComplete={setDrawn}
+          />
+        </Panel>
+      )}
+    </div>
+  );
+}
 
 function ChampionRoulette() {
   const { data, error } = useChampions();
@@ -388,19 +480,20 @@ function CustomWheels() {
 }
 
 export function RoulettesPage() {
-  const [tab, setTab] = useState<TabId>('campeon');
+  const [tab, setTab] = useState<TabId>('equipos');
   return (
     <>
       <header className="page-head">
         <div>
           <h1>Ruletas y sorteos</h1>
-          <p className="muted">Azar para decidir campeones, roles, restricciones y retos antes de entrar a la Grieta.</p>
+          <p className="muted">Azar visual para armar equipos 5v5, elegir campeones, roles y retos antes de entrar a la Grieta.</p>
         </div>
       </header>
       <Tabs
         value={tab}
         onChange={setTab}
         tabs={[
+          { id: 'equipos', label: 'Ruleta de equipos' },
           { id: 'campeon', label: 'Campeón' },
           { id: 'rol', label: 'Rol' },
           { id: 'draft', label: 'Draft aleatorio' },
@@ -410,6 +503,7 @@ export function RoulettesPage() {
           { id: 'propias', label: 'Mis ruletas' },
         ]}
       />
+      {tab === 'equipos' && <TeamRoulette />}
       {tab === 'campeon' && <ChampionRoulette />}
       {tab === 'rol' && <RoleRoulette />}
       {tab === 'draft' && <RandomDraft />}

@@ -244,27 +244,72 @@ export function Celebration({
 
 // ───────── Ruleta ─────────
 
-const WHEEL_TONES = ['#6a58f5', '#26262f', '#4b3fc4', '#1b1b22', '#8577ff', '#2e2e39', '#3a309c', '#202028'];
+const WHEEL_TONES = ['#6d5dfc', '#2563eb', '#0d9488', '#d97706', '#e11d48', '#7c3aed', '#0284c7', '#16a34a', '#ea580c', '#db2777'];
 
-export function Wheel({ entries, onResult, size = 340 }: { entries: { label: string; weight?: number }[]; onResult: (index: number) => void; size?: number }) {
+function playChime() {
+  try {
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+    [523.25, 659.25, 783.99].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.06);
+      gain.gain.setValueAtTime(0.08, now + idx * 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.06 + 0.25);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.06);
+      osc.stop(now + idx * 0.06 + 0.26);
+    });
+    window.setTimeout(() => void ctx.close(), 600);
+  } catch {
+    /* audio bloqueado */
+  }
+}
+
+export function Wheel({
+  entries,
+  onResult,
+  size = 340,
+  actionLabel = 'Girar ruleta',
+  fast = false,
+  sound = true,
+}: {
+  entries: { label: string; weight?: number }[];
+  onResult: (index: number) => void;
+  size?: number;
+  actionLabel?: string;
+  fast?: boolean;
+  sound?: boolean;
+}) {
   const [angle, setAngle] = useState(0);
   const [spinning, setSpinning] = useState(false);
   const pendingRef = useRef<number | null>(null);
   const n = entries.length;
   const slice = 360 / Math.max(1, n);
-  const r = 100;
+  const r = 98;
 
   const spin = () => {
-    if (spinning || n < 2) return;
+    if (spinning || n < 1) return;
+    if (n === 1) {
+      if (sound) playChime();
+      onResult(0);
+      return;
+    }
     const index = weightedIndex(entries.map((e) => e.weight ?? 1), cryptoRng);
     pendingRef.current = index;
     // El puntero está arriba: se gira hasta que el centro del sector elegido quede en 0°.
-    const jitter = (cryptoRng() - 0.5) * slice * 0.7;
+    const jitter = (cryptoRng() - 0.5) * slice * 0.65;
     const target = 360 - (index * slice + slice / 2) + jitter;
     const base = Math.ceil(angle / 360) * 360;
-    const next = base + 360 * 5 + target;
+    const turns = fast ? 3 : 5;
+    const next = base + 360 * turns + target;
     if (reducedMotion()) {
       setAngle(next);
+      if (sound) playChime();
       onResult(index);
       return;
     }
@@ -275,6 +320,7 @@ export function Wheel({ entries, onResult, size = 340 }: { entries: { label: str
   const done = () => {
     if (!spinning) return;
     setSpinning(false);
+    if (sound) playChime();
     if (pendingRef.current != null) onResult(pendingRef.current);
   };
 
@@ -284,29 +330,45 @@ export function Wheel({ entries, onResult, size = 340 }: { entries: { label: str
   };
 
   return (
-    <div className="wheel-wrap" style={{ width: size }}>
+    <div className={cx('wheel-wrap', spinning && 'spinning')} style={{ width: size }}>
       <div className="wheel-pointer" aria-hidden="true" />
-      <svg viewBox="-104 -104 208 208" width={size} height={size} className="wheel" style={{ transform: `rotate(${angle}deg)`, transition: spinning ? 'transform 4.2s cubic-bezier(.12,.72,.1,1)' : 'none' }} onTransitionEnd={done} role="img" aria-label="Ruleta">
-        <circle r="103" fill="#121215" stroke="#363640" strokeWidth="1.5" />
+      <svg
+        viewBox="-106 -106 212 212"
+        width={size}
+        height={size}
+        className="wheel"
+        style={{ transform: `rotate(${angle}deg)`, transition: spinning ? `transform ${fast ? '1.6s' : '3.8s'} cubic-bezier(.12,.76,.1,1)` : 'none' }}
+        onTransitionEnd={done}
+        role="img"
+        aria-label="Ruleta"
+      >
+        <circle r="104" fill="#121218" stroke="rgba(255,255,255,0.18)" strokeWidth="2.5" />
         {entries.map((e, i) => {
           const [x1, y1] = point(i * slice, r);
           const [x2, y2] = point((i + 1) * slice, r);
           const [tx, ty] = point(i * slice + slice / 2, r * 0.62);
+          const [px, py] = point(i * slice, 101.5);
           const rot = i * slice + slice / 2 - 90;
-          const label = e.label.length > 22 ? `${e.label.slice(0, 21)}…` : e.label;
+          const label = e.label.length > 20 ? `${e.label.slice(0, 19)}…` : e.label;
           return (
             <g key={i}>
-              {n === 1 ? <circle r={r} fill={WHEEL_TONES[0]} /> : <path d={`M0 0 L${x1} ${y1} A${r} ${r} 0 ${slice > 180 ? 1 : 0} 1 ${x2} ${y2} Z`} fill={WHEEL_TONES[i % WHEEL_TONES.length]} stroke="#121215" strokeWidth="1.5" />}
-              <text x={tx} y={ty} transform={`rotate(${rot} ${tx} ${ty})`} textAnchor="middle" dominantBaseline="middle" fontSize={n > 14 ? 5 : n > 8 ? 6.5 : 8} fill="#f4f4f5">
+              {n === 1 ? (
+                <circle r={r} fill={WHEEL_TONES[0]} />
+              ) : (
+                <path d={`M0 0 L${x1} ${y1} A${r} ${r} 0 ${slice > 180 ? 1 : 0} 1 ${x2} ${y2} Z`} fill={WHEEL_TONES[i % WHEEL_TONES.length]} stroke="#0d0d12" strokeWidth="1.5" />
+              )}
+              <text x={tx} y={ty} transform={`rotate(${rot} ${tx} ${ty})`} textAnchor="middle" dominantBaseline="middle" fontSize={n > 14 ? 5.2 : n > 8 ? 6.6 : 8} fontWeight="600" fill="#ffffff">
                 {label}
               </text>
+              <circle cx={px} cy={py} r="1.8" fill="#ffffff" opacity="0.7" />
             </g>
           );
         })}
-        <circle r="12" fill="#f4f4f5" />
+        <circle r="16" fill="#0d0d12" stroke="#ffffff" strokeWidth="2" />
+        <circle r="7" fill="#ffffff" />
       </svg>
-      <Btn kind="primary" large onClick={spin} disabled={spinning || n < 2}>
-        {spinning ? 'Girando…' : 'Girar'}
+      <Btn kind="primary" large onClick={spin} disabled={spinning || n < 1}>
+        {spinning ? 'Girando…' : n === 1 ? 'Asignar último jugador' : actionLabel}
       </Btn>
     </div>
   );

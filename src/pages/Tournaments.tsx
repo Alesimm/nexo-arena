@@ -9,6 +9,7 @@ import { Avatar, Celebration, ChampIcon, ChampMulti, PlayerPicker, playerName, V
 import { Btn, Chip, cx, Empty, Field, fmtDate, Modal, navigate, Panel, RoleIcon, Segmented, Tabs } from '../ui/kit';
 import { ResultDialog } from '../ui/ResultDialog';
 import { defaultSetup, TeamSetup, type SetupOptions } from '../ui/TeamSetup';
+import { TeamWheelDrawer } from '../ui/TeamWheel';
 import { toGen } from './QuickMatch';
 
 const boLabel = (n: number) => `BO${n}`;
@@ -63,8 +64,17 @@ export function TournamentsPage() {
 
 // ───────────────────────── Asistente de creación ─────────────────────────
 
+const PRESETS: { id: string; title: string; desc: string; tag: string; format: TournamentFormat; teamSize: number; bestOf: number; finalBestOf: number; gameMode: string }[] = [
+  { id: 'copa5', title: 'Copa 5v5', desc: 'Eliminación directa clásica en la Grieta, con final al mejor de 3.', tag: '5v5 · Recomendado', format: 'single', teamSize: 5, bestOf: 1, finalBestOf: 3, gameMode: 'Grieta del Invocador' },
+  { id: 'doble5', title: 'Doble eliminación 5v5', desc: 'Llave superior e inferior: nadie queda fuera por una sola derrota.', tag: '5v5 · Competitivo', format: 'double', teamSize: 5, bestOf: 1, finalBestOf: 3, gameMode: 'Grieta del Invocador' },
+  { id: 'liga5', title: 'Liga 5v5', desc: 'Todos contra todos por jornadas y tabla de clasificación.', tag: '5v5 · Todos juegan', format: 'roundrobin', teamSize: 5, bestOf: 1, finalBestOf: 1, gameMode: 'Grieta del Invocador' },
+  { id: 'uno', title: 'Torneo 1v1', desc: 'Duelos individuales en el Abismo de los Lamentos.', tag: '1v1 · Rápido', format: 'single', teamSize: 1, bestOf: 1, finalBestOf: 3, gameMode: '1v1 Abismo de los Lamentos' },
+];
+
 export function TournamentWizard() {
   const app = useApp();
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [preset, setPreset] = useState<string>('copa5');
   const [name, setName] = useState(`Copa ${app.settings.groupName}`);
   const [format, setFormat] = useState<TournamentFormat>('single');
   const [bestOf, setBestOf] = useState(1);
@@ -77,6 +87,7 @@ export function TournamentWizard() {
   const [restrictions, setRestrictions] = useState<string[]>([]);
   const [customRestriction, setCustomRestriction] = useState('');
   const [selected, setSelected] = useState<string[]>(() => app.players.map((p) => p.id));
+  const [drawMode, setDrawMode] = useState<'wheel' | 'balanced' | 'random'>('wheel');
   const [teams, setTeams] = useState<Team[] | null>(null);
   const [swap, setSwap] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -85,17 +96,33 @@ export function TournamentWizard() {
   const teamCount = Math.floor(selected.length / setup.teamSize);
   const leftover = selected.length - teamCount * setup.teamSize;
   const minTeams = format === 'double' ? 3 : 2;
+  const needPlayers = minTeams * setup.teamSize;
+  const selectedPlayers = useMemo(() => app.players.filter((p) => selected.includes(p.id)), [app.players, selected]);
 
-  const makeTeams = () => {
+  const applyPreset = (p: (typeof PRESETS)[number]) => {
+    setPreset(p.id);
+    setFormat(p.format);
+    setBestOf(p.bestOf);
+    setFinalBestOf(p.finalBestOf);
+    setSetup((prev) => ({ ...prev, teamSize: p.teamSize, gameMode: p.gameMode }));
+    setTeams(null);
+  };
+
+  const makeTeams = (balanceOverride?: 'balanced' | 'random') => {
     try {
-      const pool = app.players.filter((p) => selected.includes(p.id));
-      const res = generateTeams(pool.map(toGen), { teamCount, teamSize: setup.teamSize, balance: setup.balance, roleSet: setup.roleSet, roleMode: setup.roleMode });
-      const names = sample(TEAM_NAMES, teamCount);
+      const res = generateTeams(selectedPlayers.map(toGen), {
+        teamCount,
+        teamSize: setup.teamSize,
+        balance: balanceOverride ?? setup.balance,
+        roleSet: setup.roleSet,
+        roleMode: setup.roleMode,
+      });
+      const names = teamCount === 2 ? ['Equipo Azul', 'Equipo Rojo'] : sample(TEAM_NAMES, teamCount);
       setTeams(
         res.teams.map((t, i) => ({
           id: uid(),
           name: setup.teamSize === 1 ? playerName(byId.get(t.playerIds[0])) : names[i] ?? `Equipo ${i + 1}`,
-          hue: Math.round((360 / teamCount) * i + 18) % 360,
+          hue: teamCount === 2 ? (i === 0 ? 215 : 352) : Math.round((360 / teamCount) * i + 18) % 360,
           playerIds: t.playerIds,
           roles: t.roles,
         })),
@@ -152,156 +179,298 @@ export function TournamentWizard() {
     );
   }
 
+  const STEPS = [
+    { n: 1 as const, label: '1 · Formato' },
+    { n: 2 as const, label: `2 · Jugadores (${selected.length})` },
+    { n: 3 as const, label: '3 · Ruleta y equipos' },
+    { n: 4 as const, label: '4 · Reglas y crear' },
+  ];
+
   return (
     <>
       <header className="page-head">
         <div>
           <h1>Nuevo torneo</h1>
-          <p className="muted">{setup.teamSize === 1 ? 'Torneo individual: cada jugador es su propio equipo.' : 'Torneo por equipos.'}</p>
+          <p className="muted">
+            {setup.teamSize}v{setup.teamSize} · {FORMAT_LABEL[format]} · {boLabel(bestOf)}
+          </p>
         </div>
         <Btn kind="ghost" onClick={() => navigate('torneos')}>
           Cancelar
         </Btn>
       </header>
 
-      <div className="grid-2">
-        <Panel title="1 · Formato">
-          <div className="col gap">
-            <Field label="Nombre del torneo">
-              <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} />
-            </Field>
-            <Field label="Formato">
-              <Segmented value={format} onChange={setFormat} options={(Object.keys(FORMAT_LABEL) as TournamentFormat[]).map((f) => ({ value: f, label: FORMAT_LABEL[f] }))} />
-            </Field>
-            <Field label="Partidas por enfrentamiento">
-              <Segmented value={bestOf} onChange={setBestOf} options={BO_OPTIONS} />
-            </Field>
-            {format !== 'roundrobin' && (
-              <Field label={format === 'double' ? 'Gran final' : 'Final'}>
-                <Segmented value={finalBestOf} onChange={setFinalBestOf} options={BO_OPTIONS} />
-              </Field>
-            )}
-            {format === 'single' && (
-              <label className="check">
-                <input type="checkbox" checked={thirdPlace} onChange={(e) => setThirdPlace(e.target.checked)} /> Jugar partido por el tercer puesto
-              </label>
-            )}
-            {format === 'roundrobin' && (
-              <label className="check">
-                <input type="checkbox" checked={doubleRound} onChange={(e) => setDoubleRound(e.target.checked)} /> Ida y vuelta (cada cruce se juega dos veces, cambiando de lado)
-              </label>
-            )}
-          </div>
-        </Panel>
-        <Panel title="2 · Modalidad y roles">
-          <TeamSetup
-            value={setup}
-            onChange={(v) => {
-              setSetup(v);
-              setTeams(null);
-            }}
-          />
-        </Panel>
-      </div>
+      <nav className="wizard-steps" aria-label="Pasos del torneo">
+        {STEPS.map((s) => {
+          const locked = (s.n === 3 && teamCount < minTeams) || (s.n === 4 && !teams);
+          return (
+            <button key={s.n} type="button" className={cx('wizard-step', step === s.n && 'on', step > s.n && 'done')} disabled={locked} onClick={() => setStep(s.n)}>
+              {s.label}
+            </button>
+          );
+        })}
+      </nav>
 
-      <Panel title="3 · Reglas y restricciones">
-        <div className="grid-2">
-          <div className="col gap">
-            <Field label="Reglas personalizadas">
-              <textarea rows={4} value={rules} onChange={(e) => setRules(e.target.value)} placeholder="Ej.: 10 minutos de tolerancia, pausas de máximo 5 minutos, el equipo de arriba del cuadro elige lado…" />
-            </Field>
-            <Field label="Campeones vetados en todo el torneo">
-              <ChampMulti value={banned} onChange={setBanned} />
-            </Field>
-          </div>
-          <Field label="Restricciones">
-            <div className="row gap wrap">
-              {[...RESTRICTIONS.slice(0, 10), ...restrictions.filter((r) => !RESTRICTIONS.slice(0, 10).includes(r))].map((r) => (
-                <Chip key={r} on={restrictions.includes(r)} onClick={() => setRestrictions(restrictions.includes(r) ? restrictions.filter((x) => x !== r) : [...restrictions, r])}>
-                  {r}
-                </Chip>
-              ))}
-            </div>
-            <div className="row gap">
-              <input value={customRestriction} onChange={(e) => setCustomRestriction(e.target.value)} placeholder="Otra restricción…" />
-              <Btn
-                small
-                disabled={!customRestriction.trim()}
-                onClick={() => {
-                  setRestrictions([...new Set([...restrictions, customRestriction.trim()])]);
-                  setCustomRestriction('');
-                }}
-              >
-                Añadir
-              </Btn>
-            </div>
-          </Field>
-        </div>
-      </Panel>
-
-      <Panel
-        title={`4 · Participantes · ${selected.length} elegidos`}
-        actions={
-          <>
-            <Btn small kind="ghost" onClick={() => (setSelected(app.players.map((p) => p.id)), setTeams(null))}>
-              Todos
-            </Btn>
-            <Btn small kind="ghost" onClick={() => (setSelected([]), setTeams(null))}>
-              Ninguno
-            </Btn>
-          </>
-        }
-      >
-        <PlayerPicker
-          players={app.players}
-          selected={selected}
-          onChange={(ids) => {
-            setSelected(ids);
-            setTeams(null);
-          }}
-        />
-        <p className="muted">
-          {teamCount < minTeams
-            ? `Hacen falta al menos ${minTeams * setup.teamSize} jugadores para ${minTeams} equipos de ${setup.teamSize}.`
-            : `Saldrán ${teamCount} equipos de ${setup.teamSize}.${leftover ? ` ${leftover} jugador${leftover > 1 ? 'es quedan' : ' queda'} fuera por sorteo.` : ''}`}
-        </p>
-        {error && <div className="notice warn">{error}</div>}
-        <Btn kind={teams ? 'default' : 'primary'} disabled={teamCount < minTeams} onClick={makeTeams}>
-          {teams ? 'Volver a sortear equipos' : 'Formar equipos'}
-        </Btn>
-      </Panel>
-
-      {teams && (
-        <Panel title="5 · Equipos" actions={<Btn small onClick={() => setTeams(shuffle(teams))}>Sortear orden del cuadro</Btn>}>
-          <p className="muted">{swap ? 'Pulsa al jugador con el que quieres intercambiarlo.' : 'El orden es el de las cabezas de serie. Pulsa dos jugadores para intercambiarlos.'}</p>
-          <div className="team-grid">
-            {teams.map((t, i) => (
-              <div key={t.id} className="team-card" style={{ '--hue': t.hue } as React.CSSProperties}>
-                <div className="team-card-head">
-                  <span className="seed">{i + 1}</span>
-                  <input value={t.name} aria-label="Nombre del equipo" onChange={(e) => setTeams(teams.map((x) => (x.id === t.id ? { ...x, name: e.target.value } : x)))} maxLength={30} />
-                  <small>{Math.round(t.playerIds.reduce((s, id) => s + (byId.get(id)?.rating ?? 1000), 0) / t.playerIds.length)} pts</small>
-                </div>
-                {t.playerIds.map((id) => (
-                  <button key={id} type="button" className={cx('team-player', swap === id && 'sel')} onClick={() => clickPlayer(id)}>
-                    <Avatar player={byId.get(id)} size={28} />
-                    <span>{playerName(byId.get(id))}</span>
-                    {t.roles[id] && (
-                      <small>
-                        <RoleIcon role={t.roles[id]} size={14} /> {ROLE_LABEL[t.roles[id]] ?? t.roles[id]}
-                      </small>
-                    )}
-                  </button>
-                ))}
-              </div>
+      {step === 1 && (
+        <>
+          <div className="preset-grid">
+            {PRESETS.map((p) => (
+              <button key={p.id} type="button" className={cx('preset-card', preset === p.id && 'on')} onClick={() => applyPreset(p)}>
+                <span className="tag">{p.tag}</span>
+                <strong>{p.title}</strong>
+                <small>{p.desc}</small>
+              </button>
             ))}
           </div>
-          <div className="row gap center">
-            <Btn kind="primary" onClick={create}>
+
+          <div className="grid-2">
+            <Panel title="Detalles del torneo">
+              <div className="col gap">
+                <Field label="Nombre del torneo">
+                  <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} />
+                </Field>
+                <Field label="Formato">
+                  <Segmented value={format} onChange={(v) => (setFormat(v), setPreset('custom'))} options={(Object.keys(FORMAT_LABEL) as TournamentFormat[]).map((f) => ({ value: f, label: FORMAT_LABEL[f] }))} />
+                </Field>
+                <Field label="Partidas por enfrentamiento">
+                  <Segmented value={bestOf} onChange={setBestOf} options={BO_OPTIONS} />
+                </Field>
+                {format !== 'roundrobin' && (
+                  <Field label={format === 'double' ? 'Gran final' : 'Final'}>
+                    <Segmented value={finalBestOf} onChange={setFinalBestOf} options={BO_OPTIONS} />
+                  </Field>
+                )}
+                {format === 'single' && (
+                  <label className="check">
+                    <input type="checkbox" checked={thirdPlace} onChange={(e) => setThirdPlace(e.target.checked)} /> Jugar partido por el tercer puesto
+                  </label>
+                )}
+                {format === 'roundrobin' && (
+                  <label className="check">
+                    <input type="checkbox" checked={doubleRound} onChange={(e) => setDoubleRound(e.target.checked)} /> Ida y vuelta (cada cruce se juega dos veces)
+                  </label>
+                )}
+              </div>
+            </Panel>
+            <Panel title="Modalidad y roles">
+              <TeamSetup
+                value={setup}
+                onChange={(v) => {
+                  setSetup(v);
+                  setPreset('custom');
+                  setTeams(null);
+                }}
+              />
+            </Panel>
+          </div>
+          <div className="row gap end">
+            <Btn kind="primary" onClick={() => setStep(2)}>
+              Siguiente: elegir jugadores →
+            </Btn>
+          </div>
+        </>
+      )}
+
+      {step === 2 && (
+        <>
+          <Panel
+            title={`¿Quiénes juegan? · ${selected.length} seleccionados`}
+            actions={
+              <>
+                <Btn small kind="ghost" onClick={() => (setSelected(app.players.map((p) => p.id)), setTeams(null))}>
+                  Todos
+                </Btn>
+                <Btn small kind="ghost" onClick={() => (setSelected([]), setTeams(null))}>
+                  Ninguno
+                </Btn>
+              </>
+            }
+          >
+            <div className={cx('notice', teamCount >= minTeams ? 'ok' : 'warn')}>
+              {teamCount < minTeams
+                ? `Te faltan ${needPlayers - selected.length} jugadores para armar al menos ${minTeams} equipos de ${setup.teamSize}v${setup.teamSize}.`
+                : `Perfecto: saldrán ${teamCount} equipos de ${setup.teamSize}v${setup.teamSize}.${leftover ? ` (${leftover} quedará${leftover > 1 ? 'n' : ''} en banquillo por sorteo).` : ''}`}
+            </div>
+            <PlayerPicker
+              players={app.players}
+              selected={selected}
+              onChange={(ids) => {
+                setSelected(ids);
+                setTeams(null);
+              }}
+            />
+          </Panel>
+          <div className="row between">
+            <Btn kind="ghost" onClick={() => setStep(1)}>
+              ← Volver a formato
+            </Btn>
+            <Btn kind="primary" disabled={teamCount < minTeams} onClick={() => setStep(3)}>
+              Siguiente: ruleta y equipos →
+            </Btn>
+          </div>
+        </>
+      )}
+
+      {step === 3 && (
+        <>
+          <Panel title="¿Cómo quieres formar los equipos?">
+            <div className="preset-grid three">
+              <button
+                type="button"
+                className={cx('preset-card', drawMode === 'wheel' && 'on')}
+                onClick={() => {
+                  setDrawMode('wheel');
+                  setTeams(null);
+                }}
+              >
+                <span className="tag">Visual y divertido</span>
+                <strong>Ruleta de equipos</strong>
+                <small>Gira la ruleta para sortear a cada jugador uno a uno en directo.</small>
+              </button>
+              <button
+                type="button"
+                className={cx('preset-card', drawMode === 'balanced' && 'on')}
+                onClick={() => {
+                  setDrawMode('balanced');
+                  makeTeams('balanced');
+                }}
+              >
+                <span className="tag">Más parejo</span>
+                <strong>Equilibrado por puntos</strong>
+                <small>Reparte equipos lo más igualados posible según el nivel del grupo.</small>
+              </button>
+              <button
+                type="button"
+                className={cx('preset-card', drawMode === 'random' && 'on')}
+                onClick={() => {
+                  setDrawMode('random');
+                  makeTeams('random');
+                }}
+              >
+                <span className="tag">Instantáneo</span>
+                <strong>Al azar rápido</strong>
+                <small>Mezcla a todos los jugadores al instante.</small>
+              </button>
+            </div>
+            {error && <div className="notice warn">{error}</div>}
+          </Panel>
+
+          {drawMode === 'wheel' && !teams && (
+            <Panel title={`Ruleta de equipos (${teamCount} equipos de ${setup.teamSize}v${setup.teamSize})`}>
+              <TeamWheelDrawer
+                players={selectedPlayers}
+                teamCount={teamCount}
+                teamSize={setup.teamSize}
+                roleSet={setup.roleSet}
+                roleMode={setup.roleMode}
+                onComplete={(drawn) => setTeams(drawn)}
+              />
+            </Panel>
+          )}
+
+          {teams && (
+            <Panel
+              title="Equipos listos (puedes ajustar nombres o intercambiar jugadores)"
+              actions={
+                <div className="row gap-s wrap">
+                  <Btn small onClick={() => setTeams(shuffle(teams))}>
+                    Sortear cruces del cuadro
+                  </Btn>
+                  <Btn small kind="ghost" onClick={() => (drawMode === 'wheel' ? setTeams(null) : makeTeams(drawMode))}>
+                    Volver a sortear
+                  </Btn>
+                </div>
+              }
+            >
+              <p className="muted">{swap ? 'Ahora pulsa al jugador con el que quieres intercambiarlo.' : 'Pulsa dos jugadores para intercambiarlos de equipo. Los nombres de equipo son editables.'}</p>
+              <div className="team-grid">
+                {teams.map((t, i) => (
+                  <div key={t.id} className="team-card" style={{ '--hue': t.hue } as React.CSSProperties}>
+                    <div className="team-card-head">
+                      <span className="seed">{i + 1}</span>
+                      <input value={t.name} aria-label="Nombre del equipo" onChange={(e) => setTeams(teams.map((x) => (x.id === t.id ? { ...x, name: e.target.value } : x)))} maxLength={30} />
+                      <small>{Math.round(t.playerIds.reduce((s, id) => s + (byId.get(id)?.rating ?? 1000), 0) / t.playerIds.length)} pts</small>
+                    </div>
+                    {t.playerIds.map((id) => (
+                      <button key={id} type="button" className={cx('team-player', swap === id && 'sel')} onClick={() => clickPlayer(id)}>
+                        <Avatar player={byId.get(id)} size={28} />
+                        <span>{playerName(byId.get(id))}</span>
+                        {t.roles[id] && (
+                          <small>
+                            <RoleIcon role={t.roles[id]} size={14} /> {ROLE_LABEL[t.roles[id]] ?? t.roles[id]}
+                          </small>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          )}
+
+          <div className="row between">
+            <Btn kind="ghost" onClick={() => setStep(2)}>
+              ← Volver a jugadores
+            </Btn>
+            <div className="row gap">
+              {teams && (
+                <Btn onClick={() => setStep(4)}>
+                  Añadir reglas y vetos (opcional)
+                </Btn>
+              )}
+              <Btn kind="primary" disabled={!teams} onClick={create}>
+                Crear torneo ahora
+              </Btn>
+            </div>
+          </div>
+        </>
+      )}
+
+      {step === 4 && (
+        <>
+          <Panel title="Reglas, vetos y restricciones (opcional)">
+            <div className="grid-2">
+              <div className="col gap">
+                <Field label="Reglas personalizadas">
+                  <textarea rows={4} value={rules} onChange={(e) => setRules(e.target.value)} placeholder="Ej.: 10 minutos de tolerancia, pausas de máximo 5 minutos, el equipo de arriba elige lado…" />
+                </Field>
+                <Field label="Campeones vetados en todo el torneo">
+                  <ChampMulti value={banned} onChange={setBanned} />
+                </Field>
+              </div>
+              <Field label="Restricciones divertidas">
+                <div className="row gap wrap">
+                  {[...RESTRICTIONS.slice(0, 10), ...restrictions.filter((r) => !RESTRICTIONS.slice(0, 10).includes(r))].map((r) => (
+                    <Chip key={r} on={restrictions.includes(r)} onClick={() => setRestrictions(restrictions.includes(r) ? restrictions.filter((x) => x !== r) : [...restrictions, r])}>
+                      {r}
+                    </Chip>
+                  ))}
+                </div>
+                <div className="row gap">
+                  <input value={customRestriction} onChange={(e) => setCustomRestriction(e.target.value)} placeholder="Otra restricción…" />
+                  <Btn
+                    small
+                    disabled={!customRestriction.trim()}
+                    onClick={() => {
+                      setRestrictions([...new Set([...restrictions, customRestriction.trim()])]);
+                      setCustomRestriction('');
+                    }}
+                  >
+                    Añadir
+                  </Btn>
+                </div>
+              </Field>
+            </div>
+          </Panel>
+          <div className="row between">
+            <Btn kind="ghost" onClick={() => setStep(3)}>
+              ← Volver a equipos
+            </Btn>
+            <Btn kind="primary" disabled={!teams} onClick={create}>
               Crear torneo y generar el cuadro
             </Btn>
           </div>
-        </Panel>
+        </>
       )}
     </>
   );
