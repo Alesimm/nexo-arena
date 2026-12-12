@@ -12,7 +12,8 @@ import {
   seedOrder,
   tournamentChampion,
 } from '../src/core/bracket';
-import { computeStats, eloDelta, gameRatingDelta, headToHead } from '../src/core/stats';
+import { computeStats, eloDelta, gameRatingDelta, headToHead, suggestMvp } from '../src/core/stats';
+import { getState, recordGame, resetAll, savePlayer, updateGame } from '../src/store/store';
 import type { GameRecord, Player, Team, TMatch, TournamentFormat } from '../src/core/types';
 
 const ROLES5 = ['TOP', 'JUNGLE', 'MID', 'ADC', 'SUPPORT'];
@@ -240,5 +241,57 @@ describe('puntuación y estadísticas', () => {
     expect([...ratings.values()].reduce((s, r) => s + r, 0)).toBe(4000);
     expect(headToHead(games, 'a', 'b').together).toEqual({ games: 3, wins: 2 });
     expect(headToHead(games, 'a', 'c').versus).toEqual({ games: 3, wins: 2 });
+  });
+
+  it('sugiere MVP solo cuando hay estadísticas de KDA y favorece el rendimiento en el equipo ganador', () => {
+    const emptySides: GameRecord['sides'] = [
+      { name: 'Azul', players: [{ playerId: 'a' }] },
+      { name: 'Rojo', players: [{ playerId: 'b' }] },
+    ];
+    expect(suggestMvp(emptySides, 0)).toBeNull();
+
+    const sides: GameRecord['sides'] = [
+      {
+        name: 'Azul',
+        players: [
+          { playerId: 'a', k: 10, d: 2, a: 8, cs: 210, damage: 28000 },
+          { playerId: 'b', k: 2, d: 5, a: 10, cs: 40, damage: 7000 },
+        ],
+      },
+      {
+        name: 'Rojo',
+        players: [
+          { playerId: 'c', k: 8, d: 4, a: 3, cs: 190, damage: 22000 },
+          { playerId: 'd', k: 1, d: 7, a: 4, cs: 30, damage: 6000 },
+        ],
+      },
+    ];
+    expect(suggestMvp(sides, 0)).toBe('a');
+  });
+
+  it('updateGame edita una partida, guarda notas y recalcula correctamente los puntos internos', () => {
+    resetAll();
+    const a = savePlayer({ username: 'A', nickname: 'A', riotId: 'A#LAS', region: 'LAS', avatar: { kind: 'emblem', hue: 10 }, favoriteChampions: [], roles: ['TOP'], skill: 5 });
+    const b = savePlayer({ username: 'B', nickname: 'B', riotId: 'B#LAS', region: 'LAS', avatar: { kind: 'emblem', hue: 20 }, favoriteChampions: [], roles: ['TOP'], skill: 5 });
+    const sides: GameRecord['sides'] = [
+      { name: 'Azul', players: [{ playerId: a, championId: 'Darius', k: 5, d: 1, a: 2 }] },
+      { name: 'Rojo', players: [{ playerId: b, championId: 'Garen', k: 1, d: 5, a: 0 }] },
+    ];
+    const gid = recordGame({ teamSize: 1, gameMode: '1v1', sides, winner: 0, source: 'manual' });
+    expect(getState().players.find((p) => p.id === a)!.rating).toBe(1016);
+    expect(getState().players.find((p) => p.id === b)!.rating).toBe(984);
+
+    // Corregimos el ganador al lado rojo y añadimos una nota + MVP
+    const ok = updateGame(gid, { sides, winner: 1, durationMin: 18, mvpId: b, notes: 'Remontada en el último minuto' });
+    expect(ok).toBe(true);
+    expect(getState().players.find((p) => p.id === a)!.rating).toBe(984);
+    expect(getState().players.find((p) => p.id === b)!.rating).toBe(1016);
+    const saved = getState().games.find((g) => g.id === gid)!;
+    expect(saved.winner).toBe(1);
+    expect(saved.durationMin).toBe(18);
+    expect(saved.mvpId).toBe(b);
+    expect(saved.notes).toBe('Remontada en el último minuto');
+    expect(updateGame('inexistente', { sides, winner: 0 })).toBe(false);
+    resetAll();
   });
 });

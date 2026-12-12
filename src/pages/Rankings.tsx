@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { computeStats, duoStats, headToHead, type PlayerStats } from '../core/stats';
-import type { Player } from '../core/types';
-import { deleteGame, useApp } from '../store/store';
+import type { GameRecord, Player } from '../core/types';
+import { deleteGame, updateGame, useApp } from '../store/store';
 import { Avatar, ChampIcon, playerName, WinBar } from '../ui/bits';
-import { cx, Empty, Field, fmtDate, navigate, Panel, pct, plural, Stat, Tabs } from '../ui/kit';
+import { Btn, cx, Empty, Field, fmtDate, navigate, Panel, pct, plural, Stat, Tabs } from '../ui/kit';
+import { ResultDialog } from '../ui/ResultDialog';
 
 type TabId = 'tabla' | 'comparar' | 'duos' | 'historial';
 
@@ -89,6 +90,7 @@ function Compare({ players, stats }: { players: Player[]; stats: Map<string, Pla
 export function RankingsPage() {
   const app = useApp();
   const [tab, setTab] = useState<TabId>('tabla');
+  const [editGame, setEditGame] = useState<GameRecord | null>(null);
   const stats = useMemo(() => computeStats(app.games, app.players), [app.games, app.players]);
   const byId = useMemo(() => new Map(app.players.map((p) => [p.id, p])), [app.players]);
   const ranked = app.players.slice().sort((a, b) => b.rating - a.rating);
@@ -230,6 +232,7 @@ export function RankingsPage() {
                         {tour ? ` · ${tour.name}` : ''}
                         {g.durationMin ? ` · ${g.durationMin} min` : ''}
                         {g.source === 'live' ? ' · importada del cliente' : ''}
+                        {g.notes ? ` · «${g.notes}»` : ''}
                       </small>
                     </span>
                     <span className="row gap-s">
@@ -239,6 +242,9 @@ export function RankingsPage() {
                     </span>
                     <span className="muted">Ganó {g.sides[g.winner].name}</span>
                     <span className="muted">{fmtDate(g.playedAt)}</span>
+                    <Btn small kind="ghost" onClick={() => setEditGame(g)}>
+                      Editar
+                    </Btn>
                     <button type="button" className="icon-btn" title="Eliminar partida" aria-label="Eliminar partida" onClick={() => confirm('¿Eliminar esta partida? Se revertirán los puntos y, si es de un torneo, el marcador de la serie.') && deleteGame(g.id)}>
                       ✕
                     </button>
@@ -248,6 +254,20 @@ export function RankingsPage() {
             </ul>
           )}
         </Panel>
+      )}
+      {editGame && (
+        <ResultDialog
+          title="Editar partida"
+          sides={editGame.sides}
+          players={app.players}
+          submitLabel="Guardar cambios"
+          initial={{ winner: editGame.winner, durationMin: editGame.durationMin, mvpId: editGame.mvpId, notes: editGame.notes, source: editGame.source, externalId: editGame.externalId, editing: true }}
+          onClose={() => setEditGame(null)}
+          onSubmit={(r) => {
+            updateGame(editGame.id, { sides: r.sides, winner: r.winner, durationMin: r.durationMin, mvpId: r.mvpId, notes: r.notes });
+            setEditGame(null);
+          }}
+        />
       )}
     </>
   );

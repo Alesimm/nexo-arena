@@ -7,7 +7,7 @@ import { useApp } from '../store/store';
 import { Avatar, playerName, WinBar } from '../ui/bits';
 import { Btn, cx, Empty, navigate, Panel } from '../ui/kit';
 import { LiveBanner } from '../ui/LiveBanner';
-import { LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
+import { ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
 
 const hotkeyLabel = (accelerator: string) => accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
 
@@ -29,6 +29,21 @@ export function LivePage() {
           </div>
         </header>
         <Empty title="Disponible en la app de escritorio">Para leer la partida en curso la app tiene que estar abierta en el mismo PC que el juego. Descarga el ejecutable desde Releases o arranca con «npm run app».</Empty>
+      </>
+    );
+  }
+
+  if (!view && bridge.champSelect) {
+    return (
+      <>
+        <header className="page-head">
+          <div>
+            <h1>Selección de campeones</h1>
+            <p className="muted">Vista previa antes de cargar la partida, con vetos y etiquetas del grupo.</p>
+          </div>
+          {desktop && overlay.enabled && <Btn onClick={() => setOverlayMode('panel')}>Abrir overlay</Btn>}
+        </header>
+        <ChampSelectBoard cs={bridge.champSelect} />
       </>
     );
   }
@@ -213,6 +228,8 @@ export function OverlayPage({ mode }: { mode: string }) {
             <MyTiles view={view} />
             <LiveBoard view={view} dense />
           </>
+        ) : bridge?.champSelect ? (
+          <ChampSelectBoard cs={bridge.champSelect} dense />
         ) : (
           <div className="live-wait">
             <h2>Sin partida en curso</h2>

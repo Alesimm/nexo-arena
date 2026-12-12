@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
-import { matchPlayer, useBridge, type BridgeState, type LiveGame, type LivePlayer, type TeamTotals } from '../bridge/client';
-import { clock, csPerMin, fmtGold, goldLead, killShare, lanePairs, winChance, type LanePair } from '../core/live';
+import { matchPlayer, useBridge, type BridgeState, type ChampSelectState, type LiveGame, type LivePlayer, type TeamTotals } from '../bridge/client';
+import { clock, csPerMin, fmtGold, goldLead, killShare, LANE_ROLE, lanePairs, winChance, type LanePair } from '../core/live';
+import { scoutPlayer, type ScoutTag } from '../core/scouting';
 import { computeStats } from '../core/stats';
 import type { Player } from '../core/types';
 import { champFromLive, img, useChampions, type Champ } from '../data/ddragon';
@@ -17,6 +18,8 @@ export interface LiveRow {
   champ?: Champ;
   /** Historial del jugador con este campeón dentro del grupo. */
   record?: { games: number; wins: number };
+  /** Etiquetas estilo Porofessor calculadas desde el historial del grupo. */
+  tags: ScoutTag[];
   isMe: boolean;
 }
 
@@ -44,8 +47,11 @@ export function useLive(): { bridge: BridgeState | null; view: LiveView | null }
     const rows: (LiveRow & { team: number; position?: string | null; itemGold?: number })[] = live.players.map((p) => {
       const player = matchPlayer(p, app.players);
       const champ = champs ? champFromLive(champs, p.rawChampion, p.championName) : undefined;
-      const tally = player && champ ? stats.get(player.id)?.byChampion[champ.id] : undefined;
-      return { p, player, champ, record: tally && tally.games > 0 ? { games: tally.games, wins: tally.wins } : undefined, isMe: Boolean(live.me && p.riotId === live.me), team: p.team, position: p.position, itemGold: p.itemGold };
+      const pStats = player ? stats.get(player.id) : undefined;
+      const tally = champ ? pStats?.byChampion[champ.id] : undefined;
+      const role = p.position ? (LANE_ROLE[p.position] ?? p.position) : null;
+      const tags = scoutPlayer(player, pStats, champ?.id, role);
+      return { p, player, champ, record: tally && tally.games > 0 ? { games: tally.games, wins: tally.wins } : undefined, tags, isMe: Boolean(live.me && p.riotId === live.me), team: p.team, position: p.position, itemGold: p.itemGold };
     });
     const ratings = (team: number) => rows.filter((r) => r.team === team && r.player).map((r) => r.player!.rating);
     const blue = ratings(100);
@@ -155,6 +161,15 @@ function Cell({ row, side, view, dense }: { row?: LiveRow; side: 'blue' | 'red';
           {row.player ? `${row.player.rating} pts` : (row.champ?.name ?? p.championName ?? '')}
           {row.record ? ` · ${pct(row.record.wins / row.record.games)} con ${row.champ?.name} (${row.record.games})` : ''}
         </small>
+        {row.tags.length > 0 && (
+          <span className="scout-tags">
+            {row.tags.map((t) => (
+              <span key={t.label} className={cx('scout-tag', t.tone)} title={t.title}>
+                {t.label}
+              </span>
+            ))}
+          </span>
+        )}
       </span>
       <span className="lb-kda" title="Asesinatos / muertes / asistencias">
         <strong>
@@ -287,5 +302,102 @@ export function LiveBar({ view, showGold, showObjectives }: { view: LiveView; sh
         </span>
       )}
     </div>
+  );
+}
+
+const CS_PHASE_LABEL: Record<string, string> = {
+  PLANNING: 'Planificación',
+  BAN_PICK: 'Vetos y elecciones',
+  FINALIZATION: 'Preparando partida',
+};
+
+/** Panel pre-partida de selección de campeones con vetos y scouting del grupo. */
+export function ChampSelectBoard({ cs, dense }: { cs: ChampSelectState; dense?: boolean }) {
+  const app = useApp();
+  const { data: champs } = useChampions();
+  const stats = useMemo(() => computeStats(app.games, app.players), [app.games, app.players]);
+  const version = champs?.version ?? null;
+  const rows = Math.max(cs.myTeam.length, cs.theirTeam.length);
+
+  const renderSlot = (m: ChampSelectState['myTeam'][number] | undefined, side: 'blue' | 'red') => {
+    if (!m) return <div className={cx('lb-cell', side)} />;
+    const player = m.riotId ? matchPlayer(m, app.players) : undefined;
+    const champ = m.championKey && champs ? champs.byKey[m.championKey] : undefined;
+    const pStats = player ? stats.get(player.id) : undefined;
+    const role = m.position ? (LANE_ROLE[m.position] ?? m.position) : null;
+    const tags = scoutPlayer(player, pStats, champ?.id, role);
+    const isMe = cs.localCellId != null && m.cellId === cs.localCellId;
+    return (
+      <div className={cx('lb-cell', side, isMe && 'me', !m.completed && champ && 'cs-hover')}>
+        <span className="lb-champ">
+          {champ && version ? (
+            <img src={img.square(version, champ.id)} width={dense ? 32 : 40} height={dense ? 32 : 40} alt={champ.name} title={champ.name} />
+          ) : (
+            <i style={{ width: dense ? 32 : 40, height: dense ? 32 : 40 }} />
+          )}
+        </span>
+        <span className="lb-who">
+          <strong>
+            {player ? playerName(player) : m.riotId ? m.riotId.split('#')[0] : side === 'blue' ? 'Aliado' : 'Rival'}
+            {isMe && <em>tú</em>}
+          </strong>
+          <small>
+            {champ ? `${champ.name}${m.completed ? '' : ' (preselección)'}` : 'Eligiendo campeón…'}
+            {player ? ` · ${player.rating} pts` : ''}
+          </small>
+          {tags.length > 0 && (
+            <span className="scout-tags">
+              {tags.map((t) => (
+                <span key={t.label} className={cx('scout-tag', t.tone)} title={t.title}>
+                  {t.label}
+                </span>
+              ))}
+            </span>
+          )}
+        </span>
+        {role && <RoleIcon role={role} size={15} />}
+      </div>
+    );
+  };
+
+  const renderBans = (keys: string[]) => (
+    <span className="cs-bans">
+      {keys.map((k, i) => {
+        const c = champs?.byKey[k];
+        return c && version ? (
+          <img key={`${k}-${i}`} src={img.square(version, c.id)} width={22} height={22} alt={`Vetado: ${c.name}`} title={`Vetado: ${c.name}`} />
+        ) : null;
+      })}
+    </span>
+  );
+
+  return (
+    <section className={cx('lb cs-board', dense && 'dense')}>
+      <header className="lb-head">
+        <div className="lb-team blue">
+          <span className="lb-side">Tu equipo</span>
+          {renderBans(cs.bans.myTeam)}
+        </div>
+        <div className="lb-score">
+          <span className="lb-clock">
+            {cs.timeLeftSec}s
+            <small>{CS_PHASE_LABEL[cs.phase] ?? cs.phase}</small>
+          </span>
+        </div>
+        <div className="lb-team red">
+          {renderBans(cs.bans.theirTeam)}
+          <span className="lb-side">Rivales</span>
+        </div>
+      </header>
+      <div className="lb-rows">
+        {Array.from({ length: rows }, (_, i) => (
+          <div key={i} className="lb-row">
+            {renderSlot(cs.myTeam[i], 'blue')}
+            <div className="lb-mid">vs</div>
+            {renderSlot(cs.theirTeam[i], 'red')}
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

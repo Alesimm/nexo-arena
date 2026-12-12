@@ -22,6 +22,96 @@ const riotIdOf = (name, tag) => (name ? (tag ? `${name}#${tag}` : String(name)) 
 
 // ───────────── Normalización de los tres orígenes del resultado ─────────────
 
+/** Sala actual del cliente (/lol-lobby/v2/lobby): útil para importar jugadores sin teclear Riot IDs. */
+export function parseLobby(lobby) {
+  if (!lobby || typeof lobby !== 'object') return null;
+  const cfg = lobby.gameConfig ?? {};
+  const isCustom = Boolean(cfg.isCustom);
+  const member = (m, fallbackTeam = 100) => {
+    const riotId = riotIdOf(m?.riotIdGameName ?? m?.summonerName, m?.riotIdTagLine);
+    return {
+      riotId,
+      puuid: m?.puuid ?? undefined,
+      team: m?.teamId === 200 || fallbackTeam === 200 ? 200 : 100,
+      bot: Boolean(m?.isBot),
+    };
+  };
+  let players = [];
+  if (isCustom && (Array.isArray(cfg.customTeam100) || Array.isArray(cfg.customTeam200))) {
+    players = [
+      ...(Array.isArray(cfg.customTeam100) ? cfg.customTeam100.map((m) => member(m, 100)) : []),
+      ...(Array.isArray(cfg.customTeam200) ? cfg.customTeam200.map((m) => member(m, 200)) : []),
+    ];
+  } else if (Array.isArray(lobby.members)) {
+    players = lobby.members.map((m) => member(m, m?.teamId ?? 100));
+  }
+  const spectators = Array.isArray(cfg.customSpectators) ? cfg.customSpectators.map((m) => member(m, 0)) : [];
+  players = players.filter((p) => !p.bot && p.riotId);
+  const cleanSpecs = spectators.filter((p) => !p.bot && p.riotId);
+  if (!players.length && !cleanSpecs.length) return null;
+  return {
+    isCustom,
+    mapId: num(cfg.mapId) ?? null,
+    players,
+    spectators: cleanSpecs,
+  };
+}
+
+/** Selección de campeones del cliente (/lol-champ-select/v1/session). */
+export function parseChampSelect(cs, session = null) {
+  if (!cs || typeof cs !== 'object') return null;
+  const byPuuid = new Map();
+  const gd = session?.gameData;
+  for (const list of [gd?.teamOne, gd?.teamTwo]) {
+    if (!Array.isArray(list)) continue;
+    for (const p of list) {
+      const id = riotIdOf(p?.riotIdGameName ?? p?.summonerName, p?.riotIdTagLine);
+      if (p?.puuid && id) byPuuid.set(p.puuid, id);
+    }
+  }
+  const actions = Array.isArray(cs.actions) ? cs.actions.flat() : [];
+  const pickDone = new Set(actions.filter((a) => a?.type === 'pick' && a?.completed && a?.championId > 0).map((a) => a.actorCellId));
+  const mapMember = (m, team) => {
+    const cid = num(m?.championId) || num(m?.championPickIntent) || 0;
+    const puuid = m?.puuid ?? undefined;
+    const riotId = riotIdOf(m?.riotIdGameName ?? m?.gameName, m?.riotIdTagLine ?? m?.tagLine) || (puuid ? byPuuid.get(puuid) : '') || '';
+    const pos = typeof m?.assignedPosition === 'string' && m.assignedPosition && m.assignedPosition !== 'NONE' ? m.assignedPosition.toUpperCase() : null;
+    return {
+      cellId: num(m?.cellId) ?? 0,
+      team,
+      puuid,
+      riotId,
+      championKey: cid > 0 ? String(cid) : undefined,
+      completed: Boolean(m?.championId > 0 && (pickDone.has(m?.cellId) || cs.timer?.phase === 'FINALIZATION')),
+      position: pos,
+      spells: [num(m?.spell1Id), num(m?.spell2Id)].filter((x) => x && x > 0),
+    };
+  };
+  const myTeam = (Array.isArray(cs.myTeam) ? cs.myTeam : []).map((m) => mapMember(m, 100));
+  const theirTeam = (Array.isArray(cs.theirTeam) ? cs.theirTeam : []).map((m) => mapMember(m, 200));
+  if (!myTeam.length && !theirTeam.length) return null;
+  const cleanBans = (arr) => (Array.isArray(arr) ? arr.filter((x) => typeof x === 'number' && x > 0).map(String) : []);
+  let myTeamBans = cleanBans(cs.bans?.myTeamBans);
+  let theirTeamBans = cleanBans(cs.bans?.theirTeamBans);
+  if (!myTeamBans.length && !theirTeamBans.length) {
+    const myCells = new Set(myTeam.map((m) => m.cellId));
+    for (const a of actions) {
+      if (a?.type === 'ban' && a?.completed && a?.championId > 0) {
+        (myCells.has(a.actorCellId) ? myTeamBans : theirTeamBans).push(String(a.championId));
+      }
+    }
+  }
+  return {
+    isCustom: Boolean(cs.isCustomGame ?? gd?.isCustomGame),
+    phase: typeof cs.timer?.phase === 'string' ? cs.timer.phase : 'PLANNING',
+    timeLeftSec: Math.max(0, Math.ceil((num(cs.timer?.adjustedTimeLeftInPhase) ?? 0) / 1000)),
+    localCellId: num(cs.localPlayerCellId) ?? null,
+    myTeam,
+    theirTeam,
+    bans: { myTeam: myTeamBans, theirTeam: theirTeamBans },
+  };
+}
+
 /** Bloque de fin de partida del cliente (/lol-end-of-game/v1/eog-stats-block). */
 export function parseEog(block) {
   if (!block || !Array.isArray(block.teams) || block.teams.length < 2) return null;
@@ -209,8 +299,9 @@ function findLockfile() {
   for (const dir of dirs) {
     if (!dir) continue;
     try {
-      const [, , port, password] = fs.readFileSync(path.join(dir, 'lockfile'), 'utf8').split(':');
-      if (port && password) return { port: Number(port), password };
+      const file = path.join(dir, 'lockfile');
+      const [, , port, password] = fs.readFileSync(file, 'utf8').split(':');
+      if (port && password) return { port: Number(port), password, file };
     } catch {
       /* el cliente no está abierto en esta ruta */
     }
@@ -220,8 +311,10 @@ function findLockfile() {
 
 /** Acceso real a las APIs locales. El certificado es autofirmado y solo se acepta para 127.0.0.1. */
 export const realLocal = {
+  lockfilePath: null,
   async lcu(pathname) {
     const lock = findLockfile();
+    this.lockfilePath = lock?.file ?? null;
     if (!lock) return { status: 0, json: null };
     const auth = Buffer.from(`riot:${lock.password}`).toString('base64');
     return httpsJson({ host: '127.0.0.1', port: lock.port, pathname, headers: { Authorization: `Basic ${auth}` }, insecure: true });
@@ -334,12 +427,18 @@ async function riotProfile(key, riotId, region) {
 
 // ───────────── Máquina de estados + rutas HTTP ─────────────
 
+const PROFILE_TTL = 5 * 60_000;
+
 export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
   const state = {
     lcu: { connected: false, phase: 'None', isCustom: false, gameId: null, me: null },
+    lobby: null,
+    champSelect: null,
     live: null,
     result: null,
   };
+  const diagnostics = { lockfilePath: null, lcuLastOkAt: null, liveLastOkAt: null, lastError: null };
+  const profileCache = new Map();
   let lastGame = null; // { gameId, isCustom, lastLive, historyTries }
   let busy = false;
   let lastPolledAt = 0;
@@ -353,6 +452,8 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
       const phase = connected ? phaseRes.json : 'None';
       state.lcu.connected = connected;
       state.lcu.phase = phase;
+      diagnostics.lockfilePath = local.lockfilePath ?? null;
+      if (connected) diagnostics.lcuLastOkAt = Date.now();
 
       if (connected && !state.lcu.me) {
         const me = await local.lcu('/lol-summoner/v1/current-summoner');
@@ -360,9 +461,18 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
       }
       if (!connected) state.lcu.me = null;
 
+      if (connected && phase === 'Lobby') {
+        const lob = await local.lcu('/lol-lobby/v2/lobby');
+        state.lobby = lob.status === 200 ? parseLobby(lob.json) : null;
+      } else {
+        state.lobby = null;
+      }
+
+      let sessionJson = null;
       if (connected && (IN_GAME.has(phase) || POST_GAME.has(phase) || phase === 'ChampSelect')) {
         const session = await local.lcu('/lol-gameflow/v1/session');
-        const gd = session.json?.gameData;
+        sessionJson = session.status === 200 ? session.json : null;
+        const gd = sessionJson?.gameData;
         if (gd) {
           state.lcu.isCustom = Boolean(gd.isCustomGame);
           state.lcu.gameId = gd.gameId ? String(gd.gameId) : state.lcu.gameId;
@@ -372,12 +482,20 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
         }
       }
 
+      if (connected && phase === 'ChampSelect') {
+        const cs = await local.lcu('/lol-champ-select/v1/session');
+        state.champSelect = cs.status === 200 ? parseChampSelect(cs.json, sessionJson) : null;
+      } else {
+        state.champSelect = null;
+      }
+
       // En partida (o con el cliente cerrado durante la partida) se consulta la API en vivo.
       if (IN_GAME.has(phase) || !connected) {
         const live = await local.live('/liveclientdata/allgamedata');
         const parsed = live.status === 200 ? parseLive(live.json) : null;
         state.live = parsed;
         if (parsed) {
+          diagnostics.liveLastOkAt = Date.now();
           lastGame ??= { gameId: null, isCustom: false, lastLive: null, historyTries: 0 };
           lastGame.lastLive = parsed;
         }
@@ -448,7 +566,8 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
   // Partida simulada para previsualizar el panel en vivo y el overlay.
   let demoStartedAt = null;
   const snapshot = () => {
-    const base = { ...state, demo: false, riotKey: Boolean(readEnvKey(root)) };
+    const diag = { ...diagnostics, riotCacheSize: profileCache.size };
+    const base = { ...state, demo: false, riotKey: Boolean(readEnvKey(root)), diagnostics: diag };
     if (demoStartedAt == null || state.live) return base;
     return { ...base, demo: true, live: parseLive(demoGame(demoClock(demoStartedAt))) };
   };
@@ -469,9 +588,26 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
     if (pathname === '/bridge/riot/profile') {
       const key = readEnvKey(root);
       if (!key) return { status: 412, body: { error: 'No hay clave de API de Riot configurada.' } };
+      const riotId = (searchParams.get('riotId') ?? '').trim();
+      const region = (searchParams.get('region') ?? 'LAS').trim();
+      const refresh = searchParams.get('refresh') === '1';
+      const cacheKey = `${region}:${riotId.toLowerCase()}`;
+      const cached = !refresh ? profileCache.get(cacheKey) : null;
+      if (cached && Date.now() - cached.at < PROFILE_TTL) {
+        return { status: 200, body: { ...cached.body, cached: true } };
+      }
       try {
-        return await riotProfile(key, searchParams.get('riotId') ?? '', searchParams.get('region') ?? 'LAS');
+        const out = await riotProfile(key, riotId, region);
+        if (out.status === 200) {
+          if (profileCache.size >= 100) profileCache.delete(profileCache.keys().next().value);
+          profileCache.set(cacheKey, { at: Date.now(), body: out.body });
+          diagnostics.lastError = null;
+        } else if (out.body?.error) {
+          diagnostics.lastError = out.body.error;
+        }
+        return out;
       } catch {
+        diagnostics.lastError = 'No se pudo contactar con la API de Riot.';
         return { status: 502, body: { error: 'No se pudo contactar con la API de Riot.' } };
       }
     }

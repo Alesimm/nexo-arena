@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
-import { fetchRiotProfile, useBridge, type RiotProfile } from '../bridge/client';
+import { fetchRiotProfile, matchPlayer, useBridge, type RiotProfile } from '../bridge/client';
 import { computeStats } from '../core/stats';
-import { REGIONS, ROLE_LABEL, ROLES, type Avatar as AvatarT, type Player, type Role } from '../core/types';
+import { REGIONS, ROLE_LABEL, ROLES, type Avatar as AvatarT, type GameRecord, type Player, type Role } from '../core/types';
 import { img, TAG_LABEL, useChampions } from '../data/ddragon';
-import { deleteGame, deletePlayer, loadDemoPlayers, savePlayer, useApp, type PlayerDraft } from '../store/store';
+import { deleteGame, deletePlayer, loadDemoPlayers, savePlayer, updateGame, useApp, type PlayerDraft } from '../store/store';
 import { Avatar, ChampIcon, ChampMulti, ChampSelect, playerName, RatingLine, WinBar } from '../ui/bits';
 import { Btn, cx, Empty, Field, fmtDate, Modal, navigate, Panel, pct, plural, RoleIcon, Segmented, Stat } from '../ui/kit';
+import { ResultDialog } from '../ui/ResultDialog';
 
 const blank = (region: string): PlayerDraft => ({
   username: '',
@@ -148,10 +149,39 @@ function BulkAdd({ onClose }: { onClose: () => void }) {
 
 export function PlayersPage() {
   const app = useApp();
+  const bridge = useBridge();
   const [editing, setEditing] = useState<Player | 'new' | null>(null);
   const [bulk, setBulk] = useState(false);
   const stats = useMemo(() => computeStats(app.games, app.players), [app.games, app.players]);
   const sorted = app.players.slice().sort((a, b) => b.rating - a.rating);
+
+  const lobbyNew = useMemo(() => {
+    if (!bridge?.lobby) return [];
+    const all = [...bridge.lobby.players, ...bridge.lobby.spectators];
+    const seen = new Set<string>();
+    return all.filter((m) => {
+      const key = m.riotId.toLowerCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return !matchPlayer(m, app.players);
+    });
+  }, [bridge?.lobby, app.players]);
+
+  const importLobby = () => {
+    lobbyNew.forEach((m, i) => {
+      const name = m.riotId.split('#')[0].trim().slice(0, 24);
+      savePlayer({
+        username: name,
+        nickname: name,
+        riotId: m.riotId,
+        region: app.settings.region,
+        avatar: { kind: 'emblem', hue: (i * 53 + Math.floor(Math.random() * 360)) % 360 },
+        favoriteChampions: [],
+        roles: [],
+        skill: 5,
+      });
+    });
+  };
 
   return (
     <>
@@ -167,6 +197,18 @@ export function PlayersPage() {
           </Btn>
         </div>
       </header>
+
+      {lobbyNew.length > 0 && (
+        <div className="notice live">
+          <div>
+            <strong>{plural(lobbyNew.length, 'jugador nuevo', 'jugadores nuevos')} en tu sala de LoL</strong>
+            <span>{lobbyNew.map((m) => m.riotId).join(', ')}</span>
+          </div>
+          <Btn kind="primary" small onClick={importLobby}>
+            Importar de la sala
+          </Btn>
+        </div>
+      )}
 
       {sorted.length === 0 ? (
         <Empty
@@ -233,7 +275,7 @@ function RiotProfilePanel({ player }: { player: Player }) {
   const load = () => {
     setLoading(true);
     setError(null);
-    fetchRiotProfile(player.riotId, player.region)
+    fetchRiotProfile(player.riotId, player.region, Boolean(profile))
       .then(setProfile)
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
@@ -307,6 +349,7 @@ export function PlayerProfilePage({ id }: { id: string }) {
   const app = useApp();
   const { data: champs } = useChampions();
   const [editing, setEditing] = useState(false);
+  const [editGame, setEditGame] = useState<GameRecord | null>(null);
   const player = app.players.find((p) => p.id === id);
   const stats = useMemo(() => computeStats(app.games, app.players), [app.games, app.players]);
   const byId = useMemo(() => new Map(app.players.map((p) => [p.id, p])), [app.players]);
@@ -469,6 +512,7 @@ export function PlayerProfilePage({ id }: { id: string }) {
                     <strong>{won ? 'Victoria' : 'Derrota'}</strong>
                     <small>
                       {g.sides[si].name} vs {g.sides[1 - si].name} · {g.teamSize}v{g.teamSize} · {g.gameMode}
+                      {g.notes ? ` · «${g.notes}»` : ''}
                     </small>
                   </span>
                   <span className="muted">
@@ -481,6 +525,9 @@ export function PlayerProfilePage({ id }: { id: string }) {
                     {delta >= 0 ? '+' : ''}
                     {delta}
                   </b>
+                  <Btn small kind="ghost" onClick={() => setEditGame(g)}>
+                    Editar
+                  </Btn>
                   <button type="button" className="icon-btn" title="Eliminar partida" aria-label="Eliminar partida" onClick={() => confirm('¿Eliminar esta partida del historial? Se revertirán los puntos.') && deleteGame(g.id)}>
                     ✕
                   </button>
@@ -491,6 +538,20 @@ export function PlayerProfilePage({ id }: { id: string }) {
         )}
       </Panel>
       {editing && <PlayerEditor player={player} onClose={() => setEditing(false)} />}
+      {editGame && (
+        <ResultDialog
+          title="Editar partida"
+          sides={editGame.sides}
+          players={app.players}
+          submitLabel="Guardar cambios"
+          initial={{ winner: editGame.winner, durationMin: editGame.durationMin, mvpId: editGame.mvpId, notes: editGame.notes, source: editGame.source, externalId: editGame.externalId, editing: true }}
+          onClose={() => setEditGame(null)}
+          onSubmit={(r) => {
+            updateGame(editGame.id, { sides: r.sides, winner: r.winner, durationMin: r.durationMin, mvpId: r.mvpId, notes: r.notes });
+            setEditGame(null);
+          }}
+        />
+      )}
     </>
   );
 }

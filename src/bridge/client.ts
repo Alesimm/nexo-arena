@@ -62,13 +62,59 @@ export interface DetResult {
   at: number;
 }
 
+export interface LobbyMember {
+  riotId: string;
+  puuid?: string;
+  team: number;
+  bot?: boolean;
+}
+
+export interface LobbyState {
+  isCustom: boolean;
+  mapId: number | null;
+  players: LobbyMember[];
+  spectators: LobbyMember[];
+}
+
+export interface ChampSelectMember {
+  cellId: number;
+  team: number;
+  puuid?: string;
+  riotId: string;
+  championKey?: string;
+  completed: boolean;
+  position: string | null;
+  spells: number[];
+}
+
+export interface ChampSelectState {
+  isCustom: boolean;
+  phase: string;
+  timeLeftSec: number;
+  localCellId: number | null;
+  myTeam: ChampSelectMember[];
+  theirTeam: ChampSelectMember[];
+  bans: { myTeam: string[]; theirTeam: string[] };
+}
+
+export interface BridgeDiagnostics {
+  lockfilePath: string | null;
+  lcuLastOkAt: number | null;
+  liveLastOkAt: number | null;
+  lastError: string | null;
+  riotCacheSize: number;
+}
+
 export interface BridgeState {
   lcu: { connected: boolean; phase: string; isCustom: boolean; gameId: string | null; me: string | null };
+  lobby: LobbyState | null;
+  champSelect: ChampSelectState | null;
   live: LiveGame | null;
   result: DetResult | null;
   riotKey: boolean;
   /** La partida en vivo es la simulación de prueba, no una real. */
   demo: boolean;
+  diagnostics?: BridgeDiagnostics;
 }
 
 // Un único sondeo compartido por toda la app, activo solo mientras alguien lo usa.
@@ -193,8 +239,9 @@ export interface RiotProfile {
   matches: { id: string; queueId: number; mode: string; at: number; durationSec: number; championKey: string; win: boolean; k: number; d: number; a: number }[];
 }
 
-export async function fetchRiotProfile(riotId: string, region: string): Promise<RiotProfile> {
-  const res = await fetch(`/bridge/riot/profile?riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}`);
+export async function fetchRiotProfile(riotId: string, region: string, refresh = false): Promise<RiotProfile> {
+  const q = `riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}${refresh ? '&refresh=1' : ''}`;
+  const res = await fetch(`/bridge/riot/profile?${q}`);
   const body = (await res.json().catch(() => null)) as (RiotProfile & { error?: string }) | null;
   if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo consultar el perfil.');
   return body;

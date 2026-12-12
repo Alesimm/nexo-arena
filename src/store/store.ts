@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { createBracket, sanitizeMatches } from '../core/bracket';
 import { uid } from '../core/rng';
 import { gameRatingDelta } from '../core/stats';
+import { loadDesktopBackup, saveDesktopBackup } from '../desktop';
 import {
   defaultSettings,
   mergeSettings,
@@ -44,6 +45,13 @@ function load(): AppState {
 
 let state: AppState = typeof localStorage === 'undefined' ? initial() : load();
 const listeners = new Set<() => void>();
+let backupTimer: number | undefined;
+
+function scheduleBackup(next: AppState): void {
+  if (typeof window === 'undefined' || window.location.protocol !== 'app:') return;
+  window.clearTimeout(backupTimer);
+  backupTimer = window.setTimeout(() => void saveDesktopBackup(next), 400);
+}
 
 export const getState = () => state;
 
@@ -54,6 +62,7 @@ export function setState(fn: (s: AppState) => AppState): void {
   } catch {
     // Sin almacenamiento disponible: la sesión sigue funcionando en memoria.
   }
+  scheduleBackup(state);
   listeners.forEach((l) => l());
 }
 
@@ -64,6 +73,20 @@ if (typeof window !== 'undefined') {
     state = load();
     listeners.forEach((l) => l());
   });
+  // Si localStorage está vacío en la app de escritorio, intenta recuperar el respaldo en disco.
+  if (window.location.protocol === 'app:' && !localStorage.getItem(KEY)) {
+    void loadDesktopBackup().then((backup) => {
+      if (!backup || localStorage.getItem(KEY)) return;
+      if (!backup.players.length && !backup.games.length && !backup.tournaments.length) return;
+      state = { ...initial(), ...backup, settings: mergeSettings(backup.settings) };
+      try {
+        localStorage.setItem(KEY, JSON.stringify(state));
+      } catch {
+        /* sin cuota */
+      }
+      listeners.forEach((l) => l());
+    });
+  }
 }
 
 const subscribe = (l: () => void) => {
@@ -129,6 +152,68 @@ export function recordGame(input: GameInput): string {
   return id;
 }
 
+export interface GamePatch {
+  sides: [GameSide, GameSide];
+  winner: 0 | 1;
+  durationMin?: number;
+  mvpId?: string;
+  notes?: string;
+}
+
+/**
+ * Edita una partida ya registrada: revierte su variación de puntos anterior, recalcula con los
+ * nuevos datos y, si pertenecía a un torneo, mantiene coherente el marcador de la serie.
+ */
+export function updateGame(id: string, patch: GamePatch): boolean {
+  let updated = false;
+  setState((s) => {
+    const prev = s.games.find((g) => g.id === id);
+    if (!prev) return s;
+    updated = true;
+    // Reconstruimos los ratings previos a esta partida (revirtiendo su delta anterior).
+    const revertedPlayers = s.players.map((p) => (prev.ratingDelta[p.id] ? { ...p, rating: p.rating - prev.ratingDelta[p.id] } : p));
+    const ratings = new Map(revertedPlayers.map((p) => [p.id, p.rating]));
+    const nextDelta = gameRatingDelta({ sides: patch.sides, winner: patch.winner }, ratings);
+    const nextGame: GameRecord = {
+      ...prev,
+      sides: patch.sides,
+      winner: patch.winner,
+      durationMin: patch.durationMin,
+      mvpId: patch.mvpId,
+      notes: patch.notes?.trim() || undefined,
+      ratingDelta: nextDelta,
+    };
+    let next: AppState = {
+      ...s,
+      games: s.games.map((g) => (g.id === id ? nextGame : g)),
+      players: revertedPlayers.map((p) => (nextDelta[p.id] ? { ...p, rating: p.rating + nextDelta[p.id] } : p)),
+    };
+    if (prev.tournamentId && prev.winner !== patch.winner) {
+      const winnerTeamId = patch.sides[patch.winner].teamId;
+      if (winnerTeamId) {
+        const orphans: string[] = [];
+        next = {
+          ...next,
+          tournaments: next.tournaments.map((t) => {
+            if (t.id !== prev.tournamentId) return t;
+            const matches = t.matches.map((m) => {
+              const gi = m.gameIds.indexOf(id);
+              if (gi < 0) return m;
+              return { ...m, wins: m.wins.map((w, i) => (i === gi ? winnerTeamId : w)) };
+            });
+            const clean = sanitizeMatches(matches);
+            orphans.push(...clean.orphanGameIds);
+            return { ...t, matches: clean.matches };
+          }),
+        };
+        next = withoutGames(next, orphans);
+      }
+    }
+    return next;
+  });
+  return updated;
+}
+
 export function deleteGame(id: string): void {
   setState((s) => {
     const game = s.games.find((g) => g.id === id);
@@ -190,6 +275,7 @@ export interface SeriesGameInput {
   sides: [GameSide, GameSide];
   durationMin?: number;
   mvpId?: string;
+  notes?: string;
   source?: 'manual' | 'live';
   externalId?: string;
 }
@@ -210,6 +296,7 @@ export function reportSeriesGame(tournamentId: string, matchId: string, input: S
         winner,
         durationMin: input.durationMin,
         mvpId: input.mvpId,
+        notes: input.notes?.trim() || undefined,
         tournamentId,
         matchId,
         source: input.source ?? 'manual',

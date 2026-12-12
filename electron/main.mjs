@@ -2,9 +2,11 @@
 // dentro del mismo proceso, el puente con el cliente de LoL. No abre ningún puerto: todo se
 // sirve por un protocolo interno (app://).
 //
-// El overlay es una ventana normal de Windows, transparente y siempre visible. No se inyecta nada
-// en el juego ni se lee su memoria; por eso necesita que LoL esté en modo «Sin bordes».
+// El overlay usa dos ventanas transparentes separadas (mini marcador click-through y panel
+// interactivo) para evitar fallos de foco/tamaño en Windows al alternar modos. No inyecta nada
+// en el juego ni lee su memoria; por eso necesita que LoL esté en modo «Sin bordes».
 import { app, BrowserWindow, globalShortcut, net, protocol, screen, shell } from 'electron';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,17 +17,32 @@ const dist = path.join(here, '..', 'dist');
 const ORIGIN = 'app://nexo';
 const WEB = { contextIsolation: true, nodeIntegration: false, sandbox: true };
 
-const HOTKEYS = ['Control+Shift+Space', 'Alt+Z', 'Shift+Tab', 'F9', 'Control+Shift+O'];
+const HOTKEYS = ['F9', 'F8', 'Insert', 'Control+Shift+Space', 'Alt+Z', 'Shift+Tab', 'Control+Shift+O'];
+const HOTKEY_VKS = {
+  F9: [0x78],
+  F8: [0x77],
+  Insert: [0x2d],
+  'Control+Shift+Space': [0x11, 0x10, 0x20],
+  'Alt+Z': [0x12, 0x5a],
+  'Shift+Tab': [0x10, 0x09],
+  'Control+Shift+O': [0x11, 0x10, 0x4f],
+};
 const CORNERS = ['top-left', 'top-center', 'top-right', 'bottom-left', 'bottom-right'];
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
 let win = null;
-let overlay = null;
+let compactWin = null;
+let panelWin = null;
 /** 'hidden' | 'compact' (mini marcador, no recibe clics) | 'panel' (panel completo, interactivo) */
 let mode = 'hidden';
 let inGame = false;
-let hotkeyOk = false;
+let lolFocused = false;
+let shortcutOk = false;
+let panelOpenedAt = 0;
+let lastToggleAt = 0;
+let watcher = null;
+let watcherKey = null;
 let config = { enabled: true, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
 
 const clamp = (v, lo, hi, fallback) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
@@ -59,17 +76,25 @@ function createWindow() {
   guard(win);
   win.on('closed', () => {
     win = null;
-    if (alive(overlay)) overlay.destroy();
+    if (alive(compactWin)) compactWin.destroy();
+    if (alive(panelWin)) panelWin.destroy();
     app.quit();
   });
   void win.loadURL(`${ORIGIN}/`);
 }
 
-// ───────────── Overlay ─────────────
+// ───────────── Overlay (dos ventanas: mini marcador + panel interactivo) ─────────────
 
-function overlayWindow() {
-  if (alive(overlay)) return overlay;
-  overlay = new BrowserWindow({
+function route(w, hash) {
+  if (!alive(w)) return;
+  const wc = w.webContents;
+  if (wc.isLoading() || !wc.getURL().startsWith(ORIGIN)) void w.loadURL(`${ORIGIN}/${hash}`);
+  else void wc.executeJavaScript(`location.hash = ${JSON.stringify(hash)}`).catch(() => {});
+}
+
+function getCompactWin() {
+  if (alive(compactWin)) return compactWin;
+  compactWin = new BrowserWindow({
     width: 620,
     height: 54,
     show: false,
@@ -85,79 +110,234 @@ function overlayWindow() {
     hasShadow: false,
     focusable: false,
     alwaysOnTop: true,
-    title: 'Nexo Arena · Overlay',
-    // Sigue actualizándose aunque no tenga el foco (lo tiene el juego).
+    title: 'Nexo Arena · Marcador',
     webPreferences: { ...WEB, backgroundThrottling: false },
   });
-  overlay.setAlwaysOnTop(true, 'screen-saver');
-  overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  guard(overlay);
-  // Al hacer clic fuera del panel (es decir, en el juego) se recoge solo.
-  overlay.on('blur', () => {
-    if (mode === 'panel') setMode('auto');
+  compactWin.setIgnoreMouseEvents(true);
+  compactWin.setAlwaysOnTop(true, 'screen-saver');
+  compactWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  guard(compactWin);
+  compactWin.on('closed', () => {
+    compactWin = null;
+    if (mode === 'compact') mode = 'hidden';
   });
-  overlay.on('closed', () => {
-    overlay = null;
-    mode = 'hidden';
-  });
-  return overlay;
+  return compactWin;
 }
 
-function place(next) {
+function getPanelWin() {
+  if (alive(panelWin)) return panelWin;
+  panelWin = new BrowserWindow({
+    width: 1060,
+    height: 690,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    focusable: true,
+    alwaysOnTop: true,
+    title: 'Nexo Arena · Panel',
+    webPreferences: { ...WEB, backgroundThrottling: false },
+  });
+  panelWin.setAlwaysOnTop(true, 'screen-saver');
+  panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  guard(panelWin);
+  // Al hacer clic fuera del panel (en el juego) se cierra solo; margen de 400 ms al abrir.
+  panelWin.on('blur', () => {
+    if (mode === 'panel' && Date.now() - panelOpenedAt > 400) setMode('auto');
+  });
+  panelWin.on('closed', () => {
+    panelWin = null;
+    if (mode === 'panel') mode = 'hidden';
+  });
+  return panelWin;
+}
+
+function placeCompact(w) {
   const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
-  if (next === 'panel') {
-    const w = Math.round(Math.min(width - 80, 1060 * config.scale));
-    const h = Math.round(Math.min(height - 80, 690 * config.scale));
-    overlay.setBounds({ x: Math.round(x + (width - w) / 2), y: Math.round(y + (height - h) / 2), width: w, height: h });
-    return;
-  }
-  const w = Math.round(620 * config.scale);
-  const h = Math.round(54 * config.scale);
+  const cw = Math.round(620 * config.scale);
+  const ch = Math.round(54 * config.scale);
   const margin = 10;
-  const left = config.corner.endsWith('left') ? x + margin : config.corner.endsWith('right') ? x + width - w - margin : x + (width - w) / 2;
-  const top = config.corner.startsWith('top') ? y + margin : y + height - h - margin;
-  overlay.setBounds({ x: Math.round(left), y: Math.round(top), width: w, height: h });
+  const left = config.corner.endsWith('left') ? x + margin : config.corner.endsWith('right') ? x + width - cw - margin : x + (width - cw) / 2;
+  const top = config.corner.startsWith('top') ? y + margin : y + height - ch - margin;
+  w.setResizable(true);
+  w.setBounds({ x: Math.round(left), y: Math.round(top), width: cw, height: ch });
+  w.setResizable(false);
 }
 
-function route(hash) {
-  const wc = overlay.webContents;
-  if (wc.isLoading() || !wc.getURL().startsWith(ORIGIN)) void overlay.loadURL(`${ORIGIN}/${hash}`);
-  else void wc.executeJavaScript(`location.hash = ${JSON.stringify(hash)}`).catch(() => {});
+function placePanel(w) {
+  const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
+  const pw = Math.round(Math.min(width - 80, 1060 * config.scale));
+  const ph = Math.round(Math.min(height - 80, 690 * config.scale));
+  w.setResizable(true);
+  w.setBounds({ x: Math.round(x + (width - pw) / 2), y: Math.round(y + (height - ph) / 2), width: pw, height: ph });
+  w.setResizable(false);
 }
 
 function setMode(next) {
-  if (next === 'auto') next = config.autoShow && inGame ? 'compact' : 'hidden';
+  if (next === 'auto') next = config.autoShow && inGame && lolFocused ? 'compact' : 'hidden';
   if (!config.enabled) next = 'hidden';
   mode = next;
-  if (next === 'hidden') {
-    if (alive(overlay)) {
-      overlay.hide();
-      route('#/overlay/idle'); // oculta, la ventana deja de consultar y de pintar
-    }
-    return;
+
+  if (next !== 'panel' && alive(panelWin)) {
+    panelWin.hide();
+    route(panelWin, '#/overlay/idle');
   }
-  const w = overlayWindow();
-  route(`#/overlay/${next}`);
+  if (next !== 'compact' && alive(compactWin)) {
+    compactWin.hide();
+    route(compactWin, '#/overlay/idle');
+  }
+
+  if (next === 'hidden') return;
+
   if (next === 'panel') {
-    w.setIgnoreMouseEvents(false);
-    w.setFocusable(true);
+    const w = getPanelWin();
+    panelOpenedAt = Date.now();
+    route(w, '#/overlay/panel');
     w.setOpacity(1);
-    place('panel');
+    placePanel(w);
+    w.setAlwaysOnTop(true, 'screen-saver');
+    app.focus({ steal: true });
     w.show();
+    w.moveTop();
     w.focus();
   } else {
-    // Ocultar primero devuelve el foco al juego; después se muestra sin activarse.
-    if (w.isVisible() && w.isFocused()) w.hide();
+    const w = getCompactWin();
+    route(w, '#/overlay/compact');
     w.setIgnoreMouseEvents(true);
-    w.setFocusable(false);
     w.setOpacity(config.opacity);
-    place('compact');
+    placeCompact(w);
+    w.setAlwaysOnTop(true, 'screen-saver');
     w.showInactive();
   }
-  w.setAlwaysOnTop(true, 'screen-saver');
 }
 
-const toggle = () => setMode(mode === 'panel' ? 'auto' : 'panel');
+function triggerToggle() {
+  const now = Date.now();
+  if (now - lastToggleAt < 350) return;
+  lastToggleAt = now;
+  if (!config.enabled) return;
+  setMode(mode === 'panel' ? 'auto' : 'panel');
+}
+
+function registerHotkey() {
+  globalShortcut.unregisterAll();
+  shortcutOk = config.enabled ? globalShortcut.register(config.hotkey, triggerToggle) : false;
+  restartWinWatcher();
+}
+
+/**
+ * Vigilante Win32 en un único proceso PowerShell oculto:
+ *  1) Detecta si League of Legends está en primer plano (sin leer memoria del juego) para que
+ *     el mini marcador desaparezca al hacer Alt+Tab.
+ *  2) Consulta GetAsyncKeyState() para el atajo configurado como respaldo cuando DirectX o el
+ *     cliente de Riot bloquean RegisterHotKey().
+ */
+function stopWinWatcher() {
+  if (!watcher) return;
+  try {
+    watcher.kill();
+  } catch {
+    /* ya cerrado */
+  }
+  watcher = null;
+  watcherKey = null;
+}
+
+function restartWinWatcher() {
+  if (process.platform !== 'win32') {
+    lolFocused = true;
+    return;
+  }
+  const keyTag = config.enabled ? config.hotkey : 'DISABLED';
+  if (watcher && watcherKey === keyTag) return;
+  stopWinWatcher();
+  watcherKey = keyTag;
+
+  const vks = config.enabled ? (HOTKEY_VKS[config.hotkey] ?? []) : [];
+  const vkArray = vks.length ? vks.join(',') : '';
+  const script = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class NexoWin32 {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+}
+"@
+$vks = @(${vkArray})
+$lastFocus = ""
+$wasDown = $false
+$tick = 0
+while ($true) {
+  try {
+    if ($vks.Count -gt 0) {
+      $allDown = $true
+      foreach ($vk in $vks) {
+        if (([NexoWin32]::GetAsyncKeyState($vk) -band 0x8000) -eq 0) {
+          $allDown = $false
+          break
+        }
+      }
+      if ($allDown -and -not $wasDown) {
+        [Console]::Out.WriteLine("TOGGLE")
+        [Console]::Out.Flush()
+      }
+      $wasDown = $allDown
+    }
+    if (($tick % 5) -eq 0) {
+      $h = [NexoWin32]::GetForegroundWindow()
+      $sb = New-Object System.Text.StringBuilder 256
+      [void][NexoWin32]::GetWindowText($h, $sb, 256)
+      $title = $sb.ToString()
+      $pidOut = 0
+      [void][NexoWin32]::GetWindowThreadProcessId($h, [ref]$pidOut)
+      $proc = ""
+      if ($pidOut -gt 0) { $proc = (Get-Process -Id $pidOut -ErrorAction SilentlyContinue).ProcessName }
+      $isLol = ($proc -eq "League of Legends") -or ($title -like "League of Legends (TM) Client*")
+      $val = if ($isLol) { "FOCUS:1" } else { "FOCUS:0" }
+      if ($val -ne $lastFocus) {
+        $lastFocus = $val
+        [Console]::Out.WriteLine($val)
+        [Console]::Out.Flush()
+      }
+    }
+    $tick++
+  } catch {}
+  Start-Sleep -Milliseconds 80
+}
+`;
+  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  watcher = ps;
+  ps.stdout.on('data', (chunk) => {
+    for (const raw of String(chunk).trim().split(/\r?\n/)) {
+      const line = raw.trim();
+      if (line === 'TOGGLE') {
+        triggerToggle();
+      } else if (line === 'FOCUS:0' || line === 'FOCUS:1') {
+        const next = line === 'FOCUS:1';
+        if (next === lolFocused) continue;
+        lolFocused = next;
+        if (mode !== 'panel') setMode('auto');
+      }
+    }
+  });
+  ps.on('exit', () => {
+    if (watcher === ps) watcher = null;
+  });
+}
 
 function applyConfig(body) {
   const next = {
@@ -168,20 +348,26 @@ function applyConfig(body) {
     opacity: clamp(body?.opacity, 0.4, 1, config.opacity),
     scale: clamp(body?.scale, 0.8, 1.4, config.scale),
   };
-  const rebind = next.hotkey !== config.hotkey || next.enabled !== config.enabled || (next.enabled && !hotkeyOk);
+  const rebind = next.hotkey !== config.hotkey || next.enabled !== config.enabled || (next.enabled && !shortcutOk);
   config = next;
-  if (rebind) {
-    globalShortcut.unregisterAll();
-    hotkeyOk = config.enabled ? globalShortcut.register(config.hotkey, toggle) : false;
-  }
+  if (rebind) registerHotkey();
   if (!config.enabled) {
     setMode('hidden');
-    if (alive(overlay)) overlay.destroy();
+    if (alive(compactWin)) compactWin.destroy();
+    if (alive(panelWin)) panelWin.destroy();
   } else if (mode === 'hidden') setMode('auto');
   else setMode(mode);
 }
 
-const desktopState = () => ({ version: app.getVersion(), overlay: { mode }, hotkeyOk });
+const desktopState = () => ({
+  version: app.getVersion(),
+  overlay: { mode },
+  hotkeyOk: shortcutOk || (process.platform === 'win32' && Boolean(watcher) && config.enabled),
+  shortcutOk,
+  win32Hook: process.platform === 'win32' && Boolean(watcher),
+  lolFocused,
+  lastHotkeyAt: lastToggleAt || null,
+});
 
 function desktopRequest(pathname, body) {
   if (pathname === '/desktop/overlay/config') applyConfig(body);
@@ -208,8 +394,10 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
-    // La clave de API y demás datos del puente viven en la carpeta de datos del usuario.
-    const bridge = createBridge({ root: app.getPath('userData') });
+    // La clave de API, el respaldo automático y demás datos viven en la carpeta de datos del usuario.
+    const userDir = app.getPath('userData');
+    const backupFile = path.join(userDir, 'app-state.json');
+    const bridge = createBridge({ root: userDir });
     const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 
     protocol.handle('app', async (request) => {
@@ -217,6 +405,28 @@ if (!app.requestSingleInstanceLock()) {
       const isApi = url.pathname.startsWith('/bridge/') || url.pathname.startsWith('/desktop/');
       if (isApi) {
         const body = request.method === 'POST' ? await request.json().catch(() => null) : null;
+        if (url.pathname === '/desktop/backup') {
+          if (request.method === 'POST') {
+            if (!body || body.version !== 1 || !Array.isArray(body.players) || !Array.isArray(body.games)) {
+              return json(400, { error: 'Estado inválido.' });
+            }
+            try {
+              const tmp = `${backupFile}.tmp`;
+              fs.mkdirSync(userDir, { recursive: true });
+              fs.writeFileSync(tmp, JSON.stringify(body));
+              fs.renameSync(tmp, backupFile);
+              return json(200, { ok: true });
+            } catch {
+              return json(500, { error: 'No se pudo escribir el respaldo en disco.' });
+            }
+          }
+          try {
+            const raw = fs.readFileSync(backupFile, 'utf8');
+            return json(200, { ok: true, state: JSON.parse(raw) });
+          } catch {
+            return json(200, { ok: true, state: null });
+          }
+        }
         if (url.pathname.startsWith('/desktop/')) {
           const out = desktopRequest(url.pathname, body);
           return out ? json(200, out) : json(404, { error: 'Ruta desconocida.' });
@@ -229,7 +439,10 @@ if (!app.requestSingleInstanceLock()) {
       return net.fetch(pathToFileURL(file).toString());
     });
 
-    // Vigila si hay partida para mostrar u ocultar el mini marcador sin que nadie lo pida.
+    // Registra atajo + vigilante Win32 (foco de LoL + GetAsyncKeyState).
+    registerHotkey();
+    app.on('will-quit', stopWinWatcher);
+
     setInterval(async () => {
       const state = (await bridge.request({ pathname: '/bridge/state' })).body;
       const now = Boolean(state.live) && !state.demo;

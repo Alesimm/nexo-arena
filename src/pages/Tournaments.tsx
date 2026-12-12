@@ -456,7 +456,7 @@ function SeriesDialog({ t, m, players, onClose, onDecided }: { t: Tournament; m:
           onSubmit={(r) => {
             const winnerTeamId = r.sides[r.winner].teamId!;
             const willDecide = (winnerTeamId === st.a ? st.scoreA : st.scoreB) + 1 >= winsNeeded(m.bestOf);
-            reportSeriesGame(t.id, m.id, { winnerTeamId, sides: r.sides, durationMin: r.durationMin, mvpId: r.mvpId, source: r.source, externalId: r.externalId });
+            reportSeriesGame(t.id, m.id, { winnerTeamId, sides: r.sides, durationMin: r.durationMin, mvpId: r.mvpId, notes: r.notes, source: r.source, externalId: r.externalId });
             setReporting(false);
             if (willDecide) onDecided(winnerTeamId);
           }}

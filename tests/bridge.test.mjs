@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createBridge, parseEog, parseHistory, parseLive } from '../bridge/core.mjs';
+import { createBridge, parseChampSelect, parseEog, parseHistory, parseLive, parseLobby } from '../bridge/core.mjs';
 import { demoClock, demoGame } from '../bridge/demo.mjs';
 
 const eogBlock = {
@@ -67,12 +67,14 @@ describe('lectura del cliente de LoL', () => {
 
 /** Cliente de LoL simulado: se le cambia la fase y responde como lo haría el real. */
 function fakeClient() {
-  const world = { open: true, phase: 'None', custom: true, gameId: 777, live: null, eog: null, history: null };
+  const world = { open: true, phase: 'None', custom: true, gameId: 777, lobby: null, champSelect: null, live: null, eog: null, history: null };
   const local = {
     async lcu(p) {
       if (!world.open) return { status: 0, json: null };
       if (p === '/lol-gameflow/v1/gameflow-phase') return { status: 200, json: world.phase };
       if (p === '/lol-summoner/v1/current-summoner') return { status: 200, json: { gameName: 'Kaiser', tagLine: 'LAS' } };
+      if (p === '/lol-lobby/v2/lobby') return world.lobby ? { status: 200, json: world.lobby } : { status: 404, json: null };
+      if (p === '/lol-champ-select/v1/session') return world.champSelect ? { status: 200, json: world.champSelect } : { status: 404, json: null };
       if (p === '/lol-gameflow/v1/session') return { status: 200, json: { gameData: { isCustomGame: world.custom, gameId: world.gameId } } };
       if (p === '/lol-end-of-game/v1/eog-stats-block') return world.eog ? { status: 200, json: world.eog } : { status: 404, json: null };
       if (p.startsWith('/lol-match-history/v1/games/')) return world.history ? { status: 200, json: world.history } : { status: 404, json: null };
@@ -262,6 +264,123 @@ describe('marcador en vivo', () => {
       expect(bridge.state.live).toBeNull();
       await bridge.request({ method: 'POST', pathname: '/bridge/demo', body: { on: false } });
       expect((await state()).live).toBeNull();
+    } finally {
+      bridge.stop();
+    }
+  });
+});
+
+describe('lectura de sala (lobby LCU)', () => {
+  it('interpreta una sala personalizada con equipos, espectadores y filtra bots', () => {
+    const parsed = parseLobby({
+      gameConfig: {
+        isCustom: true,
+        mapId: 11,
+        customTeam100: [
+          { riotIdGameName: 'Kaiser', riotIdTagLine: 'LAS', puuid: 'p1', isBot: false },
+          { summonerName: 'Bot Malphite', isBot: true },
+        ],
+        customTeam200: [{ riotIdGameName: 'Lunita', riotIdTagLine: 'LAS', puuid: 'p2', isBot: false }],
+        customSpectators: [{ riotIdGameName: 'Arbitro', riotIdTagLine: 'LAS', isBot: false }],
+      },
+    });
+    expect(parsed).toEqual({
+      isCustom: true,
+      mapId: 11,
+      players: [
+        { riotId: 'Kaiser#LAS', puuid: 'p1', team: 100, bot: false },
+        { riotId: 'Lunita#LAS', puuid: 'p2', team: 200, bot: false },
+      ],
+      spectators: [{ riotId: 'Arbitro#LAS', puuid: undefined, team: 100, bot: false }],
+    });
+    expect(parseLobby(null)).toBeNull();
+    expect(parseLobby({ gameConfig: { isCustom: true, customTeam100: [], customTeam200: [] } })).toBeNull();
+  });
+
+  it('expone state.lobby durante la fase Lobby y lo limpia al salir', async () => {
+    const { world, local } = fakeClient();
+    const bridge = createBridge({ local });
+    try {
+      world.phase = 'Lobby';
+      world.lobby = {
+        gameConfig: {
+          isCustom: true,
+          mapId: 11,
+          customTeam100: [{ riotIdGameName: 'Kaiser', riotIdTagLine: 'LAS' }],
+          customTeam200: [{ riotIdGameName: 'Lunita', riotIdTagLine: 'LAS' }],
+        },
+      };
+      await bridge.tick();
+      expect(bridge.state.lobby).toMatchObject({ isCustom: true, mapId: 11 });
+      expect(bridge.state.lobby.players).toHaveLength(2);
+
+      world.phase = 'None';
+      await bridge.tick();
+      expect(bridge.state.lobby).toBeNull();
+    } finally {
+      bridge.stop();
+    }
+  });
+});
+
+describe('selección de campeones (ChampSelect LCU) y diagnóstico', () => {
+  it('interpreta picks, preselecciones, bans y cruce de Riot ID con gameflow session', () => {
+    const cs = parseChampSelect(
+      {
+        isCustomGame: true,
+        localPlayerCellId: 0,
+        timer: { phase: 'BAN_PICK', adjustedTimeLeftInPhase: 24500 },
+        bans: { myTeamBans: [157, 0], theirTeamBans: [238] },
+        actions: [[{ type: 'pick', actorCellId: 0, championId: 122, completed: true }]],
+        myTeam: [
+          { cellId: 0, puuid: 'p1', championId: 122, assignedPosition: 'top', spell1Id: 4, spell2Id: 12 },
+          { cellId: 1, puuid: 'p2', championId: 0, championPickIntent: 103, assignedPosition: 'middle', spell1Id: 4, spell2Id: 14 },
+        ],
+        theirTeam: [{ cellId: 5, puuid: 'p3', championId: 86, assignedPosition: 'top', spell1Id: 4, spell2Id: 14 }],
+      },
+      {
+        gameData: {
+          isCustomGame: true,
+          teamOne: [
+            { puuid: 'p1', riotIdGameName: 'Kaiser', riotIdTagLine: 'LAS' },
+            { puuid: 'p2', riotIdGameName: 'Lunita', riotIdTagLine: 'LAS' },
+          ],
+          teamTwo: [{ puuid: 'p3', riotIdGameName: 'ElTanque', riotIdTagLine: 'LAS' }],
+        },
+      },
+    );
+    expect(cs).toMatchObject({
+      isCustom: true,
+      phase: 'BAN_PICK',
+      timeLeftSec: 25,
+      localCellId: 0,
+      bans: { myTeam: ['157'], theirTeam: ['238'] },
+    });
+    expect(cs.myTeam[0]).toMatchObject({ riotId: 'Kaiser#LAS', championKey: '122', completed: true, position: 'TOP' });
+    expect(cs.myTeam[1]).toMatchObject({ riotId: 'Lunita#LAS', championKey: '103', completed: false, position: 'MIDDLE' });
+    expect(cs.theirTeam[0]).toMatchObject({ riotId: 'ElTanque#LAS', championKey: '86' });
+    expect(parseChampSelect(null)).toBeNull();
+  });
+
+  it('expone state.champSelect en fase ChampSelect y rellena diagnostics', async () => {
+    const { world, local } = fakeClient();
+    const bridge = createBridge({ local });
+    try {
+      world.phase = 'ChampSelect';
+      world.champSelect = {
+        timer: { phase: 'PLANNING', adjustedTimeLeftInPhase: 10000 },
+        myTeam: [{ cellId: 0, championId: 122, assignedPosition: 'top' }],
+        theirTeam: [],
+      };
+      await bridge.tick();
+      expect(bridge.state.champSelect).toMatchObject({ phase: 'PLANNING', timeLeftSec: 10 });
+      const snap = (await bridge.request({ pathname: '/bridge/state' })).body;
+      expect(snap.diagnostics.lcuLastOkAt).toBeTypeOf('number');
+      expect(snap.diagnostics.riotCacheSize).toBe(0);
+
+      world.phase = 'None';
+      await bridge.tick();
+      expect(bridge.state.champSelect).toBeNull();
     } finally {
       bridge.stop();
     }

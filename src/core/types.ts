@@ -191,7 +191,7 @@ export const OVERLAY_CORNERS = ['top-left', 'top-center', 'top-right', 'bottom-l
 export type OverlayCorner = (typeof OVERLAY_CORNERS)[number];
 
 /** Atajos que se ofrecen para abrir el overlay (formato de acelerador de Electron). */
-export const OVERLAY_HOTKEYS = ['Control+Shift+Space', 'Alt+Z', 'Shift+Tab', 'F9', 'Control+Shift+O'] as const;
+export const OVERLAY_HOTKEYS = ['F9', 'F8', 'Insert', 'Control+Shift+Space', 'Alt+Z', 'Shift+Tab', 'Control+Shift+O'] as const;
 
 export interface OverlaySettings {
   enabled: boolean;

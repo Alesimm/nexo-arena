@@ -129,7 +129,16 @@ function Overlay() {
       {!desktop && <div className="notice warn">El overlay solo funciona en la app de escritorio. Aquí puedes dejarlo configurado.</div>}
       <Group title="Overlay dentro del juego" hint="Una ventana ligera que se dibuja encima de League of Legends: un mini marcador siempre visible y un panel completo que abres con un atajo.">
         <Switch label="Activar el overlay" checked={o.enabled} onChange={(enabled) => set({ enabled })} />
-        <Field label="Atajo para abrir y cerrar el panel" hint={desktop && o.enabled && !desktop.hotkeyOk ? 'Otro programa ya usa este atajo: elige otro.' : 'Funciona también con el juego en primer plano.'}>
+        <Field
+          label="Atajo para abrir y cerrar el panel"
+          hint={
+            desktop && o.enabled && !desktop.hotkeyOk
+              ? 'Otro programa ya usa este atajo: elige otro (F9 o F8 suelen estar libres).'
+              : desktop?.win32Hook
+                ? `Activo con respaldo Win32 (funciona dentro de LoL).${desktop.lastHotkeyAt ? ' Última pulsación detectada correctamente.' : ''}`
+                : 'Funciona también con el juego en primer plano.'
+          }
+        >
           <select value={o.hotkey} onChange={(e) => set({ hotkey: e.target.value })} disabled={!o.enabled} aria-invalid={Boolean(desktop && o.enabled && !desktop.hotkeyOk)}>
             {OVERLAY_HOTKEYS.map((h) => (
               <option key={h} value={h}>
@@ -291,6 +300,32 @@ function Connection() {
         )}
       </Group>
 
+      <Group title="Diagnóstico del puente" hint="Estado técnico en tiempo real de la lectura local (LCU, puerto 2999 y caché de Riot).">
+        {bridge?.diagnostics ? (
+          <ul className="bullets">
+            <li>
+              <strong>Lockfile del cliente:</strong> {bridge.diagnostics.lockfilePath ?? 'No detectado (cliente cerrado o ruta personalizada LOL_PATH)'}
+            </li>
+            <li>
+              <strong>Último latido LCU:</strong> {bridge.diagnostics.lcuLastOkAt ? new Date(bridge.diagnostics.lcuLastOkAt).toLocaleTimeString('es') : 'Sin conexión aún'}
+            </li>
+            <li>
+              <strong>Último latido Live Client (2999):</strong> {bridge.diagnostics.liveLastOkAt ? new Date(bridge.diagnostics.liveLastOkAt).toLocaleTimeString('es') : 'Sin partida activa'}
+            </li>
+            <li>
+              <strong>Perfiles en caché (Riot API, 5 min):</strong> {bridge.diagnostics.riotCacheSize}
+            </li>
+            {bridge.diagnostics.lastError && (
+              <li>
+                <strong>Último aviso:</strong> {bridge.diagnostics.lastError}
+              </li>
+            )}
+          </ul>
+        ) : (
+          <p className="field-hint">Disponible cuando el puente local está en marcha.</p>
+        )}
+      </Group>
+
       <Group title="Qué es posible y qué no">
         <table className="table wrap-cells">
           <thead>
@@ -329,7 +364,7 @@ function Data() {
   };
   return (
     <>
-      <Group title="Copia de seguridad" hint={`Los datos viven solo en este equipo: ${app.players.length} jugadores, ${app.games.length} partidas y ${app.tournaments.length} torneos. Una copia sirve para no perderlos o para llevarlos a otro PC.`}>
+      <Group title="Copia de seguridad" hint={`Los datos viven en este equipo (${app.players.length} jugadores, ${app.games.length} partidas y ${app.tournaments.length} torneos) y en la app de escritorio se respaldan automáticamente en disco. Descarga una copia para llevarla a otro PC.`}>
         <div className="row gap wrap">
           <Btn kind="primary" onClick={download}>
             Descargar copia

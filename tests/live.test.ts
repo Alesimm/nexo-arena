@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { clock, csPerMin, fmtGold, goldLead, killShare, lanePairs, winChance } from '../src/core/live';
-import { defaultSettings, mergeSettings } from '../src/core/types';
+import { scoutPlayer } from '../src/core/scouting';
+import type { PlayerStats } from '../src/core/stats';
+import { defaultSettings, mergeSettings, type Player } from '../src/core/types';
 
 const p = (team: number, position: string | null, itemGold: number, name: string) => ({ team, position, itemGold, name });
 
@@ -51,5 +53,63 @@ describe('ajustes', () => {
     expect(merged.overlay).toEqual({ ...defaultSettings().overlay, hotkey: 'F9' });
     expect(merged.match).toEqual(defaultSettings().match);
     expect(mergeSettings(undefined)).toEqual(defaultSettings());
+  });
+});
+
+describe('scouting estilo Porofessor', () => {
+  const player: Player = {
+    id: 'p1',
+    username: 'Kaiser',
+    nickname: 'Kai',
+    riotId: 'Kaiser#LAS',
+    region: 'LAS',
+    avatar: { kind: 'emblem', hue: 10 },
+    favoriteChampions: ['Darius'],
+    roles: ['TOP', 'JUNGLE'],
+    skill: 7,
+    rating: 1200,
+    createdAt: 1,
+  };
+  const baseStats: PlayerStats = {
+    playerId: 'p1',
+    games: 6,
+    wins: 5,
+    losses: 1,
+    winrate: 5 / 6,
+    streak: 4,
+    bestStreak: 4,
+    kills: 40,
+    deaths: 10,
+    assists: 20,
+    kdaGames: 6,
+    kda: 6,
+    mvps: 3,
+    byRole: { TOP: { games: 5, wins: 4 } },
+    byChampion: { Darius: { games: 4, wins: 3, k: 30, d: 6, a: 12 } },
+    blue: { games: 3, wins: 3 },
+    red: { games: 3, wins: 2 },
+    form: [true, true, true, true, false, true],
+    ratingHistory: [],
+  };
+
+  it('genera hasta 3 etiquetas priorizadas para un jugador destacado con su main', () => {
+    const tags = scoutPlayer(player, baseStats, 'Darius', 'TOP');
+    expect(tags).toHaveLength(3);
+    expect(tags.map((t) => t.label)).toEqual(['Racha +4', 'Main 75%', 'KDA 6.0']);
+    expect(tags.every((t) => t.tone === 'good')).toBe(true);
+  });
+
+  it('detecta 1.ª vez con un campeón, racha fría y off-role', () => {
+    const cold: PlayerStats = { ...baseStats, streak: -3, kda: 1.8, mvps: 0, winrate: 0.33 };
+    const tags = scoutPlayer(player, cold, 'Teemo', 'SUPPORT');
+    expect(tags.map((t) => t.label)).toEqual(['Racha -3', '1.ª vez', 'Off-role']);
+    expect(tags[0].tone).toBe('warn');
+    expect(tags[1].tone).toBe('info');
+    expect(tags[2].tone).toBe('warn');
+  });
+
+  it('devuelve vacío si el jugador no tiene partidas previas', () => {
+    expect(scoutPlayer(player, { ...baseStats, games: 0 }, 'Darius', 'TOP')).toEqual([]);
+    expect(scoutPlayer(undefined, undefined, 'Darius', 'TOP')).toEqual([]);
   });
 });

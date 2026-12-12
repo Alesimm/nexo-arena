@@ -177,3 +177,29 @@ export function duoStats(games: GameRecord[], minGames = 2): DuoStat[] {
   }
   return [...map.values()].filter((d) => d.games >= minGames).sort((x, y) => y.wins / y.games - x.wins / x.games || y.games - x.games);
 }
+
+/**
+ * Sugiere un MVP a partir de las estadísticas registradas en la partida (KDA, CS y daño, con
+ * ligero peso al equipo ganador). Devuelve null si ningún jugador tiene KDA cargado.
+ */
+export function suggestMvp(sides: GameRecord['sides'], winner: 0 | 1 | null): string | null {
+  let bestId: string | null = null;
+  let bestScore = -Infinity;
+  let hasStats = false;
+  sides.forEach((side, si) => {
+    const winBonus = winner === si ? 2.5 : 0;
+    for (const sp of side.players) {
+      if (sp.k == null && sp.d == null && sp.a == null) continue;
+      hasStats = true;
+      const k = sp.k ?? 0;
+      const d = sp.d ?? 0;
+      const a = sp.a ?? 0;
+      const score = k * 3 + a * 1.5 - d * 1.2 + (sp.cs ?? 0) / 100 + (sp.damage ?? 0) / 10000 + winBonus;
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = sp.playerId;
+      }
+    }
+  });
+  return hasStats ? bestId : null;
+}

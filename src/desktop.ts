@@ -1,12 +1,20 @@
 import { useSyncExternalStore } from 'react';
-import type { OverlaySettings } from './core/types';
+import type { AppState, OverlaySettings } from './core/types';
 
 /** Lo que la app de escritorio sabe hacer además de la web: el overlay y su atajo global. */
 export interface DesktopState {
   version: string;
   overlay: { mode: OverlayMode };
-  /** false si otro programa ya tiene ocupado el atajo elegido. */
+  /** true si el atajo está activo (por Electron o por respaldo Win32). */
   hotkeyOk: boolean;
+  /** true si Electron registró el acelerador sin conflicto con otros programas. */
+  shortcutOk?: boolean;
+  /** true si el vigilante de respaldo Win32 está activo (funciona incluso dentro de LoL). */
+  win32Hook?: boolean;
+  /** true si League of Legends está en primer plano ahora mismo. */
+  lolFocused?: boolean;
+  /** Timestamp de la última vez que el atajo llegó al proceso principal. */
+  lastHotkeyAt?: number | null;
 }
 
 export type OverlayMode = 'hidden' | 'compact' | 'panel';
@@ -47,3 +55,28 @@ export function useDesktop(): DesktopState | null {
 export const pushOverlayConfig = (config: OverlaySettings) => call('overlay/config', config).then(set);
 export const setOverlayMode = (mode: OverlayMode | 'auto') => call('overlay/mode', { mode }).then(set);
 export const focusMainWindow = (route?: string) => call('focus', { route: route ?? null });
+
+/** Guarda una copia automática en disco (%APPDATA%/Nexo Arena/app-state.json) en Electron. */
+export async function saveDesktopBackup(state: AppState): Promise<void> {
+  try {
+    await fetch('/desktop/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state),
+    });
+  } catch {
+    // En modo navegador no existe /desktop/backup: se ignora sin ruido.
+  }
+}
+
+/** Recupera el respaldo en disco si localStorage está vacío en la app de escritorio. */
+export async function loadDesktopBackup(): Promise<AppState | null> {
+  try {
+    const res = await fetch('/desktop/backup', { cache: 'no-store' });
+    if (!res.ok || !res.headers.get('content-type')?.includes('json')) return null;
+    const body = (await res.json()) as { state?: AppState | null };
+    return body?.state && body.state.version === 1 && Array.isArray(body.state.players) ? body.state : null;
+  } catch {
+    return null;
+  }
+}

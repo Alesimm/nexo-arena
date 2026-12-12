@@ -9,7 +9,7 @@ import { recordGame, setPending, useApp } from '../store/store';
 import { Avatar, Celebration, PlayerPicker, playerName, VsBoard } from '../ui/bits';
 import { Btn, Empty, navigate, Panel } from '../ui/kit';
 import { LiveBanner } from '../ui/LiveBanner';
-import { ResultDialog } from '../ui/ResultDialog';
+import { ResultDialog, type ResultInitial } from '../ui/ResultDialog';
 import { defaultSetup, TeamSetup, type SetupOptions } from '../ui/TeamSetup';
 
 const CLOSERS = ['Bien jugado.', 'GG WP.', 'Así se cierra una partida.', 'El Nexo no se defendió solo.'];
@@ -33,10 +33,15 @@ export function QuickMatchPage() {
   const [error, setError] = useState<string | null>(null);
   const [swap, setSwap] = useState<string | null>(null);
   const [reporting, setReporting] = useState(false);
+  const [detectedReport, setDetectedReport] = useState<{ sides: [GameSide, GameSide]; teamSize: number; initial: ResultInitial } | null>(null);
   const [finishedId, setFinishedId] = useState<string | null>(null);
   const byId = useMemo(() => new Map(app.players.map((p) => [p.id, p])), [app.players]);
   const pending = app.pending && !app.pending.tournamentId ? app.pending : null;
   const need = setup.teamSize * 2;
+  const freshResult =
+    bridge?.result && Date.now() - bridge.result.at < 6 * 3600_000 && !app.games.some((g) => g.externalId && g.externalId === bridge.result!.gameId)
+      ? bridge.result
+      : null;
 
   const generate = () => {
     try {
@@ -60,6 +65,41 @@ export function QuickMatchPage() {
     }
     setPending({ teamSize: size, gameMode: setup.gameMode, sides: out.sides, startedAt: Date.now() });
     setError(out.unmatched.length ? `En la partida hay jugadores sin registrar en la app: ${out.unmatched.join(', ')}.` : null);
+  };
+
+  const fromLobby = () => {
+    if (!bridge?.lobby) return;
+    const out = sidesFromDetection(bridge.lobby.players, app.players, champs);
+    const size = Math.max(out.sides[0].players.length, out.sides[1].players.length);
+    if (!size) {
+      setError('Ningún jugador de la sala coincide con los Riot ID registrados. Puedes importarlos primero desde Jugadores.');
+      return;
+    }
+    setPending({ teamSize: size, gameMode: setup.gameMode, sides: out.sides, startedAt: Date.now() });
+    setError(out.unmatched.length ? `En la sala hay jugadores sin registrar en la app: ${out.unmatched.join(', ')}.` : null);
+  };
+
+  const fromResult = () => {
+    if (!freshResult) return;
+    const out = sidesFromDetection(freshResult.players, app.players, champs);
+    const size = Math.max(out.sides[0].players.length, out.sides[1].players.length);
+    if (!size) {
+      setError('Ningún jugador de la partida terminada coincide con los Riot ID registrados.');
+      return;
+    }
+    setError(null);
+    setDetectedReport({
+      sides: out.sides,
+      teamSize: size,
+      initial: {
+        winner: freshResult.winnerTeam === 200 ? 1 : 0,
+        durationMin: freshResult.durationSec ? Math.round(freshResult.durationSec / 60) : undefined,
+        source: 'live',
+        externalId: freshResult.gameId ?? undefined,
+        openDetails: true,
+        note: out.unmatched.length ? `Datos importados del cliente. Sin registrar en la app: ${out.unmatched.join(', ')}.` : 'Datos importados directamente del cliente de LoL.',
+      },
+    });
   };
 
   if (app.players.length < 2) {
@@ -135,7 +175,7 @@ export function QuickMatchPage() {
             players={app.players}
             onClose={() => setReporting(false)}
             onSubmit={(r) => {
-              const id = recordGame({ teamSize: pending.teamSize, gameMode: pending.gameMode, sides: r.sides, winner: r.winner, durationMin: r.durationMin, mvpId: r.mvpId, source: r.source, externalId: r.externalId });
+              const id = recordGame({ teamSize: pending.teamSize, gameMode: pending.gameMode, sides: r.sides, winner: r.winner, durationMin: r.durationMin, mvpId: r.mvpId, notes: r.notes, source: r.source, externalId: r.externalId });
               setReporting(false);
               setFinishedId(id);
             }}
@@ -163,6 +203,31 @@ export function QuickMatchPage() {
           </div>
           <Btn kind="primary" small onClick={fromClient}>
             Crear desde el cliente
+          </Btn>
+        </div>
+      )}
+      {!bridge?.live && freshResult && (
+        <div className="notice live">
+          <div>
+            <strong>Partida recién terminada detectada</strong>
+            <span>
+              Ganó el lado {freshResult.winnerTeam === 100 ? 'azul' : 'rojo'}
+              {freshResult.durationSec ? ` · ${Math.round(freshResult.durationSec / 60)} min` : ''}. Regístrala con un clic.
+            </span>
+          </div>
+          <Btn kind="primary" small onClick={fromResult}>
+            Registrar partida detectada
+          </Btn>
+        </div>
+      )}
+      {!bridge?.live && !freshResult && bridge?.lobby?.isCustom && bridge.lobby.players.length >= 2 && (
+        <div className="notice">
+          <div>
+            <strong>Sala personalizada detectada ({bridge.lobby.players.length} jugadores)</strong>
+            <span>Puedes montar los equipos tal como están colocados en tu sala de LoL.</span>
+          </div>
+          <Btn kind="primary" small onClick={fromLobby}>
+            Importar equipos de la sala
           </Btn>
         </div>
       )}
@@ -197,6 +262,21 @@ export function QuickMatchPage() {
           </Btn>
         </Panel>
       </div>
+
+      {detectedReport && (
+        <ResultDialog
+          title={`Registrar partida detectada (${detectedReport.teamSize}v${detectedReport.teamSize})`}
+          sides={detectedReport.sides}
+          players={app.players}
+          initial={detectedReport.initial}
+          onClose={() => setDetectedReport(null)}
+          onSubmit={(r) => {
+            const id = recordGame({ teamSize: detectedReport.teamSize, gameMode: setup.gameMode, sides: r.sides, winner: r.winner, durationMin: r.durationMin, mvpId: r.mvpId, notes: r.notes, source: r.source, externalId: r.externalId });
+            setDetectedReport(null);
+            setFinishedId(id);
+          }}
+        />
+      )}
 
       {last && (
         <Celebration
