@@ -1,15 +1,57 @@
 import { useEffect, useMemo, useState } from 'react';
-import { PHASE_LABEL, setDemo } from '../bridge/client';
+import { PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
 import { clock } from '../core/live';
 import { computeStats } from '../core/stats';
+import { ROLES, ROLE_LABEL } from '../core/types';
+import { useChampions, type Champ } from '../data/ddragon';
 import { focusMainWindow, setOverlayMode, useDesktop } from '../desktop';
 import { useApp } from '../store/store';
-import { Avatar, playerName, WinBar } from '../ui/bits';
-import { Btn, cx, Empty, navigate, Panel } from '../ui/kit';
+import { Avatar, ChampSelect, playerName, WinBar } from '../ui/bits';
+import { Btn, cx, Empty, Field, navigate, Panel, Segmented } from '../ui/kit';
 import { LiveBanner } from '../ui/LiveBanner';
-import { ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
+import { BuildAssistant, ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
 
 const hotkeyLabel = (accelerator: string) => accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
+
+/** Explorador rápido de builds y runas oficiales del parche actual (disponible incluso fuera de partida). */
+function MetaExplorer() {
+  const { data: champs } = useChampions();
+  const [champId, setChampId] = useState('Ahri');
+  const [role, setRole] = useState<string>('MID');
+  const [mapId, setMapId] = useState<number>(11);
+  const champ = champs?.byId[champId] ?? champs?.list[0];
+  if (!champ) return null;
+  const posMap: Record<string, string> = { TOP: 'TOP', JUNGLE: 'JUNGLE', MID: 'MIDDLE', ADC: 'BOTTOM', SUPPORT: 'UTILITY' };
+  return (
+    <Panel title="Explorador de builds y runas del meta (parche actual)">
+      <div className="row gap wrap center-y">
+        <Field label="Campeón">
+          <ChampSelect value={champ.id} onChange={(id) => id && setChampId(id)} />
+        </Field>
+        <Field label="Rol">
+          <select value={role} onChange={(e) => setRole(e.target.value)}>
+            {ROLES.map((r) => (
+              <option key={r} value={r}>
+                {ROLE_LABEL[r]}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Mapa" group>
+          <Segmented
+            value={mapId}
+            onChange={setMapId}
+            options={[
+              { value: 11, label: 'Grieta' },
+              { value: 12, label: 'ARAM' },
+            ]}
+          />
+        </Field>
+      </div>
+      <BuildAssistant champ={champ} allyChamps={[champ]} enemyChamps={[]} mapId={mapId} position={posMap[role]} />
+    </Panel>
+  );
+}
 
 // ───────────────────────── Pantalla «En vivo» ─────────────────────────
 
@@ -18,6 +60,21 @@ export function LivePage() {
   const desktop = useDesktop();
   const { bridge, view } = useLive();
   const overlay = app.settings.overlay;
+  const [scouts, setScouts] = useState<Record<string, RiotAccountScout>>({});
+  const [scouting, setScouting] = useState(false);
+  const [scoutMsg, setScoutMsg] = useState<string | null>(null);
+
+  const runScout = (players: { riotId: string; championKey?: string }[]) => {
+    setScouting(true);
+    setScoutMsg(null);
+    scoutRiotAccounts(players, app.settings.region)
+      .then((res) => {
+        setScouts(res.results);
+        setScoutMsg(res.warning ?? `Cuentas públicas analizadas: ${Object.keys(res.results).length}.`);
+      })
+      .catch((e: Error) => setScoutMsg(e.message))
+      .finally(() => setScouting(false));
+  };
 
   if (!bridge) {
     return (
@@ -34,16 +91,25 @@ export function LivePage() {
   }
 
   if (!view && bridge.champSelect) {
+    const csPlayers = [...bridge.champSelect.myTeam, ...bridge.champSelect.theirTeam].filter((m) => m.riotId.includes('#')).map((m) => ({ riotId: m.riotId, championKey: m.championKey }));
     return (
       <>
         <header className="page-head">
           <div>
             <h1>Selección de campeones</h1>
-            <p className="muted">Vista previa antes de cargar la partida, con vetos y etiquetas del grupo.</p>
+            <p className="muted">Vista previa antes de cargar la partida, con vetos, scouting y recomendaciones de meta.</p>
           </div>
-          {desktop && overlay.enabled && <Btn onClick={() => setOverlayMode('panel')}>Abrir overlay</Btn>}
+          <div className="row gap wrap">
+            {csPlayers.length > 0 && (
+              <Btn onClick={() => runScout(csPlayers)} disabled={scouting}>
+                {scouting ? 'Analizando…' : 'Analizar cuentas (Riot)'}
+              </Btn>
+            )}
+            {desktop && overlay.enabled && <Btn onClick={() => setOverlayMode('panel')}>Abrir overlay</Btn>}
+          </div>
         </header>
-        <ChampSelectBoard cs={bridge.champSelect} />
+        {scoutMsg && <div className="notice">{scoutMsg}</div>}
+        <ChampSelectBoard cs={bridge.champSelect} scouts={scouts} />
       </>
     );
   }
@@ -87,9 +153,18 @@ export function LivePage() {
             </p>
           </Panel>
         </div>
+        <MetaExplorer />
       </>
     );
   }
+
+  const allRows = view.pairs.flatMap((p) => [p.blue, p.red]).filter((r): r is NonNullable<typeof r> => Boolean(r));
+  const focusRow = view.me ?? allRows[0];
+  const myTeamId = focusRow?.p.team ?? 100;
+  const allyChamps = allRows.filter((r) => r.p.team === myTeamId && r.champ).map((r) => r.champ as Champ);
+  const enemyChamps = allRows.filter((r) => r.p.team !== myTeamId && r.champ).map((r) => r.champ as Champ);
+  const mapId = view.live.gameMode === 'ARAM' ? 12 : 11;
+  const scoutInput = allRows.filter((r) => r.p.riotId.includes('#')).map((r) => ({ riotId: r.p.riotId, championKey: r.champ?.key }));
 
   return (
     <>
@@ -101,6 +176,11 @@ export function LivePage() {
           </p>
         </div>
         <div className="row gap wrap">
+          {!view.demo && scoutInput.length > 0 && (
+            <Btn onClick={() => runScout(scoutInput)} disabled={scouting}>
+              {scouting ? 'Analizando…' : 'Analizar cuentas (Riot)'}
+            </Btn>
+          )}
           {desktop && overlay.enabled && <Btn onClick={() => setOverlayMode('panel')}>Abrir overlay</Btn>}
           {view.demo ? (
             <Btn onClick={() => setDemo(false)}>Detener simulación</Btn>
@@ -113,8 +193,22 @@ export function LivePage() {
           )}
         </div>
       </header>
+      {scoutMsg && <div className="notice">{scoutMsg}</div>}
       <MyTiles view={view} />
-      <LiveBoard view={view} />
+      <LiveBoard view={view} scouts={scouts} />
+      {focusRow?.champ && (
+        <Panel title="Asistente de build y runas (estilo Blitz / Porofessor)">
+          <BuildAssistant
+            champ={focusRow.champ}
+            allyChamps={allyChamps}
+            enemyChamps={enemyChamps}
+            mapId={mapId}
+            position={focusRow.p.position}
+            gameTime={view.live.gameTime}
+            currentCs={focusRow.p.cs}
+          />
+        </Panel>
+      )}
       <div className="grid-2 wide-left">
         <Panel title="Objetivos">
           <ObjectiveFeed live={view.live} />
@@ -163,7 +257,9 @@ function GroupTab() {
 export function OverlayPage({ mode }: { mode: string }) {
   const app = useApp();
   const { bridge, view } = useLive();
-  const [tab, setTab] = useState<'match' | 'group'>('match');
+  const [tab, setTab] = useState<'match' | 'assist' | 'group'>('match');
+  const [scouts, setScouts] = useState<Record<string, RiotAccountScout>>({});
+  const [scouting, setScouting] = useState(false);
   const overlay = app.settings.overlay;
 
   useEffect(() => {
@@ -193,6 +289,23 @@ export function OverlayPage({ mode }: { mode: string }) {
     );
   }
 
+  const allRows = view ? view.pairs.flatMap((p) => [p.blue, p.red]).filter((r): r is NonNullable<typeof r> => Boolean(r)) : [];
+  const focusRow = view?.me ?? allRows[0];
+  const myTeamId = focusRow?.p.team ?? 100;
+  const allyChamps = allRows.filter((r) => r.p.team === myTeamId && r.champ).map((r) => r.champ as Champ);
+  const enemyChamps = allRows.filter((r) => r.p.team !== myTeamId && r.champ).map((r) => r.champ as Champ);
+  const mapId = view?.live.gameMode === 'ARAM' ? 12 : 11;
+  const scoutInput = allRows.filter((r) => r.p.riotId.includes('#')).map((r) => ({ riotId: r.p.riotId, championKey: r.champ?.key }));
+
+  const runOverlayScout = () => {
+    if (!scoutInput.length) return;
+    setScouting(true);
+    scoutRiotAccounts(scoutInput, app.settings.region)
+      .then((res) => setScouts(res.results))
+      .catch(() => null)
+      .finally(() => setScouting(false));
+  };
+
   return (
     <div className="ov-panel" style={{ zoom: overlay.scale }}>
       <header className="ov-head">
@@ -206,13 +319,21 @@ export function OverlayPage({ mode }: { mode: string }) {
           <button type="button" className={cx(tab === 'match' && 'on')} onClick={() => setTab('match')}>
             Partida
           </button>
+          <button type="button" className={cx(tab === 'assist' && 'on')} onClick={() => setTab('assist')}>
+            Asistente
+          </button>
           <button type="button" className={cx(tab === 'group' && 'on')} onClick={() => setTab('group')}>
             Grupo
           </button>
         </div>
         <span className="ov-hint">
-          {view ? clock(view.live.gameTime) : ''} · {hotkeyLabel(overlay.hotkey)} o Esc para cerrar
+          {view ? clock(view.live.gameTime) : ''} · {hotkeyLabel(overlay.hotkey)} o Esc
         </span>
+        {view && !view.demo && scoutInput.length > 0 && (
+          <Btn small onClick={runOverlayScout} disabled={scouting}>
+            {scouting ? '…' : 'Cuentas'}
+          </Btn>
+        )}
         <Btn small onClick={() => focusMainWindow('vivo')}>
           Abrir app
         </Btn>
@@ -223,13 +344,30 @@ export function OverlayPage({ mode }: { mode: string }) {
       <div className="ov-body">
         {tab === 'group' ? (
           <GroupTab />
+        ) : tab === 'assist' ? (
+          focusRow?.champ ? (
+            <BuildAssistant
+              champ={focusRow.champ}
+              allyChamps={allyChamps}
+              enemyChamps={enemyChamps}
+              mapId={mapId}
+              position={focusRow.p.position}
+              gameTime={view?.live.gameTime}
+              currentCs={focusRow.p.cs}
+            />
+          ) : (
+            <div className="live-wait">
+              <h2>Asistente en espera</h2>
+              <p>Al entrar en partida verás aquí tu build recomendada, runas meta y meta de CS/min.</p>
+            </div>
+          )
         ) : view ? (
           <>
             <MyTiles view={view} />
-            <LiveBoard view={view} dense />
+            <LiveBoard view={view} dense scouts={scouts} />
           </>
         ) : bridge?.champSelect ? (
-          <ChampSelectBoard cs={bridge.champSelect} dense />
+          <ChampSelectBoard cs={bridge.champSelect} dense scouts={scouts} />
         ) : (
           <div className="live-wait">
             <h2>Sin partida en curso</h2>

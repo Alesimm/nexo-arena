@@ -381,6 +381,9 @@ describe('selección de campeones (ChampSelect LCU) y diagnóstico', () => {
       world.phase = 'None';
       await bridge.tick();
       expect(bridge.state.champSelect).toBeNull();
+
+      const noKey = await bridge.request({ method: 'POST', pathname: '/bridge/riot/scout', body: { region: 'LAS', players: [{ riotId: 'Kaiser#LAS' }] } });
+      expect(noKey.status).toBe(412);
     } finally {
       bridge.stop();
     }

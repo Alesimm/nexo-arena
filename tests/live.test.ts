@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { csBenchmark, pickRuneRecommendation, recommendItems, recommendMetaChampions, teamComposition } from '../src/core/builds';
 import { clock, csPerMin, fmtGold, goldLead, killShare, lanePairs, winChance } from '../src/core/live';
 import { scoutPlayer } from '../src/core/scouting';
 import type { PlayerStats } from '../src/core/stats';
 import { defaultSettings, mergeSettings, type Player } from '../src/core/types';
+import type { Champ } from '../src/data/ddragon';
+import type { MetaItem, RuneRec } from '../src/data/meta';
 
 const p = (team: number, position: string | null, itemGold: number, name: string) => ({ team, position, itemGold, name });
 
@@ -111,5 +114,77 @@ describe('scouting estilo Porofessor', () => {
   it('devuelve vacío si el jugador no tiene partidas previas', () => {
     expect(scoutPlayer(player, { ...baseStats, games: 0 }, 'Darius', 'TOP')).toEqual([]);
     expect(scoutPlayer(undefined, undefined, 'Darius', 'TOP')).toEqual([]);
+  });
+});
+
+describe('asistente de builds, composición y meta', () => {
+  const mkChamp = (id: string, key: string, tags: string[], attack: number, magic: number, defense: number): Champ => ({
+    id,
+    key,
+    name: id,
+    title: '',
+    blurb: '',
+    tags,
+    partype: 'Maná',
+    info: { attack, magic, defense, difficulty: 4 },
+    stats: {},
+  });
+  const mkItem = (id: number, name: string, gold: number, tags: string[]): MetaItem => ({
+    id,
+    name,
+    plaintext: '',
+    description: '',
+    gold,
+    purchasable: true,
+    tags,
+    maps: { '11': true, '12': true },
+    into: [],
+    from: [],
+    stats: {},
+  });
+
+  it('detecta composición cargada de AD o AP y adapta botas/objetos situacionales', () => {
+    const ahri = mkChamp('Ahri', '103', ['Mage', 'Assassin'], 3, 8, 4);
+    const enemiesAp = [mkChamp('Syndra', '134', ['Mage'], 2, 9, 3), mkChamp('Lux', '99', ['Mage'], 2, 9, 4), mkChamp('Brand', '63', ['Mage'], 2, 9, 2)];
+    const comp = teamComposition(enemiesAp);
+    expect(comp.apPct).toBeGreaterThanOrEqual(70);
+    expect(comp.label).toContain('AP');
+
+    const items: MetaItem[] = [
+      mkItem(3111, 'Botas de Mercurio', 1200, ['Boots', 'SpellBlock']),
+      mkItem(3047, 'Botas Blindadas', 1200, ['Boots', 'Armor']),
+      mkItem(6655, 'Compañero de Luden', 2850, ['SpellDamage', 'Mana']),
+      mkItem(4645, 'Llamasombría', 3200, ['SpellDamage', 'MagicPenetration']),
+      mkItem(3089, 'Sombrero de Rabadon', 3600, ['SpellDamage']),
+      mkItem(3102, 'Velo de la Banshee', 3000, ['SpellDamage', 'SpellBlock']),
+      mkItem(3165, 'Morellonomicón', 2950, ['SpellDamage']),
+    ];
+    const plan = recommendItems(ahri, items, enemiesAp, 11);
+    expect(plan.boots?.item.id).toBe(3111);
+    expect(plan.core.map((c) => c.item.id)).toEqual([6655, 4645, 3089]);
+    expect(plan.situational.some((s) => s.item.id === 3102)).toBe(true);
+  });
+
+  it('recomienda campeones meta compensando falta de daño AP en el equipo', () => {
+    const zed = mkChamp('Zed', '238', ['Assassin'], 9, 2, 2);
+    const ahri = mkChamp('Ahri', '103', ['Mage'], 3, 8, 4);
+    const alliesAd = [mkChamp('Darius', '122', ['Fighter'], 9, 1, 5), mkChamp('Jinx', '222', ['Marksman'], 9, 2, 2)];
+    const recs: Record<string, RuneRec[]> = {
+      '238': [{ position: 'MIDDLE', mapId: 11, isDefaultPosition: true, perkIds: [8112], primaryPerkStyleId: 8100, secondaryPerkStyleId: 8200, summonerSpellIds: [4, 14] }],
+      '103': [{ position: 'MIDDLE', mapId: 11, isDefaultPosition: true, perkIds: [8112], primaryPerkStyleId: 8100, secondaryPerkStyleId: 8200, summonerSpellIds: [4, 14] }],
+    };
+    const picks = recommendMetaChampions([zed, ahri], recs, 'MID', alliesAd, []);
+    expect(picks[0].champ.id).toBe('Ahri');
+    expect(picks[0].reason).toContain('AP');
+    expect(pickRuneRecommendation(recs['103'], 11, 'MIDDLE')?.primaryPerkStyleId).toBe(8100);
+  });
+
+  it('calcula el objetivo de CS/min según rol y tiempo', () => {
+    expect(csBenchmark('ADC', 60, 10)).toBeNull();
+    const ahead = csBenchmark('ADC', 600, 90);
+    expect(ahead?.status).toBe('ahead');
+    expect(ahead?.target).toBe(8);
+    const behind = csBenchmark('MID', 600, 50);
+    expect(behind?.status).toBe('behind');
   });
 });

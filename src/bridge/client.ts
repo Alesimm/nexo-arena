@@ -247,6 +247,38 @@ export async function fetchRiotProfile(riotId: string, region: string, refresh =
   return body;
 }
 
+export interface RiotRankInfo {
+  tier: string;
+  rank: string;
+  lp: number;
+  wins: number;
+  losses: number;
+  winrate: number;
+}
+
+export interface RiotAccountScout {
+  riotId: string;
+  level: number | null;
+  solo: RiotRankInfo | null;
+  flex: RiotRankInfo | null;
+  champMastery: { championKey: string; level: number; points: number } | null;
+  topMastery: { championKey: string; level: number; points: number }[];
+}
+
+export async function scoutRiotAccounts(
+  players: { riotId: string; championKey?: string }[],
+  region: string,
+): Promise<{ results: Record<string, RiotAccountScout>; partial?: boolean; warning?: string }> {
+  const res = await fetch('/bridge/riot/scout', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ players, region }),
+  });
+  const body = (await res.json().catch(() => null)) as { results?: Record<string, RiotAccountScout>; partial?: boolean; warning?: string; error?: string } | null;
+  if (!res.ok || !body?.results) throw new Error(body?.error ?? 'No se pudieron consultar las cuentas de Riot.');
+  return { results: body.results, partial: body.partial, warning: body.warning };
+}
+
 /** Guarda (o borra, con cadena vacía) la clave de API en este equipo. */
 export async function saveRiotKey(key: string): Promise<void> {
   const res = await fetch('/bridge/riot/key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });

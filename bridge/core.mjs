@@ -370,6 +370,56 @@ function writeEnvKey(root, key) {
   fs.writeFileSync(file, lines.length ? lines.join('\n') + '\n' : '');
 }
 
+/**
+ * Consulta ligera de cuenta pública de Riot para scouting en vivo/pre-partida (estilo Porofessor).
+ * Solo devuelve rango público, winrate de clasificatorias y maestría con el campeón actual.
+ */
+async function riotScoutOne(key, riotId, region, championKey) {
+  const route = ROUTING[region];
+  if (!route) return null;
+  const [name, tag] = String(riotId ?? '').split('#');
+  if (!name || !tag) return null;
+  const [platform, cluster] = route;
+  const accountCluster = cluster === 'sea' ? 'asia' : cluster;
+  const call = async (host, pathname) => {
+    const res = await fetch(`https://${host}.api.riotgames.com${pathname}`, { headers: { 'X-Riot-Token': key } });
+    return { status: res.status, json: res.ok ? await res.json() : null };
+  };
+  const account = await call(accountCluster, `/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(name)}/${encodeURIComponent(tag)}`);
+  if (account.status === 401 || account.status === 403) return { error: 'key', status: account.status };
+  if (account.status === 429) return { error: 'rate', status: 429 };
+  if (!account.json?.puuid) return null;
+  const puuid = account.json.puuid;
+  const [summoner, leagues, mastery] = await Promise.all([
+    call(platform, `/lol/summoner/v4/summoners/by-puuid/${puuid}`),
+    call(platform, `/lol/league/v4/entries/by-puuid/${puuid}`),
+    championKey
+      ? call(platform, `/lol/champion-mastery/v4/champion-masteries/by-puuid/${puuid}/by-champion/${encodeURIComponent(championKey)}`)
+      : call(platform, `/lol/champion-mastery/v4/champion-masteries/by-puuid/${puuid}/top?count=3`),
+  ]);
+  const list = Array.isArray(leagues.json) ? leagues.json : [];
+  const pickQueue = (q) => {
+    const l = list.find((x) => x.queueType === q);
+    if (!l) return null;
+    const games = (l.wins ?? 0) + (l.losses ?? 0);
+    return { tier: l.tier, rank: l.rank, lp: l.leaguePoints, wins: l.wins, losses: l.losses, winrate: games > 0 ? l.wins / games : 0 };
+  };
+  const champMastery = championKey && mastery.json && !Array.isArray(mastery.json)
+    ? { championKey: String(mastery.json.championId), level: mastery.json.championLevel, points: mastery.json.championPoints }
+    : null;
+  const topMastery = Array.isArray(mastery.json)
+    ? mastery.json.map((m) => ({ championKey: String(m.championId), level: m.championLevel, points: m.championPoints }))
+    : [];
+  return {
+    riotId: `${account.json.gameName}#${account.json.tagLine}`,
+    level: summoner.json?.summonerLevel ?? null,
+    solo: pickQueue('RANKED_SOLO_5x5'),
+    flex: pickQueue('RANKED_FLEX_SR'),
+    champMastery,
+    topMastery,
+  };
+}
+
 async function riotProfile(key, riotId, region) {
   const route = ROUTING[region];
   if (!route) return { status: 400, body: { error: `Región desconocida: ${region}` } };
@@ -439,6 +489,7 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
   };
   const diagnostics = { lockfilePath: null, lcuLastOkAt: null, liveLastOkAt: null, lastError: null };
   const profileCache = new Map();
+  const scoutCache = new Map();
   let lastGame = null; // { gameId, isCustom, lastLive, historyTries }
   let busy = false;
   let lastPolledAt = 0;
@@ -584,6 +635,53 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
     if (pathname === '/bridge/demo' && method === 'POST') {
       demoStartedAt = body?.on ? (demoStartedAt ?? Date.now()) : null;
       return { status: 200, body: { demo: demoStartedAt != null } };
+    }
+    if (pathname === '/bridge/riot/scout' && method === 'POST') {
+      const key = readEnvKey(root);
+      if (!key) return { status: 412, body: { error: 'Configura tu clave de API de Riot en Ajustes → Conexión para consultar cuentas públicas.' } };
+      const region = typeof body?.region === 'string' && ROUTING[body.region] ? body.region : 'LAS';
+      const list = Array.isArray(body?.players) ? body.players.slice(0, 10) : [];
+      const results = {};
+      let stopped = null;
+      // Consultas de 2 en 2 para respetar el límite de peticiones de Riot (20 req/s).
+      for (let i = 0; i < list.length; i += 2) {
+        const batch = list.slice(i, i + 2);
+        const settled = await Promise.all(
+          batch.map(async (item) => {
+            const rid = typeof item?.riotId === 'string' ? item.riotId.trim() : '';
+            const ckey = item?.championKey ? String(item.championKey) : '';
+            if (!rid.includes('#')) return null;
+            const cKey = `${region}:${rid.toLowerCase()}:${ckey}`;
+            const hit = scoutCache.get(cKey);
+            if (hit && Date.now() - hit.at < PROFILE_TTL) return { rid, data: hit.data };
+            const data = await riotScoutOne(key, rid, region, ckey).catch(() => null);
+            if (data?.error) return { error: data.error };
+            if (data) {
+              if (scoutCache.size >= 150) scoutCache.delete(scoutCache.keys().next().value);
+              scoutCache.set(cKey, { at: Date.now(), data });
+            }
+            return { rid, data };
+          }),
+        );
+        for (const r of settled) {
+          if (!r) continue;
+          if (r.error) {
+            stopped = r.error;
+            break;
+          }
+          if (r.data) results[r.rid.toLowerCase()] = r.data;
+        }
+        if (stopped) break;
+      }
+      if (stopped === 'key') {
+        diagnostics.lastError = 'Clave de API de Riot rechazada (caducada o inválida).';
+        return { status: 502, body: { error: diagnostics.lastError, results } };
+      }
+      if (stopped === 'rate') {
+        diagnostics.lastError = 'Límite temporal de Riot API alcanzado; mostrando resultados parciales.';
+        return { status: 200, body: { results, partial: true, warning: diagnostics.lastError } };
+      }
+      return { status: 200, body: { results, partial: false } };
     }
     if (pathname === '/bridge/riot/profile') {
       const key = readEnvKey(root);
