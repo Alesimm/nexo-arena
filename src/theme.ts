@@ -9,13 +9,15 @@ export const ACCENT_COLORS: Record<Accent, { label: string; base: string; hover:
   rose: { label: 'Rosa', base: '#d93d76', hover: '#ee5a8f', text: '#ff9dbd' },
 };
 
-/** Aplica al documento el acento, la densidad y la preferencia de animaciones. */
-export function applyTheme(settings: Pick<Settings, 'accent' | 'density' | 'motion'>): void {
+/** Aplica al documento el acento, densidad, tamaño de fuente, escala y animaciones. */
+export function applyTheme(settings: Pick<Settings, 'accent' | 'density' | 'fontSize' | 'uiScale' | 'motion'>): void {
   const root = document.documentElement;
   const c = ACCENT_COLORS[settings.accent] ?? ACCENT_COLORS.violet;
   root.style.setProperty('--accent', c.base);
   root.style.setProperty('--accent-hover', c.hover);
   root.style.setProperty('--accent-text', c.text);
+  root.style.setProperty('--ui-scale', String(settings.uiScale ?? 0.92));
   root.dataset.density = settings.density;
+  root.dataset.font = settings.fontSize ?? 'sm';
   root.dataset.motion = settings.motion ? 'on' : 'off';
 }

@@ -130,8 +130,8 @@ export function loadAbilities(version: string, locale = getState().settings.loca
 
 export const img = {
   square: (version: string, id: string) => `${CDN}/cdn/${version}/img/champion/${id}.png`,
-  splash: (id: string) => `${CDN}/cdn/img/champion/splash/${id}_0.jpg`,
-  loading: (id: string) => `${CDN}/cdn/img/champion/loading/${id}_0.jpg`,
+  splash: (id: string, skin = 0) => `${CDN}/cdn/img/champion/splash/${id}_${skin}.jpg`,
+  loading: (id: string, skin = 0) => `${CDN}/cdn/img/champion/loading/${id}_${skin}.jpg`,
   item: (version: string, id: number) => `${CDN}/cdn/${version}/img/item/${id}.png`,
   spell: (version: string, id: string) => `${CDN}/cdn/${version}/img/spell/${id}.png`,
   profileIcon: (version: string, id: number) => `${CDN}/cdn/${version}/img/profileicon/${id}.png`,

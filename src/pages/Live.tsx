@@ -10,7 +10,7 @@ import { Avatar, ChampSelect, playerName, WinBar } from '../ui/bits';
 import { Btn, cx, Empty, Field, navigate, Panel, Segmented, Switch } from '../ui/kit';
 import { BlitzBuildBoard } from './Builds';
 import { LiveBanner } from '../ui/LiveBanner';
-import { ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
+import { BlitzMatchCards, ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
 
 const hotkeyLabel = (accelerator: string) => accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
 
@@ -64,6 +64,7 @@ export function LivePage() {
   const [scouts, setScouts] = useState<Record<string, RiotAccountScout>>({});
   const [scouting, setScouting] = useState(false);
   const [scoutMsg, setScoutMsg] = useState<string | null>(null);
+  const [liveLayout, setLiveLayout] = useState<'cards' | 'board'>('cards');
 
   const runScout = (players: { riotId: string; championKey?: string; puuid?: string }[]) => {
     setScouting(true);
@@ -198,6 +199,14 @@ export function LivePage() {
           </p>
         </div>
         <div className="row gap wrap">
+          <Segmented
+            value={liveLayout}
+            onChange={setLiveLayout}
+            options={[
+              { value: 'cards', label: 'Tarjetas' },
+              { value: 'board', label: 'Marcador' },
+            ]}
+          />
           {!view.demo && scoutInput.length > 0 && (
             <Btn onClick={() => runScout(scoutInput)} disabled={scouting}>
               {scouting ? 'Analizando…' : 'Analizar cuentas'}
@@ -217,7 +226,7 @@ export function LivePage() {
       </header>
       {scoutMsg && <div className="notice">{scoutMsg}</div>}
       <MyTiles view={view} />
-      <LiveBoard view={view} scouts={scouts} />
+      {liveLayout === 'cards' ? <BlitzMatchCards view={view} scouts={scouts} /> : <LiveBoard view={view} scouts={scouts} />}
       {focusRow?.champ && (
         <BlitzBuildBoard
           champ={focusRow.champ}

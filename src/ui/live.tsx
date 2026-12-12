@@ -288,6 +288,132 @@ export function LiveBoard({ view, dense, scouts }: { view: LiveView; dense?: boo
   );
 }
 
+/** Tarjetas de partida estilo Blitz con la skin real de cada jugador y barras de daño AD/AP (sin anuncios). */
+export function BlitzMatchCards({ view, scouts }: { view: LiveView; scouts?: Record<string, RiotAccountScout> }) {
+  const allies = view.pairs.map((p) => p.blue).filter((r): r is LiveRow => Boolean(r));
+  const enemies = view.pairs.map((p) => p.red).filter((r): r is LiveRow => Boolean(r));
+  const dmgSplit = (rows: LiveRow[]) => {
+    let ad = 0;
+    let ap = 0;
+    let other = 0;
+    for (const r of rows) {
+      if (!r.champ) continue;
+      ad += r.champ.info.attack;
+      ap += r.champ.info.magic;
+      other += Math.max(1, Math.round(r.champ.info.defense * 0.25));
+    }
+    const total = ad + ap + other || 1;
+    const adP = Math.round((ad / total) * 100);
+    const apP = Math.round((ap / total) * 100);
+    return { ad: adP, ap: apP, other: Math.max(0, 100 - adP - apP) };
+  };
+  const allyDmg = dmgSplit(allies);
+  const enemyDmg = dmgSplit(enemies);
+
+  const renderCard = (row: LiveRow, side: 'blue' | 'red') => {
+    const scout = row.p.riotId ? scouts?.[row.p.riotId.toLowerCase()] : undefined;
+    const q = scout?.solo ?? scout?.flex;
+    const rankText = q ? `${TIER_ES[q.tier] ?? q.tier}${['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(q.tier) ? '' : ` ${q.rank}`}` : row.player ? `${row.player.rating} pts` : 'Sin rango';
+    const wlText = q ? `${q.wins}V – ${q.losses}D` : row.record ? `${row.record.wins}V – ${row.record.games - row.record.wins}D` : '';
+    const skinUrl = row.champ ? img.loading(row.champ.id, row.p.skinId ?? 0) : null;
+    const fallbackUrl = row.champ ? img.loading(row.champ.id, 0) : null;
+    const ad = row.champ?.info.attack ?? 5;
+    const ap = row.champ?.info.magic ?? 5;
+    const tot = ad + ap || 1;
+    const adPct = Math.round((ad / tot) * 100);
+    const apPct = 100 - adPct;
+    const rate = csPerMin(row.p.cs, view.live.gameTime);
+
+    return (
+      <div
+        key={`${side}-${row.p.riotId}-${row.champ?.id ?? ''}`}
+        className={cx('bcard', side, row.isMe && 'me')}
+        style={skinUrl ? { backgroundImage: `linear-gradient(180deg, rgba(13,14,19,.82) 0%, rgba(13,14,19,.56) 46%, rgba(13,14,19,.92) 100%), url(${skinUrl}), url(${fallbackUrl})` } : undefined}
+      >
+        <div className="bcard-top">
+          <strong>{rankText}</strong>
+          {wlText && <small>{wlText}</small>}
+        </div>
+        <div className="bcard-mid">
+          <div className="bcard-name">
+            <strong>
+              {row.player ? playerName(row.player) : (row.p.riotId || 'Jugador').split('#')[0]}
+              {row.isMe && <em>tú</em>}
+            </strong>
+            <small>{row.champ?.name ?? row.p.championName ?? ''}</small>
+          </div>
+          {row.champ && view.version && (
+            <img className="bcard-avatar" src={img.square(view.version, row.champ.id)} width={44} height={44} alt={row.champ.name} />
+          )}
+          <div className="bcard-kda">
+            <strong>
+              {row.p.k ?? 0}/{row.p.d ?? 0}/{row.p.a ?? 0}
+            </strong>
+            <small>
+              Nv.{row.p.level ?? 1} · {row.p.cs ?? 0} CS{rate != null ? ` (${rate.toFixed(1)}/m)` : ''}
+            </small>
+          </div>
+          {scout?.champMastery && (
+            <small className="muted">
+              Maestría {scout.champMastery.level} · {Math.round(scout.champMastery.points / 1000)}k
+            </small>
+          )}
+        </div>
+        <div className="bcard-dmg" title={`Perfil de daño: ${adPct}% AD · ${apPct}% AP`}>
+          <span className="ad" style={{ flexGrow: Math.max(12, adPct) }}>
+            {adPct}%
+          </span>
+          <span className="ap" style={{ flexGrow: Math.max(12, apPct) }}>
+            {apPct}%
+          </span>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <section className="bmatch">
+      <div className="bmatch-bars">
+        <div className="bmatch-bar-wrap">
+          <small className="muted">Daño de tu equipo</small>
+          <div className="bmatch-bar">
+            <span className="ad" style={{ flexGrow: Math.max(10, allyDmg.ad) }}>
+              {allyDmg.ad}% AD
+            </span>
+            <span className="ap" style={{ flexGrow: Math.max(10, allyDmg.ap) }}>
+              {allyDmg.ap}% AP
+            </span>
+            {allyDmg.other > 0 && (
+              <span className="oth" style={{ flexGrow: Math.max(6, allyDmg.other) }}>
+                {allyDmg.other}%
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="bmatch-bar-wrap">
+          <small className="muted">Daño del equipo enemigo</small>
+          <div className="bmatch-bar">
+            <span className="ad" style={{ flexGrow: Math.max(10, enemyDmg.ad) }}>
+              {enemyDmg.ad}% AD
+            </span>
+            <span className="ap" style={{ flexGrow: Math.max(10, enemyDmg.ap) }}>
+              {enemyDmg.ap}% AP
+            </span>
+            {enemyDmg.other > 0 && (
+              <span className="oth" style={{ flexGrow: Math.max(6, enemyDmg.other) }}>
+                {enemyDmg.other}%
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="bcard-grid">{allies.map((r) => renderCard(r, 'blue'))}</div>
+      <div className="bcard-grid">{enemies.map((r) => renderCard(r, 'red'))}</div>
+    </section>
+  );
+}
+
 /** Cifras del jugador de este PC. */
 export function MyTiles({ view }: { view: LiveView }) {
   const me = view.me;

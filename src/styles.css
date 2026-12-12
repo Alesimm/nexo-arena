@@ -838,7 +838,38 @@ html[data-motion='off'] *, html[data-motion='off'] *::before, html[data-motion='
 .first-pick-die.blue { border-color: color-mix(in srgb, #3b82f6 55%, transparent); background: color-mix(in srgb, #3b82f6 12%, var(--surface)); }
 .first-pick-die.red { border-color: color-mix(in srgb, #ef4444 55%, transparent); background: color-mix(in srgb, #ef4444 12%, var(--surface)); }
 .die-num { font-weight: 800; font-size: 15px; }
-@media (max-width: 980px) { .assist-grid, .tw-layout, .preset-grid, .preset-grid.three, .blitz-body, .blitz-shell.compact .blitz-body { grid-template-columns: 1fr; } .top-status { display: none; } }
+
+/* ───────── Escala/Fuente configurable y Tarjetas estilo Blitz con Skin real ───────── */
+.shell.top-layout { zoom: var(--ui-scale, 0.92); }
+html[data-font='sm'] body { font-size: 12.5px; }
+html[data-font='md'] body { font-size: 14px; }
+html[data-font='lg'] body { font-size: 15.5px; }
+.bmatch { display: flex; flex-direction: column; gap: 14px; }
+.bmatch-bars { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.bmatch-bar-wrap { display: flex; flex-direction: column; gap: 5px; }
+.bmatch-bar { display: flex; gap: 3px; height: 24px; border-radius: 7px; overflow: hidden; font-size: 11px; font-weight: 700; }
+.bmatch-bar span { display: grid; place-items: center; padding: 0 6px; white-space: nowrap; }
+.bmatch-bar .ad, .bcard-dmg .ad { background: color-mix(in srgb, #dc2626 36%, #18181f); color: #fca5a5; border: 1px solid color-mix(in srgb, #ef4444 45%, transparent); }
+.bmatch-bar .ap, .bcard-dmg .ap { background: color-mix(in srgb, #2563eb 36%, #18181f); color: #93c5fd; border: 1px solid color-mix(in srgb, #3b82f6 45%, transparent); }
+.bmatch-bar .oth { background: var(--surface-3); color: var(--text-2); border: 1px solid var(--border-strong); }
+.bcard-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.bcard { display: flex; flex-direction: column; justify-content: space-between; min-height: 230px; padding: 12px; border-radius: 12px; border: 1px solid var(--border-strong); background-size: cover; background-position: center top; text-align: center; gap: 10px; }
+.bcard.blue { border-color: color-mix(in srgb, #14b8a6 45%, transparent); }
+.bcard.red { border-color: color-mix(in srgb, #ef4444 40%, transparent); }
+.bcard.me { box-shadow: 0 0 0 1.5px var(--accent-hover); }
+.bcard-top { display: flex; flex-direction: column; gap: 2px; }
+.bcard-top strong { font-size: 12px; color: var(--text); }
+.bcard-top small { font-size: 11px; color: var(--muted); }
+.bcard-mid { display: flex; flex-direction: column; align-items: center; gap: 7px; }
+.bcard-name strong { display: inline-flex; align-items: center; gap: 5px; font-size: 13.5px; color: #fff; }
+.bcard-name em { font-style: normal; font-size: 10px; padding: 1px 5px; border-radius: 999px; background: var(--accent); color: #fff; }
+.bcard-name small { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.bcard-avatar { border-radius: 50%; border: 2px solid rgba(255,255,255,.22); box-shadow: 0 4px 12px rgba(0,0,0,.45); }
+.bcard-kda strong { display: block; font-size: 13px; color: #fff; }
+.bcard-kda small { display: block; font-size: 11px; color: var(--text-2); }
+.bcard-dmg { display: flex; gap: 2px; height: 18px; border-radius: 5px; overflow: hidden; font-size: 10px; font-weight: 700; }
+.bcard-dmg span { display: grid; place-items: center; }
+@media (max-width: 980px) { .assist-grid, .tw-layout, .preset-grid, .preset-grid.three, .blitz-body, .blitz-shell.compact .blitz-body, .bmatch-bars { grid-template-columns: 1fr; } .bcard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .top-status { display: none; } }
 
 /* ───────── Pantallas pequeñas ───────── */
 @media (max-width: 980px) {

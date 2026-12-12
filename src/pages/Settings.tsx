@@ -212,16 +212,32 @@ function Appearance() {
           ))}
         </div>
       </Field>
-      <Field label="Tamaño de la interfaz" group>
+      <Field label="Densidad de la interfaz" group>
         <Segmented
           value={settings.density}
           onChange={(density) => saveSettings({ density })}
           options={[
+            { value: 'compact', label: 'Compacta (estilo Blitz)' },
             { value: 'comfortable', label: 'Cómoda' },
-            { value: 'compact', label: 'Compacta' },
           ]}
         />
       </Field>
+      <div className="form-grid">
+        <Field label="Tamaño de letra" group>
+          <Segmented
+            value={settings.fontSize}
+            onChange={(fontSize) => saveSettings({ fontSize })}
+            options={[
+              { value: 'sm', label: 'Pequeña' },
+              { value: 'md', label: 'Normal' },
+              { value: 'lg', label: 'Grande' },
+            ]}
+          />
+        </Field>
+        <Field label={`Escala de la app · ${Math.round((settings.uiScale ?? 0.92) * 100)} %`} hint="Ajusta el zoom general de toda la ventana.">
+          <input type="range" min={0.8} max={1.15} step={0.02} value={settings.uiScale ?? 0.92} onChange={(e) => saveSettings({ uiScale: Number(e.target.value) })} />
+        </Field>
+      </div>
       <Switch label="Animaciones" hint="Transiciones, confeti de victoria y giros de ruleta." checked={settings.motion} onChange={(motion) => saveSettings({ motion })} />
     </Group>
   );

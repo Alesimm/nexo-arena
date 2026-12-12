@@ -220,6 +220,9 @@ export interface Settings {
   locale: string;
   accent: Accent;
   density: 'comfortable' | 'compact';
+  fontSize: 'sm' | 'md' | 'lg';
+  /** Escala global de la ventana principal (0.8 – 1.15). */
+  uiScale: number;
   motion: boolean;
   /** Abrir la pantalla «En vivo» cuando se detecta que empieza una partida. */
   autoOpenLive: boolean;
@@ -232,7 +235,9 @@ export const defaultSettings = (): Settings => ({
   region: 'LAS',
   locale: 'es_MX',
   accent: 'violet',
-  density: 'comfortable',
+  density: 'compact',
+  fontSize: 'sm',
+  uiScale: 0.92,
   motion: true,
   autoOpenLive: true,
   match: { teamSize: 5, balance: 'balanced', roleMode: 'preference', gameMode: GAME_MODES[0] },

@@ -273,6 +273,7 @@ export function parseLive(data) {
       riotId: p.riotId ?? riotIdOf(p.riotIdGameName ?? p.summonerName, p.riotIdTagLine),
       championName: p.championName,
       rawChampion: p.rawChampionName,
+      skinId: num(p.skinID) ?? 0,
       team,
       bot: Boolean(p.isBot),
       k: num(p.scores?.kills),

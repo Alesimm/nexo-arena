@@ -19,6 +19,7 @@ export interface DetPlayer {
 
 /** Jugador durante la partida: lo mismo que enseña el marcador del juego (TAB). */
 export interface LivePlayer extends DetPlayer {
+  skinId?: number;
   level?: number;
   dead?: boolean;
   position?: string | null;

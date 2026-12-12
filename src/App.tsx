@@ -24,22 +24,22 @@ const MinigamesPage = lazy(() => import('./pages/Minigames').then((m) => ({ defa
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })));
 
 const icon = (d: ReactNode) => (
-  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {d}
   </svg>
 );
 
-const NAV_ITEMS: { path: string; label: string }[] = [
-  { path: '', label: 'Inicio' },
-  { path: 'vivo', label: 'En vivo' },
-  { path: 'builds', label: 'Builds' },
-  { path: 'perfil', label: 'Mi perfil' },
-  { path: 'partida', label: 'Partida' },
-  { path: 'torneos', label: 'Torneos' },
-  { path: 'jugadores', label: 'Jugadores' },
-  { path: 'clasificacion', label: 'Clasificación' },
-  { path: 'ruletas', label: 'Ruletas' },
-  { path: 'minijuegos', label: 'Minijuegos' },
+const NAV_ITEMS: { path: string; label: string; icon: ReactNode }[] = [
+  { path: '', label: 'Inicio', icon: icon(<path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z" />) },
+  { path: 'vivo', label: 'En vivo', icon: icon(<path d="M3 12h4l3-8 4 16 3-8h4" />) },
+  { path: 'builds', label: 'Builds', icon: icon(<path d="M12 2l2.6 6.2 6.4.6-4.8 4.2 1.4 6.4L12 16l-5.6 3.4 1.4-6.4L3 8.8l6.4-.6z" />) },
+  { path: 'perfil', label: 'Mi perfil', icon: icon(<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 9c0-3.5 3.1-6 7-6s7 2.5 7 6" />) },
+  { path: 'partida', label: 'Partida', icon: icon(<path d="M4 4l10 10M20 4 10 14M6 16l2 2M18 16l-2 2M4 20l3-3M20 20l-3-3" />) },
+  { path: 'torneos', label: 'Torneos', icon: icon(<path d="M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 3 1.5 5 4 5m8-5h4c0 3-1.5 5-4 5m-4 3v4m-4 2h8" />) },
+  { path: 'jugadores', label: 'Jugadores', icon: icon(<path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm-6 9c0-3.3 2.7-6 6-6s6 2.7 6 6m1-9a3 3 0 1 0-1-5.8M21 20c0-2.8-1.7-5-4-5.7" />) },
+  { path: 'clasificacion', label: 'Ranking', icon: icon(<path d="M5 20V11m7 9V4m7 16v-6" />) },
+  { path: 'ruletas', label: 'Ruletas', icon: icon(<path d="M12 3v18m9-9H3m15.4-6.4L5.6 18.4m12.8 0L5.6 5.6M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z" />) },
+  { path: 'minijuegos', label: 'Minijuegos', icon: icon(<path d="M7 8h10a5 5 0 0 1 5 5v2a3 3 0 0 1-5.5 1.7L15.5 15h-7l-1 1.7A3 3 0 0 1 2 15v-2a5 5 0 0 1 5-5zm0 3v3m-1.5-1.5h3M16 11.5h.01M18 13.5h.01" />) },
 ];
 
 function page(route: string[]): ReactNode {
@@ -88,8 +88,8 @@ function ClientStatus() {
 
 export function App() {
   const route = useRoute();
-  const { accent, density, motion } = useApp().settings;
-  useEffect(() => applyTheme({ accent, density, motion }), [accent, density, motion]);
+  const { accent, density, fontSize, uiScale, motion } = useApp().settings;
+  useEffect(() => applyTheme({ accent, density, fontSize, uiScale, motion }), [accent, density, fontSize, uiScale, motion]);
   // La ventana del overlay no monta el resto de la app; oculta («idle») no hace nada de nada.
   if (route[0] === 'overlay') return route[1] === 'idle' ? null : <OverlayPage mode={route[1] ?? 'compact'} />;
   return <Shell route={route} />;
@@ -133,6 +133,7 @@ function Shell({ route }: { route: string[] }) {
         <nav className="topnav" aria-label="Secciones">
           {NAV_ITEMS.map((n) => (
             <a key={n.path} href={`#/${n.path}`} className={cx(current === n.path && 'on')} aria-current={current === n.path ? 'page' : undefined}>
+              {n.icon}
               <span>{n.label}</span>
               {n.path === 'partida' && app.pending && <i className="nav-dot" title="Partida en preparación" />}
               {n.path === 'vivo' && inGame && <i className="nav-dot live" title="Partida en curso" />}
