@@ -305,6 +305,46 @@ export async function fetchOpggBuild(champion: string, position: string, mode: s
   }
 }
 
+export interface OpggTierPick {
+  name: string;
+  play: number;
+  win: number;
+  winRate: number;
+  pickRate: number;
+  banRate: number;
+  kda: number;
+  tier: number;
+  rank: number;
+}
+
+export interface OpggSynergyPick {
+  allyName: string;
+  championId: string;
+  name: string;
+  play: number;
+  win: number;
+  winRate: number;
+  tier: number;
+}
+
+export interface OpggPicksData {
+  source: 'opgg';
+  position: string;
+  tierList: OpggTierPick[];
+  synergies: OpggSynergyPick[];
+}
+
+export async function fetchOpggPicks(position: string, ally?: string | null, allyPos?: string | null): Promise<OpggPicksData | null> {
+  try {
+    const q = `position=${encodeURIComponent(position)}&ally=${encodeURIComponent(ally ?? '')}&allyPos=${encodeURIComponent(allyPos ?? '')}`;
+    const res = await fetch(`/bridge/meta/picks?${q}`);
+    if (!res.ok) return null;
+    return (await res.json()) as OpggPicksData;
+  } catch {
+    return null;
+  }
+}
+
 export interface LcuMeProfile {
   source: 'lcu';
   riotId: string;

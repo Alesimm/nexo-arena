@@ -226,6 +226,8 @@ export interface Settings {
   motion: boolean;
   /** Abrir la pantalla «En vivo» cuando se detecta que empieza una partida. */
   autoOpenLive: boolean;
+  /** Minimizar a la bandeja del sistema al cerrar la ventana principal. */
+  closeToTray: boolean;
   match: MatchDefaults;
   overlay: OverlaySettings;
 }
@@ -240,6 +242,7 @@ export const defaultSettings = (): Settings => ({
   uiScale: 0.92,
   motion: true,
   autoOpenLive: true,
+  closeToTray: true,
   match: { teamSize: 5, balance: 'balanced', roleMode: 'preference', gameMode: GAME_MODES[0] },
   overlay: { enabled: true, hotkey: OVERLAY_HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1, showGold: true, showObjectives: true },
 });

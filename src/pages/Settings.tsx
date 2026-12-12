@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { PHASE_LABEL, saveRiotKey, setDemo, useBridge } from '../bridge/client';
 import { ACCENTS, GAME_MODES, OVERLAY_CORNERS, OVERLAY_HOTKEYS, REGIONS, type MatchDefaults, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { useChampions } from '../data/ddragon';
-import { setOverlayMode, useDesktop } from '../desktop';
+import { quitApp, setOverlayMode, useDesktop } from '../desktop';
 import { exportData, importData, loadDemoPlayers, resetAll, saveSettings, useApp } from '../store/store';
 import { ACCENT_COLORS } from '../theme';
 import { askConfirm, Btn, cx, Field, navigate, Segmented, Stat, Switch } from '../ui/kit';
@@ -45,30 +45,48 @@ function Group({ title, hint, children }: { title: string; hint?: ReactNode; chi
 
 function General() {
   const { settings } = useApp();
+  const desktop = useDesktop();
   return (
-    <Group title="Grupo" hint="Cómo se llama vuestro grupo y de qué servidor sois.">
-      <Field label="Nombre del grupo">
-        <input value={settings.groupName} onChange={(e) => saveSettings({ groupName: e.target.value })} maxLength={40} />
-      </Field>
-      <div className="form-grid">
-        <Field label="Región por defecto" hint="La que se propone al crear un jugador.">
-          <select value={settings.region} onChange={(e) => saveSettings({ region: e.target.value })}>
-            {REGIONS.map((r) => (
-              <option key={r}>{r}</option>
-            ))}
-          </select>
+    <>
+      <Group title="Grupo" hint="Cómo se llama vuestro grupo y de qué servidor sois.">
+        <Field label="Nombre del grupo">
+          <input value={settings.groupName} onChange={(e) => saveSettings({ groupName: e.target.value })} maxLength={40} />
         </Field>
-        <Field label="Idioma de los campeones" hint="Se aplica al reiniciar la app.">
-          <select value={settings.locale} onChange={(e) => saveSettings({ locale: e.target.value })}>
-            <option value="es_MX">Español (Latinoamérica)</option>
-            <option value="es_AR">Español (Argentina)</option>
-            <option value="es_ES">Español (España)</option>
-            <option value="en_US">Inglés</option>
-            <option value="pt_BR">Portugués (Brasil)</option>
-          </select>
-        </Field>
-      </div>
-    </Group>
+        <div className="form-grid">
+          <Field label="Región por defecto" hint="La que se propone al crear un jugador.">
+            <select value={settings.region} onChange={(e) => saveSettings({ region: e.target.value })}>
+              {REGIONS.map((r) => (
+                <option key={r}>{r}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Idioma de los campeones" hint="Se aplica al reiniciar la app.">
+            <select value={settings.locale} onChange={(e) => saveSettings({ locale: e.target.value })}>
+              <option value="es_MX">Español (Latinoamérica)</option>
+              <option value="es_AR">Español (Argentina)</option>
+              <option value="es_ES">Español (España)</option>
+              <option value="en_US">Inglés</option>
+              <option value="pt_BR">Portugués (Brasil)</option>
+            </select>
+          </Field>
+        </div>
+      </Group>
+      {desktop && (
+        <Group title="Segundo plano y bandeja del sistema" hint="Mantén Nexo Arena detectando partidas de LoL aunque cierres la ventana.">
+          <Switch
+            label="Minimizar a la bandeja del sistema al cerrar (X)"
+            hint="Si está activo, al pulsar X la app queda en el área de notificación junto al reloj y puedes volver a abrirla con un clic."
+            checked={settings.closeToTray !== false}
+            onChange={(closeToTray) => saveSettings({ closeToTray })}
+          />
+          <div className="row gap wrap">
+            <Btn kind="ghost" onClick={() => void quitApp()}>
+              Cerrar Nexo Arena por completo
+            </Btn>
+          </div>
+        </Group>
+      )}
+    </>
   );
 }
 

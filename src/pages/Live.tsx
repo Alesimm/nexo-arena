@@ -10,6 +10,7 @@ import { Avatar, ChampSelect, playerName, WinBar } from '../ui/bits';
 import { Btn, cx, Empty, Field, navigate, Panel, Segmented, Switch } from '../ui/kit';
 import { BlitzBuildBoard } from './Builds';
 import { LiveBanner } from '../ui/LiveBanner';
+import { ChampSuggestions } from '../ui/ChampSuggestions';
 import { BlitzMatchCards, ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
 
 const hotkeyLabel = (accelerator: string) => accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
@@ -65,6 +66,8 @@ export function LivePage() {
   const [scouting, setScouting] = useState(false);
   const [scoutMsg, setScoutMsg] = useState<string | null>(null);
   const [liveLayout, setLiveLayout] = useState<'cards' | 'board'>('cards');
+  const [csTab, setCsTab] = useState<'picks' | 'lobby' | 'build'>('picks');
+  const { data: allChamps } = useChampions();
 
   const runScout = (players: { riotId: string; championKey?: string; puuid?: string }[]) => {
     setScouting(true);
@@ -110,17 +113,33 @@ export function LivePage() {
   }
 
   if (!view && bridge.champSelect) {
-    const csPlayers = [...bridge.champSelect.myTeam, ...bridge.champSelect.theirTeam]
+    const cs = bridge.champSelect;
+    const csPlayers = [...cs.myTeam, ...cs.theirTeam]
       .filter((m) => m.riotId || m.puuid)
       .map((m) => ({ riotId: m.riotId, championKey: m.championKey, puuid: m.puuid }));
+    const meSlot = cs.myTeam.find((m) => cs.localCellId != null && m.cellId === cs.localCellId);
+    const meChamp = meSlot?.championKey && allChamps ? allChamps.byKey[meSlot.championKey] : undefined;
+    const allyChamps = allChamps ? cs.myTeam.map((m) => (m.championKey ? allChamps.byKey[m.championKey] : undefined)).filter((c): c is Champ => Boolean(c)) : [];
+    const enemyChamps = allChamps ? cs.theirTeam.map((m) => (m.championKey ? allChamps.byKey[m.championKey] : undefined)).filter((c): c is Champ => Boolean(c)) : [];
+    const activeTab = csTab === 'build' && !meChamp ? 'picks' : csTab;
+
     return (
       <>
         <header className="page-head">
           <div>
             <h1>Selección de campeones</h1>
-            <p className="muted">Vista previa antes de cargar la partida, con vetos, scouting y recomendaciones de meta.</p>
+            <p className="muted">Sugerencias de pick según el meta OP.GG, sinergias, tus maestrías y análisis de sala.</p>
           </div>
-          <div className="row gap wrap">
+          <div className="row gap wrap center-y">
+            <Segmented
+              value={activeTab}
+              onChange={setCsTab}
+              options={[
+                { value: 'picks', label: 'Sugerencias' },
+                { value: 'lobby', label: 'Sala y cuentas' },
+                ...(meChamp ? [{ value: 'build' as const, label: `Build · ${meChamp.name}` }] : []),
+              ]}
+            />
             {csPlayers.length > 0 && (
               <Btn onClick={() => runScout(csPlayers)} disabled={scouting}>
                 {scouting ? 'Analizando…' : 'Analizar cuentas'}
@@ -130,7 +149,18 @@ export function LivePage() {
           </div>
         </header>
         {scoutMsg && <div className="notice">{scoutMsg}</div>}
-        <ChampSelectBoard cs={bridge.champSelect} scouts={scouts} />
+        {activeTab === 'picks' && <ChampSuggestions cs={cs} />}
+        {activeTab === 'lobby' && <ChampSelectBoard cs={cs} scouts={scouts} />}
+        {activeTab === 'build' && meChamp && (
+          <BlitzBuildBoard
+            champ={meChamp}
+            allyChamps={allyChamps}
+            enemyChamps={enemyChamps}
+            queueName={bridge.lcu.queueName}
+            position={meSlot?.position}
+            compact
+          />
+        )}
       </>
     );
   }

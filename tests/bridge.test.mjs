@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby, parseOpggAnalysis } from '../bridge/core.mjs';
+import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby, parseOpggAnalysis, parseOpggSynergies, parseOpggTierList } from '../bridge/core.mjs';
 import { demoClock, demoGame } from '../bridge/demo.mjs';
 
 const eogBlock = {
@@ -446,5 +446,20 @@ describe('builds reales OP.GG MCP', () => {
     expect(parsed.counters[0]).toMatchObject({ championId: '122', name: 'Darius', play: 820, win: 360 });
     expect(parseOpggAnalysis('')).toBeNull();
     expect(parseOpggAnalysis(null)).toBeNull();
+  });
+
+  it('parsea tier list por línea y sinergias reales de OP.GG', () => {
+    const tierText = 'LolListLaneMetaChampions("es_ES","jungle",Data(Positions([Jungle("Lee Sin",false,5794,2884,43024,0.5,0.2,0.97,0.31,3.06,1,1,1,11),Jungle("Bel\'Veth",false,643,361,4537,0.56,0.02,0.96,0.02,2.55,2,2,2,21)])))';
+    const tiers = parseOpggTierList(tierText);
+    expect(tiers).toHaveLength(2);
+    expect(tiers[0]).toMatchObject({ name: 'Lee Sin', play: 5794, win: 2884, tier: 1, rank: 1 });
+    expect(tiers[1]).toMatchObject({ name: "Bel'Veth", tier: 2 });
+    expect(parseOpggTierList('')).toEqual([]);
+
+    const synText = 'LolGetChampionSynergies("Darius","top","jungle","es_ES",Data([Synergie(122,"Darius","TOP",64,"Lee Sin","JUNGLE",1,0,831,419,0.5,SynergyTierData(1,2,2,1))]))';
+    const syns = parseOpggSynergies(synText);
+    expect(syns).toHaveLength(1);
+    expect(syns[0]).toMatchObject({ allyName: 'Darius', championId: '64', name: 'Lee Sin', play: 831, win: 419, tier: 1 });
+    expect(parseOpggSynergies(null)).toEqual([]);
   });
 });

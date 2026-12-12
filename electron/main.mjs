@@ -5,7 +5,7 @@
 // El overlay usa dos ventanas transparentes separadas (mini marcador click-through y panel
 // interactivo) para evitar fallos de foco/tamaño en Windows al alternar modos. No inyecta nada
 // en el juego ni lee su memoria; por eso necesita que LoL esté en modo «Sin bordes».
-import { app, BrowserWindow, globalShortcut, net, protocol, screen, shell } from 'electron';
+import { app, BrowserWindow, globalShortcut, Menu, nativeImage, net, protocol, screen, shell, Tray } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,6 +34,9 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: t
 let win = null;
 let compactWin = null;
 let panelWin = null;
+let tray = null;
+let isQuitting = false;
+let closeToTray = true;
 /** 'hidden' | 'compact' (mini marcador, no recibe clics) | 'panel' (panel completo, interactivo) */
 let mode = 'hidden';
 let inGame = false;
@@ -62,6 +65,50 @@ function guard(w) {
   });
 }
 
+function showMainWindow(routeHash = null) {
+  if (!alive(win)) createWindow();
+  if (!alive(win)) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (typeof routeHash === 'string' && /^[a-z/-]{0,40}$/.test(routeHash)) {
+    void win.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/${routeHash}`)}`).catch(() => {});
+  }
+}
+
+function updateTrayMenu() {
+  if (!tray) return;
+  const statusText = inGame ? 'LoL: En partida' : 'LoL: Esperando en segundo plano';
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Abrir Nexo Arena', click: () => showMainWindow() },
+      { label: 'Ir a En vivo / Selección', click: () => showMainWindow('vivo') },
+      { label: `Alternar overlay (${config.hotkey})`, click: () => triggerToggle(), enabled: config.enabled },
+      { type: 'separator' },
+      { label: statusText, enabled: false },
+      { type: 'separator' },
+      {
+        label: 'Cerrar por completo',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]),
+  );
+}
+
+function createTray() {
+  if (tray) return;
+  const iconPath = path.join(here, '..', 'build', 'icon.png');
+  const icon = fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
+  tray = new Tray(icon);
+  tray.setToolTip('Nexo Arena — En segundo plano');
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+  updateTrayMenu();
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1360,
@@ -77,10 +124,22 @@ function createWindow() {
   win.removeMenu();
   win.once('ready-to-show', () => win.show());
   guard(win);
+  win.on('close', (event) => {
+    if (!isQuitting && closeToTray) {
+      event.preventDefault();
+      win.hide();
+      createTray();
+      updateTrayMenu();
+    }
+  });
   win.on('closed', () => {
     win = null;
     if (alive(compactWin)) compactWin.destroy();
     if (alive(panelWin)) panelWin.destroy();
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
     app.quit();
   });
   void win.loadURL(`${ORIGIN}/`);
@@ -428,20 +487,24 @@ const desktopState = () => ({
 });
 
 function desktopRequest(pathname, body) {
-  if (pathname === '/desktop/overlay/config') applyConfig(body);
-  else if (pathname === '/desktop/overlay/mode' && ['hidden', 'compact', 'panel', 'auto'].includes(body?.mode)) setMode(body.mode);
+  if (pathname === '/desktop/overlay/config') {
+    applyConfig(body);
+    updateTrayMenu();
+  } else if (pathname === '/desktop/tray/config') {
+    closeToTray = body?.closeToTray !== false;
+  } else if (pathname === '/desktop/quit') {
+    isQuitting = true;
+    setImmediate(() => app.quit());
+  } else if (pathname === '/desktop/overlay/mode' && ['hidden', 'compact', 'panel', 'auto'].includes(body?.mode)) setMode(body.mode);
   else if (pathname === '/desktop/overlay/move-compact') setCompactMove(body?.on);
   else if (pathname === '/desktop/overlay/reset-pos') {
     panelPos = null;
     compactPos = null;
     if (mode === 'panel') setMode('panel');
     else setMode('auto');
-  } else if (pathname === '/desktop/focus' && alive(win)) {
+  } else if (pathname === '/desktop/focus') {
     if (mode === 'panel') setMode('auto');
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-    if (typeof body?.route === 'string' && /^[a-z/-]{0,40}$/.test(body.route)) void win.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/${body.route}`)}`).catch(() => {});
+    showMainWindow(body?.route ?? null);
   } else if (pathname !== '/desktop/state') return null;
   return desktopState();
 }
@@ -452,9 +515,11 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (!alive(win)) return;
-    if (win.isMinimized()) win.restore();
-    win.focus();
+    showMainWindow();
+  });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
   });
 
   app.whenReady().then(() => {
@@ -512,9 +577,11 @@ if (!app.requestSingleInstanceLock()) {
       const now = Boolean(state.live) && !state.demo;
       if (now === inGame) return;
       inGame = now;
+      updateTrayMenu();
       if (mode !== 'panel') setMode('auto');
     }, 1500);
 
+    createTray();
     createWindow();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

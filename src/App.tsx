@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react';
 import { PHASE_LABEL, useBridge } from './bridge/client';
 import { clock } from './core/live';
-import { pushOverlayConfig, useDesktop } from './desktop';
+import { pushOverlayConfig, pushTrayConfig, useDesktop } from './desktop';
 import { LivePage, OverlayPage } from './pages/Live';
 import { HomePage, LEGAL_API } from './pages/Misc';
 import { useApp } from './store/store';
@@ -100,21 +100,26 @@ function Shell({ route }: { route: string[] }) {
   const bridge = useBridge();
   const desktop = useDesktop();
   const current = route[0] ?? '';
-  const { overlay, autoOpenLive } = app.settings;
+  const { overlay, autoOpenLive, closeToTray } = app.settings;
 
-  // La ventana principal es la que le dice a la app de escritorio cómo debe comportarse el overlay.
+  // La ventana principal es la que le dice a la app de escritorio cómo debe comportarse el overlay y la bandeja.
   const hasDesktop = Boolean(desktop);
   useEffect(() => {
     if (hasDesktop) void pushOverlayConfig(overlay);
   }, [hasDesktop, overlay]);
-
-  // Al cargar una partida real, se pasa solo al marcador en vivo.
-  const inGame = Boolean(bridge?.live) && !bridge?.demo;
-  const wasInGame = useRef(inGame);
   useEffect(() => {
-    if (inGame && !wasInGame.current && autoOpenLive) navigate('vivo');
-    wasInGame.current = inGame;
-  }, [inGame, autoOpenLive]);
+    if (hasDesktop) void pushTrayConfig(closeToTray);
+  }, [hasDesktop, closeToTray]);
+
+  // Al entrar a selección de campeones o cargar partida real, se pasa solo a En vivo.
+  const inGame = Boolean(bridge?.live) && !bridge?.demo;
+  const inChampSelect = Boolean(bridge?.champSelect) && !inGame;
+  const wasLiveOrCs = useRef(inGame || inChampSelect);
+  useEffect(() => {
+    const active = inGame || inChampSelect;
+    if (active && !wasLiveOrCs.current && autoOpenLive) navigate('vivo');
+    wasLiveOrCs.current = active;
+  }, [inGame, inChampSelect, autoOpenLive]);
 
   return (
     <div className="shell top-layout">

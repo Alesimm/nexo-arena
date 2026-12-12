@@ -925,7 +925,60 @@ html[data-font='lg'] body { font-size: 15.5px; }
 .bp-mastery-card { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 16px 12px; border-radius: 12px; border: 1px solid var(--border-strong); background-size: cover; background-position: center; text-align: center; }
 .bp-live-float { position: sticky; bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 16px; border-radius: 12px; background: #131520f2; border: 1px solid var(--accent-hover); box-shadow: 0 8px 24px rgba(0,0,0,.45); }
 .bp-live-float strong { display: block; font-size: 13.5px; }
-@media (max-width: 980px) { .assist-grid, .tw-layout, .preset-grid, .preset-grid.three, .blitz-body, .blitz-shell.compact .blitz-body, .bmatch-bars, .bp-layout { grid-template-columns: 1fr; } .bcard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .top-status { display: none; } }
+/* ───────── Sugerencias en Selección de campeones (estilo Blitz) ───────── */
+.csug-shell { display: flex; flex-direction: column; gap: 14px; }
+.csug-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.csug-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px; border-radius: 9px; font-weight: 650; font-size: 13px; background: var(--surface-2); border: 1px solid var(--border-strong); color: #fff; }
+.csug-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.csug-filters select { width: auto; min-width: 125px; padding: 6px 10px; font-size: 12.5px; }
+.csug-layout { display: grid; grid-template-columns: 280px 1fr; gap: 16px; align-items: start; }
+.csug-side { display: flex; flex-direction: column; gap: 12px; }
+.csug-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
+.csug-card-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #4ade80; }
+.csug-card-head strong { color: #e2e8f0; font-size: 13px; }
+.csug-shield { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-size: 11px; background: color-mix(in srgb, #22c55e 22%, transparent); color: #4ade80; border: 1px solid color-mix(in srgb, #22c55e 40%, transparent); }
+.csug-list { display: flex; flex-direction: column; gap: 4px; }
+.csug-tier-row { display: flex; align-items: center; gap: 9px; padding: 6px 7px; border-radius: 8px; border: 1px solid transparent; background: transparent; text-align: left; color: inherit; transition: background .12s, border-color .12s; }
+.csug-tier-row:hover { background: var(--surface-2); border-color: var(--border); }
+.csug-tier-row.taken { opacity: .45; }
+.csug-thumb { position: relative; flex: none; display: block; }
+.csug-thumb img { border-radius: 7px; display: block; border: 1px solid var(--border-strong); }
+.csug-tbadge { position: absolute; left: 50%; bottom: -4px; transform: translateX(-50%); font-size: 9.5px; font-weight: 800; line-height: 1; padding: 2px 5px; border-radius: 4px; border: 1px solid #0b0c10; }
+.csug-tbadge.s { background: #f59e0b; color: #111; }
+.csug-tbadge.a { background: #38bdf8; color: #08121e; }
+.csug-tbadge.b { background: #22c55e; color: #07190e; }
+.csug-tbadge.c { background: #64748b; color: #fff; }
+.csug-tname { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.csug-tname strong { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.csug-tname small { font-size: 10px; color: var(--muted); }
+.csug-twr { text-align: right; display: flex; flex-direction: column; gap: 1px; font-size: 11.5px; }
+.csug-twr small { font-size: 9.5px; color: var(--muted); }
+.csug-twr b.good { color: #38bdf8; }
+.csug-more { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 6px; font-size: 11.5px; color: var(--muted); }
+.csug-more:hover { color: #fff; border-color: var(--border-strong); }
+.csug-main { display: flex; flex-direction: column; gap: 14px; }
+.csug-favs { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
+.csug-favs p { margin: 2px 0 0; font-size: 12px; }
+.csug-fav-strip { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+.csug-fav-btn { padding: 0; border-radius: 8px; border: 1px solid var(--border-strong); background: none; overflow: hidden; transition: transform .12s, border-color .12s; }
+.csug-fav-btn:hover { transform: translateY(-2px); border-color: var(--accent-hover); }
+.csug-fav-btn img { display: block; }
+.csug-sugs-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.csug-sugs-head h3 { margin: 0; font-size: 16px; }
+.csug-sugs-head p { margin: 2px 0 0; font-size: 12px; }
+.csug-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.csug-pick-card { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 20px 14px 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); color: inherit; text-align: center; transition: border-color .14s, transform .14s, background .14s; }
+.csug-pick-card:hover { border-color: var(--accent-hover); background: var(--surface-2); transform: translateY(-2px); }
+.csug-score { position: absolute; top: 10px; right: 12px; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; color: var(--text-2); }
+.csug-score svg { color: var(--accent-hover); }
+.csug-pick-avatar { position: relative; margin-bottom: 4px; }
+.csug-pick-avatar img { border-radius: 10px; border: 1.5px solid var(--border-strong); display: block; }
+.csug-mast { position: absolute; top: -6px; left: -8px; font-style: normal; font-size: 9.5px; font-weight: 800; padding: 2px 5px; border-radius: 5px; background: #1e293b; border: 1px solid #38bdf8; color: #7dd3fc; }
+.csug-pick-card > strong { font-size: 14px; color: #fff; }
+.csug-rank { font-size: 11.5px; color: var(--text-2); }
+.csug-hint { font-size: 11px; color: var(--muted); }
+.csug-patch { text-align: right; font-size: 11px; color: var(--muted); }
+@media (max-width: 980px) { .assist-grid, .tw-layout, .preset-grid, .preset-grid.three, .blitz-body, .blitz-shell.compact .blitz-body, .bmatch-bars, .bp-layout, .csug-layout { grid-template-columns: 1fr; } .csug-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .bcard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .top-status { display: none; } }
 
 /* ───────── Pantallas pequeñas ───────── */
 @media (max-width: 980px) {

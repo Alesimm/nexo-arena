@@ -180,13 +180,56 @@ export function parseOpggAnalysis(text) {
   };
 }
 
+/**
+ * Parsea la lista meta por línea de OP.GG MCP (lol_list_lane_meta_champions).
+ */
+export function parseOpggTierList(text) {
+  if (typeof text !== 'string' || !text.includes('LolListLaneMetaChampions(')) return [];
+  const body = text.slice(text.indexOf('LolListLaneMetaChampions('));
+  return [...body.matchAll(/(?:Top|Jungle|Mid|Adc|Support)\("([^"]+)",(true|false),(\d+),(\d+),(\d+),([0-9.]+),([0-9.]+),([0-9.]+),([0-9.]+),([0-9.]+),(\d+),(\d+),(\d+),(\d+)\)/g)].map((m) => {
+    const play = Number(m[3]) || 0;
+    const win = Number(m[4]) || 0;
+    return {
+      name: m[1],
+      play,
+      win,
+      winRate: play > 0 ? win / play : Number(m[6]) || 0,
+      pickRate: Number(m[7]) || 0,
+      banRate: Number(m[9]) || 0,
+      kda: Number(m[10]) || 0,
+      tier: Number(m[11]) || 3,
+      rank: Number(m[12]) || 99,
+    };
+  });
+}
+
+/**
+ * Parsea sinergias entre un campeón aliado y picks del rol destino (lol_get_champion_synergies).
+ */
+export function parseOpggSynergies(text) {
+  if (typeof text !== 'string' || !text.includes('LolGetChampionSynergies(')) return [];
+  const body = text.slice(text.indexOf('LolGetChampionSynergies('));
+  return [...body.matchAll(/Synergie\(\d+,"([^"]+)","[^"]*",(\d+),"([^"]+)","[^"]*",\d+,[^,]+,(\d+),(\d+),([0-9.]+),SynergyTierData\((\d+)/g)].map((m) => {
+    const play = Number(m[4]) || 0;
+    const win = Number(m[5]) || 0;
+    return {
+      allyName: m[1],
+      championId: String(m[2]),
+      name: m[3],
+      play,
+      win,
+      winRate: play > 0 ? win / play : Number(m[6]) || 0,
+      tier: Number(m[7]) || 3,
+    };
+  });
+}
+
 const OPGG_POS = { TOP: 'top', JUNGLE: 'jungle', MID: 'mid', MIDDLE: 'mid', ADC: 'adc', BOTTOM: 'adc', SUPPORT: 'support', UTILITY: 'support' };
 const OPGG_CHAMP_MAP = { MonkeyKing: 'WUKONG', AurelionSol: 'AURELION_SOL', DrMundo: 'DR_MUNDO', JarvanIV: 'JARVAN_IV', KogMaw: 'KOG_MAW', LeeSin: 'LEE_SIN', MasterYi: 'MASTER_YI', MissFortune: 'MISS_FORTUNE', RekSai: 'REK_SAI', Renata: 'RENATA_GLASC', TahmKench: 'TAHM_KENCH', TwistedFate: 'TWISTED_FATE', XinZhao: 'XIN_ZHAO', KSante: 'KSANTE', Belveth: 'BEL_VETH' };
+const opggChamp = (id) => OPGG_CHAMP_MAP[id] ?? String(id).replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
+const opggPos = (pos) => OPGG_POS[String(pos ?? 'MID').toUpperCase()] ?? 'mid';
 
-async function fetchOpggBuild(championId, position, mode) {
-  const champ = OPGG_CHAMP_MAP[championId] ?? String(championId).replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
-  const pos = OPGG_POS[String(position ?? 'MID').toUpperCase()] ?? 'mid';
-  const gameMode = mode === 'ARAM' ? 'aram' : mode === 'Flexible' ? 'flex' : 'ranked';
+async function opggMcpCall(name, args) {
   const res = await fetch('https://mcp-api.op.gg/mcp', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
@@ -194,37 +237,50 @@ async function fetchOpggBuild(championId, position, mode) {
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
-      params: {
-        name: 'lol_get_champion_analysis',
-        arguments: {
-          champion: champ,
-          position: pos,
-          game_mode: gameMode,
-          lang: 'es_ES',
-          client_app: 'NexoArena/0.9.7',
-          desired_output_fields: [
-            'champion',
-            'position',
-            'data.summary.average_stats.{play,win_rate,pick_rate,ban_rate,kda,tier,rank}',
-            'data.summary.positions[].counters[].{champion_id,champion_name,play,win}',
-            'data.core_items.{ids[],ids_names[],play,win,pick_rate}',
-            'data.boots.{ids[],ids_names[],play,win,pick_rate}',
-            'data.starter_items.{ids[],ids_names[],play,win,pick_rate}',
-            'data.last_items[].{ids[],ids_names[],play,win,pick_rate}',
-            'data.fourth_items[].{ids[],ids_names[],play,win,pick_rate}',
-            'data.summoner_spells.{ids[],ids_names[],play,win,pick_rate}',
-            'data.runes.{primary_page_id,primary_rune_ids[],secondary_page_id,secondary_rune_ids[],stat_mod_ids[],play,win,pick_rate}',
-            'data.skills.{order[],play,win,pick_rate}',
-            'data.skill_masteries.{ids[],play,win,pick_rate}',
-          ],
-        },
-      },
+      params: { name, arguments: { ...args, lang: 'es_ES', client_app: 'NexoArena/0.9.8' } },
     }),
   });
   if (!res.ok) return null;
   const json = await res.json().catch(() => null);
-  const text = json?.result?.content?.[0]?.text;
+  return json?.result?.content?.[0]?.text ?? null;
+}
+
+async function fetchOpggBuild(championId, position, mode) {
+  const gameMode = mode === 'ARAM' ? 'aram' : mode === 'Flexible' ? 'flex' : 'ranked';
+  const text = await opggMcpCall('lol_get_champion_analysis', {
+    champion: opggChamp(championId),
+    position: opggPos(position),
+    game_mode: gameMode,
+    desired_output_fields: [
+      'champion',
+      'position',
+      'data.summary.average_stats.{play,win_rate,pick_rate,ban_rate,kda,tier,rank}',
+      'data.summary.positions[].counters[].{champion_id,champion_name,play,win}',
+      'data.core_items.{ids[],ids_names[],play,win,pick_rate}',
+      'data.boots.{ids[],ids_names[],play,win,pick_rate}',
+      'data.starter_items.{ids[],ids_names[],play,win,pick_rate}',
+      'data.last_items[].{ids[],ids_names[],play,win,pick_rate}',
+      'data.fourth_items[].{ids[],ids_names[],play,win,pick_rate}',
+      'data.summoner_spells.{ids[],ids_names[],play,win,pick_rate}',
+      'data.runes.{primary_page_id,primary_rune_ids[],secondary_page_id,secondary_rune_ids[],stat_mod_ids[],play,win,pick_rate}',
+      'data.skills.{order[],play,win,pick_rate}',
+      'data.skill_masteries.{ids[],play,win,pick_rate}',
+    ],
+  });
   return parseOpggAnalysis(text);
+}
+
+async function fetchOpggPicks(position, allyChamp, allyPos) {
+  const pos = opggPos(position);
+  const synPos = allyPos ? opggPos(allyPos) : null;
+  const [tierText, synText] = await Promise.all([
+    opggMcpCall('lol_list_lane_meta_champions', { position: pos }),
+    allyChamp && synPos && synPos !== pos ? opggMcpCall('lol_get_champion_synergies', { champion: opggChamp(allyChamp), my_position: synPos, synergy_position: pos }) : Promise.resolve(null),
+  ]);
+  const tierList = parseOpggTierList(tierText);
+  const synergies = parseOpggSynergies(synText);
+  if (!tierList.length && !synergies.length) return null;
+  return { source: 'opgg', position: pos, tierList, synergies };
 }
 
 /** Parsea /lol-ranked/v1/current-ranked-stats o /lol-ranked/v1/ranked-stats/{puuid}. */
@@ -855,6 +911,23 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
     if (pathname === '/bridge/demo' && method === 'POST') {
       demoStartedAt = body?.on ? (demoStartedAt ?? Date.now()) : null;
       return { status: 200, body: { demo: demoStartedAt != null } };
+    }
+    if (pathname === '/bridge/meta/picks') {
+      const pos = (searchParams.get('position') ?? 'MID').trim();
+      const ally = (searchParams.get('ally') ?? '').trim();
+      const allyPos = (searchParams.get('allyPos') ?? '').trim();
+      const key = `picks:${pos}:${ally}:${allyPos}`;
+      const hit = buildCache.get(key);
+      if (hit && Date.now() - hit.at < 15 * 60_000) return { status: 200, body: hit.data };
+      try {
+        const data = await fetchOpggPicks(pos, ally, allyPos);
+        if (!data) return { status: 404, body: { error: 'Sin tier list disponible para este rol.' } };
+        if (buildCache.size >= 80) buildCache.delete(buildCache.keys().next().value);
+        buildCache.set(key, { at: Date.now(), data });
+        return { status: 200, body: data };
+      } catch {
+        return { status: 502, body: { error: 'No se pudo consultar la tier list.' } };
+      }
     }
     if (pathname === '/bridge/meta/build') {
       const champ = (searchParams.get('champion') ?? '').trim();
