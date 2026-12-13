@@ -234,7 +234,7 @@ function getPanelWin() {
 
 function placeCompact(w) {
   const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
-  const cw = Math.round(620 * config.scale);
+  const cw = Math.round(680 * config.scale);
   const ch = Math.round((compactMoving ? 68 : 54) * config.scale);
   const margin = 10;
   const defLeft = config.corner.endsWith('left') ? x + margin : config.corner.endsWith('right') ? x + width - cw - margin : x + (width - cw) / 2;
@@ -248,8 +248,8 @@ function placeCompact(w) {
 
 function placePanel(w) {
   const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
-  const pw = Math.round(Math.min(width - 80, 1060 * config.scale));
-  const ph = Math.round(Math.min(height - 80, 690 * config.scale));
+  const pw = Math.round(Math.min(width - 48, 1180 * config.scale));
+  const ph = Math.round(Math.min(height - 48, 750 * config.scale));
   const defLeft = x + (width - pw) / 2;
   const defTop = y + (height - ph) / 2;
   const left = panelPos ? clamp(panelPos.x, x, x + width - pw, defLeft) : defLeft;

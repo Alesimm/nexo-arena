@@ -405,14 +405,30 @@ export async function fetchLcuMe(): Promise<LcuMeProfile> {
   return body;
 }
 
+export interface ScoutChampStats {
+  championKey: string;
+  play: number;
+  win: number;
+  lose: number;
+  winRate: number;
+  avgK: number;
+  avgD: number;
+  avgA: number;
+  avgCs: number;
+}
+
 export interface RiotAccountScout {
   riotId: string;
   level: number | null;
+  profileImageUrl?: string | null;
   solo: RiotRankInfo | null;
   flex: RiotRankInfo | null;
   champMastery: { championKey: string; level: number; points: number } | null;
   topMastery: { championKey: string; level: number; points: number }[];
-  source?: 'lcu' | 'riot';
+  champStats?: ScoutChampStats | null;
+  topChamps?: { championKey: string; play: number; win: number; winRate: number }[];
+  totalSeasonGames?: number;
+  source?: 'lcu' | 'riot' | 'opgg';
 }
 
 export async function scoutRiotAccounts(

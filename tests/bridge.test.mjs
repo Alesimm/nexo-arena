@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby, parseOpggAnalysis, parseOpggAramAugments, parseOpggSynergies, parseOpggTierList } from '../bridge/core.mjs';
+import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby, parseOpggAnalysis, parseOpggAramAugments, parseOpggSummonerProfile, parseOpggSynergies, parseOpggTierList } from '../bridge/core.mjs';
 import { demoClock, demoGame } from '../bridge/demo.mjs';
 
 const eogBlock = {
@@ -368,7 +368,7 @@ describe('selección de campeones (ChampSelect LCU) y diagnóstico', () => {
 
   it('expone state.champSelect en fase ChampSelect y rellena diagnostics', async () => {
     const { world, local } = fakeClient();
-    const bridge = createBridge({ local });
+    const bridge = createBridge({ local, opgg: null });
     try {
       world.phase = 'ChampSelect';
       world.champSelect = {
@@ -478,5 +478,13 @@ describe('builds reales OP.GG MCP', () => {
       theirTeam: [],
     });
     expect(aramCs).toMatchObject({ benchEnabled: true, gameMode: 'ARAM', benchChampions: ['103', '99'] });
+
+    const profText = 'LolGetSummonerProfile(Data(Summoner("https://opgg-static.akamaized.net/meta/images/profile_icons/profileIcon6.jpg",946,[LeagueStat("SOLORANKED",TierInfo("DIAMOND",1,75),448,371,true),LeagueStat("FLEXRANKED",TierInfo(null,null,null),null,null,false)],MostChampions([ChampionStat(777,63,31,32,304,275,365,14300)]))))';
+    const prof = parseOpggSummonerProfile(profText, '777');
+    expect(prof).not.toBeNull();
+    expect(prof?.level).toBe(946);
+    expect(prof?.solo).toMatchObject({ tier: 'DIAMOND', rank: 'I', lp: 75, wins: 448, losses: 371, hotStreak: true });
+    expect(prof?.champStats).toMatchObject({ championKey: '777', play: 63, win: 31, avgCs: 227 });
+    expect(parseOpggSummonerProfile('')).toBeNull();
   });
 });

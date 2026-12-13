@@ -11,6 +11,7 @@ import { BlitzBuildBoard } from '../ui/BlitzBuildBoard';
 import { Btn, cx, Empty, navigate, Panel, Segmented, Switch } from '../ui/kit';
 import { LiveBanner } from '../ui/LiveBanner';
 import { ChampSuggestions } from '../ui/ChampSuggestions';
+import { PorofessorCards } from '../ui/PorofessorCards';
 import { BlitzMatchCards, ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
 
 const hotkeyLabel = (accelerator: string) => accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
@@ -25,7 +26,7 @@ export function LivePage() {
   const [scouts, setScouts] = useState<Record<string, RiotAccountScout>>({});
   const [scouting, setScouting] = useState(false);
   const [scoutMsg, setScoutMsg] = useState<string | null>(null);
-  const [liveLayout, setLiveLayout] = useState<'cards' | 'board'>('cards');
+  const [liveLayout, setLiveLayout] = useState<'poro' | 'cards' | 'board'>('poro');
   const [csTab, setCsTab] = useState<'picks' | 'lobby' | 'build'>('picks');
   const { data: allChamps } = useChampions();
 
@@ -192,7 +193,8 @@ export function LivePage() {
             value={liveLayout}
             onChange={setLiveLayout}
             options={[
-              { value: 'cards', label: 'Tarjetas' },
+              { value: 'poro', label: 'Porofessor' },
+              { value: 'cards', label: 'Skins' },
               { value: 'board', label: 'Marcador' },
             ]}
           />
@@ -215,7 +217,13 @@ export function LivePage() {
       </header>
       {scoutMsg && <div className="notice">{scoutMsg}</div>}
       <MyTiles view={view} />
-      {liveLayout === 'cards' ? <BlitzMatchCards view={view} scouts={scouts} /> : <LiveBoard view={view} scouts={scouts} />}
+      {liveLayout === 'poro' ? (
+        <PorofessorCards view={view} scouts={scouts} />
+      ) : liveLayout === 'cards' ? (
+        <BlitzMatchCards view={view} scouts={scouts} />
+      ) : (
+        <LiveBoard view={view} scouts={scouts} />
+      )}
       {focusRow?.champ && (
         <BlitzBuildBoard
           champ={focusRow.champ}
@@ -285,10 +293,12 @@ const CORNER_ICON: Record<OverlayCorner, string> = {
 export function OverlayPage({ mode }: { mode: string }) {
   const app = useApp();
   const { bridge, view } = useLive();
-  const [tab, setTab] = useState<'match' | 'assist' | 'group'>('match');
+  const [tab, setTab] = useState<'scout' | 'match' | 'assist' | 'group'>('scout');
   const [showOpts, setShowOpts] = useState(false);
   const [scouts, setScouts] = useState<Record<string, RiotAccountScout>>({});
   const [scouting, setScouting] = useState(false);
+  const [targetOpponent, setTargetOpponent] = useState<Champ | null>(null);
+  const [autoKeyDone, setAutoKeyDone] = useState<string | null>(null);
   const overlay = app.settings.overlay;
 
   const updateOverlay = (change: Partial<OverlaySettings>) => {
@@ -312,6 +322,23 @@ export function OverlayPage({ mode }: { mode: string }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [mode]);
+
+  // Auto-scouting automático al abrir el panel en una partida real (caché de 10 min en backend).
+  const autoKey = mode === 'panel' && view && !view.demo ? `${bridge?.lcu.gameId ?? 'live'}-${view.live.players.length}` : null;
+  useEffect(() => {
+    if (!autoKey || autoKeyDone === autoKey || !view) return;
+    const list = view.mapPairs
+      .flatMap((p) => [p.blue, p.red])
+      .filter((r): r is NonNullable<typeof r> => Boolean(r && r.p.riotId))
+      .map((r) => ({ riotId: r.p.riotId, championKey: r.champ?.key }));
+    if (!list.length) return;
+    setAutoKeyDone(autoKey);
+    setScouting(true);
+    scoutRiotAccounts(list, app.settings.region)
+      .then((res) => setScouts(res.results))
+      .catch(() => null)
+      .finally(() => setScouting(false));
+  }, [autoKey, autoKeyDone, view, app.settings.region]);
 
   if (mode === 'compact-move') {
     return (
@@ -344,7 +371,7 @@ export function OverlayPage({ mode }: { mode: string }) {
   const allRows = view ? view.pairs.flatMap((p) => [p.blue, p.red]).filter((r): r is NonNullable<typeof r> => Boolean(r)) : [];
   const focusRow = view?.me ?? allRows[0];
   const focusPair = view?.pairs.find((p) => p.blue === focusRow || p.red === focusRow);
-  const laneOpponent = focusPair ? (focusPair.blue === focusRow ? focusPair.red?.champ : focusPair.blue?.champ) : undefined;
+  const laneOpponent = targetOpponent ?? (focusPair ? (focusPair.blue === focusRow ? focusPair.red?.champ : focusPair.blue?.champ) : undefined);
   const myTeamId = focusRow?.p.team ?? 100;
   const allyChamps = allRows.filter((r) => r.p.team === myTeamId && r.champ).map((r) => r.champ as Champ);
   const enemyChamps = allRows.filter((r) => r.p.team !== myTeamId && r.champ).map((r) => r.champ as Champ);
@@ -368,24 +395,27 @@ export function OverlayPage({ mode }: { mode: string }) {
             <path d="M12 3 20 12 12 21 4 12z" fill="#fff" />
           </svg>
         </span>
-        <strong>{app.settings.groupName}</strong>
+        <strong>{view ? clock(view.live.gameTime) : 'Nexo Arena'}</strong>
         <div className="segmented">
+          <button type="button" className={cx(tab === 'scout' && 'on')} onClick={() => setTab('scout')}>
+            Scouting 5v5
+          </button>
           <button type="button" className={cx(tab === 'match' && 'on')} onClick={() => setTab('match')}>
-            Partida
+            Marcador
           </button>
           <button type="button" className={cx(tab === 'assist' && 'on')} onClick={() => setTab('assist')}>
-            Asistente
+            Build
           </button>
           <button type="button" className={cx(tab === 'group' && 'on')} onClick={() => setTab('group')}>
             Grupo
           </button>
         </div>
         <span className="ov-hint" title="Arrastra desde esta barra para mover el panel">
-          {view ? clock(view.live.gameTime) : ''} · Arrastra para mover · {hotkeyLabel(overlay.hotkey)}
+          {scouting ? 'Actualizando perfiles…' : `Arrastra · ${hotkeyLabel(overlay.hotkey)}`}
         </span>
         {view && !view.demo && scoutInput.length > 0 && (
-          <Btn small onClick={runOverlayScout} disabled={scouting}>
-            {scouting ? '…' : 'Cuentas'}
+          <Btn small kind="ghost" onClick={runOverlayScout} disabled={scouting} title="Actualizar perfiles y rangos">
+            {scouting ? '…' : '↻'}
           </Btn>
         )}
         <Btn small kind={showOpts ? 'primary' : 'default'} onClick={() => setShowOpts((v) => !v)}>
@@ -453,16 +483,28 @@ export function OverlayPage({ mode }: { mode: string }) {
             </div>
           )
         ) : view ? (
-          <>
-            <MyTiles view={view} />
-            <LiveBoard view={view} dense scouts={scouts} />
-          </>
+          tab === 'scout' ? (
+            <PorofessorCards
+              view={view}
+              scouts={scouts}
+              compact
+              onSelectOpponent={(ch) => {
+                setTargetOpponent(ch);
+                setTab('assist');
+              }}
+            />
+          ) : (
+            <>
+              <MyTiles view={view} />
+              <LiveBoard view={view} dense scouts={scouts} />
+            </>
+          )
         ) : bridge?.champSelect ? (
           <ChampSelectBoard cs={bridge.champSelect} dense scouts={scouts} />
         ) : (
           <div className="live-wait">
             <h2>Sin partida en curso</h2>
-            <p>{bridge?.lcu.connected ? 'El cliente está conectado. El marcador aparecerá al cargar la partida.' : 'Abre League of Legends y entra a una partida para ver el marcador aquí.'}</p>
+            <p>{bridge?.lcu.connected ? 'El cliente está conectado. El panel se llenará al cargar la partida.' : 'Abre League of Legends y entra a una partida para ver el scouting aquí.'}</p>
             <Btn kind="primary" onClick={() => setDemo(true)}>
               Ver una partida simulada
             </Btn>

@@ -273,7 +273,7 @@ async function opggMcpCall(name, args) {
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
-      params: { name, arguments: { ...args, lang: 'es_ES', client_app: 'NexoArena/0.9.9' } },
+      params: { name, arguments: { ...args, lang: 'es_ES', client_app: 'NexoArena/0.9.11' } },
     }),
   });
   if (!res.ok) return null;
@@ -786,7 +786,104 @@ async function riotProfile(key, riotId, region) {
 
 const PROFILE_TTL = 5 * 60_000;
 
-export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
+const ROMAN_DIV = { 1: 'I', 2: 'II', 3: 'III', 4: 'IV' };
+
+/**
+ * Parsea perfil público de OP.GG (lol_get_summoner_profile): nivel, icono, rangos SoloQ/Flex y
+ * estadísticas de temporada por campeón (partidas, victorias, K/D/A y súbditos).
+ */
+export function parseOpggSummonerProfile(text, championKey = null) {
+  if (typeof text !== 'string' || !text.includes('LolGetSummonerProfile(')) return null;
+  const body = text.slice(text.indexOf('LolGetSummonerProfile('));
+  const head = body.match(/Summoner\((?:"([^"]*)"|null),(\d+|null),\[/);
+  if (!head) return null;
+  const profileImageUrl = head[1] || null;
+  const level = head[2] && head[2] !== 'null' ? Number(head[2]) : null;
+
+  const parseLeague = (type) => {
+    const rx = new RegExp(`LeagueStat\\("${type}",TierInfo\\((?:"([^"]*)"|null),(\\d+|null),(\\d+|null)\\),(\\d+|null),(\\d+|null),(true|false)\\)`);
+    const m = body.match(rx);
+    if (!m || !m[1]) return null;
+    const wins = m[4] && m[4] !== 'null' ? Number(m[4]) : 0;
+    const losses = m[5] && m[5] !== 'null' ? Number(m[5]) : 0;
+    const games = wins + losses;
+    const div = m[2] && m[2] !== 'null' ? (ROMAN_DIV[Number(m[2])] ?? '') : '';
+    return {
+      tier: m[1].toUpperCase(),
+      rank: div,
+      lp: m[3] && m[3] !== 'null' ? Number(m[3]) : 0,
+      wins,
+      losses,
+      winrate: games > 0 ? wins / games : 0,
+      hotStreak: m[6] === 'true',
+    };
+  };
+
+  const solo = parseLeague('SOLORANKED');
+  const flex = parseLeague('FLEXRANKED');
+
+  const champs = [...body.matchAll(/ChampionStat\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\)/g)].map((m) => {
+    const play = Number(m[2]) || 0;
+    const win = Number(m[3]) || 0;
+    const lose = Number(m[4]) || 0;
+    const kills = Number(m[5]) || 0;
+    const deaths = Number(m[6]) || 0;
+    const assists = Number(m[7]) || 0;
+    const cs = Number(m[8]) || 0;
+    return {
+      championKey: String(m[1]),
+      play,
+      win,
+      lose,
+      winRate: play > 0 ? win / play : 0,
+      avgK: play > 0 ? Math.round((kills / play) * 10) / 10 : 0,
+      avgD: play > 0 ? Math.round((deaths / play) * 10) / 10 : 0,
+      avgA: play > 0 ? Math.round((assists / play) * 10) / 10 : 0,
+      avgCs: play > 0 ? Math.round(cs / play) : 0,
+    };
+  });
+
+  const champStats = championKey ? (champs.find((c) => c.championKey === String(championKey)) ?? null) : null;
+  const totalSeasonGames = champs.reduce((s, c) => s + c.play, 0);
+  const topChamps = champs.slice(0, 5).map((c) => ({ championKey: c.championKey, play: c.play, win: c.win, winRate: c.winRate }));
+
+  return { profileImageUrl, level, solo, flex, champStats, topChamps, totalSeasonGames };
+}
+
+async function fetchOpggSummonerScout(caller, riotId, region, championKey) {
+  const hash = riotId.lastIndexOf('#');
+  if (hash < 1 || hash === riotId.length - 1 || !caller) return null;
+  const game_name = riotId.slice(0, hash).trim();
+  const tag_line = riotId.slice(hash + 1).trim();
+  const text = await caller('lol_get_summoner_profile', {
+    game_name,
+    tag_line,
+    region: region || 'LAS',
+    desired_output_fields: [
+      'data.summoner.level',
+      'data.summoner.profile_image_url',
+      'data.summoner.league_stats[].{game_type,win,lose,is_hot_streak,tier_info.{tier,division,lp}}',
+      'data.summoner.most_champions.champion_stats[].{id,play,win,lose,kill,death,assist,minion_kill}',
+    ],
+  });
+  const parsed = parseOpggSummonerProfile(text, championKey);
+  if (!parsed) return null;
+  return {
+    riotId,
+    level: parsed.level,
+    profileImageUrl: parsed.profileImageUrl,
+    solo: parsed.solo,
+    flex: parsed.flex,
+    champMastery: null,
+    topMastery: [],
+    champStats: parsed.champStats,
+    topChamps: parsed.topChamps,
+    totalSeasonGames: parsed.totalSeasonGames,
+    source: 'opgg',
+  };
+}
+
+export function createBridge({ root = process.cwd(), local = realLocal, opgg = opggMcpCall } = {}) {
   const state = {
     lcu: { connected: false, phase: 'None', isCustom: false, gameId: null, me: null, queueId: null, queueName: null },
     lobby: null,
@@ -1107,16 +1204,51 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
         );
       }
 
-      // 2) Respaldo / enriquecimiento con clave de API de Riot (maestría exacta + cuando LCU no trae puuid).
+      // 2) Perfiles públicos enriquecidos vía OP.GG (nivel, icono, rango SoloQ/Flex y stats de temporada por campeón).
+      let usedOpgg = false;
+      if (opgg) {
+        const opggTargets = list.filter((item) => typeof item?.riotId === 'string' && item.riotId.includes('#'));
+        for (let i = 0; i < opggTargets.length; i += 5) {
+          const batch = opggTargets.slice(i, i + 5);
+          await Promise.all(
+            batch.map(async (item) => {
+              const rid = item.riotId.trim();
+              const low = rid.toLowerCase();
+              const ckey = item?.championKey ? String(item.championKey) : '';
+              const cKey = `opgg:${region}:${low}:${ckey}`;
+              const hit = scoutCache.get(cKey);
+              let data = hit && Date.now() - hit.at < 10 * 60_000 ? hit.data : null;
+              if (!data) {
+                data = await fetchOpggSummonerScout(opgg, rid, region, ckey).catch(() => null);
+                if (data) {
+                  if (scoutCache.size >= 200) scoutCache.delete(scoutCache.keys().next().value);
+                  scoutCache.set(cKey, { at: Date.now(), data });
+                }
+              }
+              if (data) {
+                const prev = results[low];
+                results[low] = {
+                  ...data,
+                  solo: prev?.solo ?? data.solo,
+                  flex: prev?.flex ?? data.flex,
+                };
+                usedOpgg = true;
+              }
+            }),
+          );
+        }
+      }
+
+      // 3) Respaldo opcional con clave de API de Riot (maestría exacta si el usuario configuró clave).
       const remaining = key ? list.filter((item) => {
         const rid = typeof item?.riotId === 'string' ? item.riotId.trim().toLowerCase() : '';
         return rid.includes('#') && (!results[rid] || !results[rid].champMastery);
       }) : [];
 
-      if (!key && !usedLcu) {
+      if (!key && !usedLcu && !usedOpgg) {
         return {
           status: 412,
-          body: { error: 'Abre el cliente de LoL (sin clave) o configura tu clave de Riot en Ajustes → Conexión para consultar cuentas públicas.' },
+          body: { error: 'No se pudieron consultar los perfiles en este momento.' },
         };
       }
 
@@ -1146,11 +1278,15 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
             stopped = r.error;
             break;
           }
-          if (r.data) results[r.rid.toLowerCase()] = { ...r.data, source: 'riot' };
+          if (r.data) {
+            const low = r.rid.toLowerCase();
+            const prev = results[low];
+            results[low] = { ...prev, ...r.data, profileImageUrl: prev?.profileImageUrl ?? null, champStats: prev?.champStats ?? null, topChamps: prev?.topChamps ?? [], source: 'riot' };
+          }
         }
         if (stopped) break;
       }
-      if (stopped === 'key' && !usedLcu) {
+      if (stopped === 'key' && !usedLcu && !usedOpgg) {
         diagnostics.lastError = 'Clave de API de Riot rechazada (caducada o inválida).';
         return { status: 502, body: { error: diagnostics.lastError, results } };
       }
@@ -1158,7 +1294,7 @@ export function createBridge({ root = process.cwd(), local = realLocal } = {}) {
         diagnostics.lastError = 'Límite temporal de Riot API alcanzado; mostrando resultados parciales.';
         return { status: 200, body: { results, partial: true, warning: diagnostics.lastError } };
       }
-      return { status: 200, body: { results, partial: false, source: usedLcu && !key ? 'lcu' : 'riot' } };
+      return { status: 200, body: { results, partial: false, source: usedOpgg ? 'opgg' : usedLcu && !key ? 'lcu' : 'riot' } };
     }
     if (pathname === '/bridge/riot/profile') {
       const key = readEnvKey(root);

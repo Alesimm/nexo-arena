@@ -30,11 +30,16 @@ export interface LiveView {
   demo: boolean;
   custom: boolean;
   version: string | null;
-  /** Equipo del jugador local (100 o 200). Tu equipo siempre se muestra en azul a la izquierda. */
+  /** Equipo del jugador local (100 = lado izquierdo/azul del mapa, 200 = lado derecho/rojo). */
   myTeam: 100 | 200;
+  mySide: 'left' | 'right';
   ally: TeamTotals;
   enemy: TeamTotals;
+  /** Totales según el lado real del mapa: izquierda = Azul (ORDER), derecha = Rojo (CHAOS). */
+  mapLeft: TeamTotals;
+  mapRight: TeamTotals;
   pairs: LanePair<LiveRow>[];
+  mapPairs: LanePair<LiveRow>[];
   me?: LiveRow;
   /** Probabilidad de victoria de tu equipo según los puntos internos del grupo. */
   chance: number | null;
@@ -79,9 +84,13 @@ export function useLive(): { bridge: BridgeState | null; view: LiveView | null }
       custom: bridge.lcu.isCustom,
       version: champs?.version ?? null,
       myTeam,
+      mySide: flip ? 'right' : 'left',
       ally,
       enemy,
+      mapLeft: live.teams.blue,
+      mapRight: live.teams.red,
       pairs,
+      mapPairs: rawPairs,
       me,
       chance: enough(allyRatings, myTeam) && enough(enemyRatings, enemyTeam) ? winChance(allyRatings, enemyRatings) : null,
       matched: allyRatings.length + enemyRatings.length,
@@ -466,25 +475,38 @@ export function ObjectiveFeed({ live, myTeam = 100, hasMe = false }: { live: Liv
   );
 }
 
-/** Mini marcador del overlay: tu equipo siempre en azul y el rival en rojo. */
+/**
+ * Mini marcador del overlay: alineado con el lado real del mapa en el que juegas.
+ * Izquierda = Lado Azul (ORDER / abajo-izquierda del mapa). Derecha = Lado Rojo (CHAOS / arriba-derecha).
+ */
 export function LiveBar({ view, showGold, showObjectives }: { view: LiveView; showGold: boolean; showObjectives: boolean }) {
-  const { live, ally, enemy } = view;
-  const { diff } = goldLead(ally.gold, enemy.gold);
+  const { live, mapLeft, mapRight, mySide } = view;
   const hasMe = Boolean(view.me);
+  const { diff } = goldLead(mapLeft.gold, mapRight.gold);
+  const leftMine = hasMe && mySide === 'left';
+  const rightMine = hasMe && mySide === 'right';
+  const even = Math.abs(diff) < 100;
+  const myLead = hasMe ? (mySide === 'left' ? diff : -diff) : diff;
   return (
     <div className="ov-bar">
       <span className="ov-clock">{clock(live.gameTime)}</span>
-      {showObjectives && <Objectives team={ally} dense />}
-      <span className="ov-score">
-        <b className="blue">{ally.kills}</b>
-        <i>–</i>
-        <b className="red">{enemy.kills}</b>
+      <span className={cx('ov-side left', leftMine && 'mine')} title={leftMine ? 'Tu equipo (lado izquierdo)' : 'Lado izquierdo (azul)'}>
+        {leftMine && <em className="ov-me-tag">TÚ</em>}
+        {showObjectives && <Objectives team={mapLeft} dense />}
       </span>
-      {showObjectives && <Objectives team={enemy} dense />}
+      <span className="ov-score">
+        <b className={cx('blue', leftMine && 'mine')}>{mapLeft.kills}</b>
+        <i>–</i>
+        <b className={cx('red', rightMine && 'mine')}>{mapRight.kills}</b>
+      </span>
+      <span className={cx('ov-side right', rightMine && 'mine')} title={rightMine ? 'Tu equipo (lado derecho)' : 'Lado derecho (rojo)'}>
+        {showObjectives && <Objectives team={mapRight} dense />}
+        {rightMine && <em className="ov-me-tag">TÚ</em>}
+      </span>
       {showGold && (
         <span className="ov-gold" title="Diferencia de oro en objetos">
-          <i className={Math.abs(diff) < 100 ? undefined : diff > 0 ? 'blue' : 'red'} aria-hidden="true" />
-          {Math.abs(diff) < 100 ? 'Oro igualado' : `+${fmtGold(diff)} ${diff > 0 ? (hasMe ? 'tú' : 'azul') : (hasMe ? 'rival' : 'rojo')}`}
+          <i className={even ? undefined : myLead > 0 ? 'blue' : 'red'} aria-hidden="true" />
+          {even ? 'Oro =' : `${myLead > 0 ? '+' : '-'}${fmtGold(Math.abs(myLead))} ${hasMe ? (myLead > 0 ? 'tú' : 'rival') : diff > 0 ? 'izq' : 'der'}`}
         </span>
       )}
     </div>
