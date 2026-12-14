@@ -41,6 +41,7 @@ let closeToTray = true;
 let mode = 'hidden';
 let inGame = false;
 let lolFocused = false;
+let lolRect = null;
 let shortcutOk = false;
 let panelOpenedAt = 0;
 let lastToggleAt = 0;
@@ -83,7 +84,7 @@ function updateTrayMenu() {
     Menu.buildFromTemplate([
       { label: 'Abrir Nexo Arena', click: () => showMainWindow() },
       { label: 'Ir a En vivo / Selección', click: () => showMainWindow('vivo') },
-      { label: `Alternar overlay (${config.hotkey})`, click: () => triggerToggle(), enabled: config.enabled },
+      { label: `Alternar overlay (${config.hotkey})`, click: () => triggerToggle(), enabled: config.enabled && inGame },
       { type: 'separator' },
       { label: statusText, enabled: false },
       { type: 'separator' },
@@ -232,9 +233,14 @@ function getPanelWin() {
   return panelWin;
 }
 
+function overlayBounds() {
+  if (lolRect && lolRect.width >= 640 && lolRect.height >= 400) return lolRect;
+  return screen.getPrimaryDisplay().bounds;
+}
+
 function placeCompact(w) {
-  const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
-  const cw = Math.round(680 * config.scale);
+  const { x, y, width, height } = overlayBounds();
+  const cw = Math.round(Math.min(width - 20, 680 * config.scale));
   const ch = Math.round((compactMoving ? 68 : 54) * config.scale);
   const margin = 10;
   const defLeft = config.corner.endsWith('left') ? x + margin : config.corner.endsWith('right') ? x + width - cw - margin : x + (width - cw) / 2;
@@ -247,9 +253,9 @@ function placeCompact(w) {
 }
 
 function placePanel(w) {
-  const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
-  const pw = Math.round(Math.min(width - 48, 1180 * config.scale));
-  const ph = Math.round(Math.min(height - 48, 750 * config.scale));
+  const { x, y, width, height } = overlayBounds();
+  const pw = Math.round(Math.min(width - 36, 1180 * config.scale));
+  const ph = Math.round(Math.min(height - 36, 750 * config.scale));
   const defLeft = x + (width - pw) / 2;
   const defTop = y + (height - ph) / 2;
   const left = panelPos ? clamp(panelPos.x, x, x + width - pw, defLeft) : defLeft;
@@ -336,7 +342,13 @@ function triggerToggle() {
   if (now - lastToggleAt < 350) return;
   lastToggleAt = now;
   if (!config.enabled) return;
-  setMode(mode === 'panel' ? 'auto' : 'panel');
+  if (mode === 'panel') {
+    setMode('auto');
+    return;
+  }
+  // El atajo solo abre el overlay cuando hay una partida activa y League of Legends está en primer plano.
+  if (!inGame || !lolFocused) return;
+  setMode('panel');
 }
 
 function registerHotkey() {
@@ -381,14 +393,18 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public class NexoWin32 {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 }
 "@
 $vks = @(${vkArray})
 $lastFocus = ""
+$lastRect = ""
 $wasDown = $false
 $tick = 0
 while ($true) {
@@ -417,11 +433,25 @@ while ($true) {
       $proc = ""
       if ($pidOut -gt 0) { $proc = (Get-Process -Id $pidOut -ErrorAction SilentlyContinue).ProcessName }
       $isLol = ($proc -eq "League of Legends") -or ($title -like "League of Legends (TM) Client*")
-      $val = if ($isLol) { "FOCUS:1" } else { "FOCUS:0" }
-      if ($val -ne $lastFocus) {
-        $lastFocus = $val
-        [Console]::Out.WriteLine($val)
-        [Console]::Out.Flush()
+      $isOverlay = ($title -eq "Nexo Arena · Panel") -or ($title -eq "Nexo Arena · Marcador")
+      if ($isLol) {
+        $rc = New-Object NexoWin32+RECT
+        if ([NexoWin32]::GetWindowRect($h, [ref]$rc)) {
+          $rstr = "RECT:$($rc.Left),$($rc.Top),$($rc.Right),$($rc.Bottom)"
+          if ($rstr -ne $lastRect) {
+            $lastRect = $rstr
+            [Console]::Out.WriteLine($rstr)
+            [Console]::Out.Flush()
+          }
+        }
+      }
+      if (-not $isOverlay) {
+        $val = if ($isLol) { "FOCUS:1" } else { "FOCUS:0" }
+        if ($val -ne $lastFocus) {
+          $lastFocus = $val
+          [Console]::Out.WriteLine($val)
+          [Console]::Out.Flush()
+        }
       }
     }
     $tick++
@@ -439,11 +469,18 @@ while ($true) {
       const line = raw.trim();
       if (line === 'TOGGLE') {
         triggerToggle();
+      } else if (line.startsWith('RECT:')) {
+        const parts = line.slice(5).split(',').map(Number);
+        if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] - parts[0] >= 640 && parts[3] - parts[1] >= 400) {
+          lolRect = screen.screenToDipRect(null, { x: parts[0], y: parts[1], width: parts[2] - parts[0], height: parts[3] - parts[1] });
+          if (mode === 'compact' && alive(compactWin)) placeCompact(compactWin);
+        }
       } else if (line === 'FOCUS:0' || line === 'FOCUS:1') {
         const next = line === 'FOCUS:1';
         if (next === lolFocused) continue;
         lolFocused = next;
-        if (mode !== 'panel') setMode('auto');
+        if (!next) setMode('hidden');
+        else if (mode !== 'panel') setMode('auto');
       }
     }
   });
@@ -578,7 +615,12 @@ if (!app.requestSingleInstanceLock()) {
       if (now === inGame) return;
       inGame = now;
       updateTrayMenu();
-      if (mode !== 'panel') setMode('auto');
+      if (!inGame) {
+        lolRect = null;
+        setMode('hidden');
+      } else if (mode !== 'panel') {
+        setMode('auto');
+      }
     }, 1500);
 
     createTray();
