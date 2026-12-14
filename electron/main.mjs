@@ -71,7 +71,11 @@ function showMainWindow(routeHash = null) {
   if (!alive(win)) return;
   if (win.isMinimized()) win.restore();
   win.show();
+  // En Windows, elevar y soltar alwaysOnTop garantiza traer la ventana al frente incluso tras cerrar a la bandeja.
+  win.setAlwaysOnTop(true);
+  win.moveTop();
   win.focus();
+  win.setAlwaysOnTop(false);
   if (typeof routeHash === 'string' && /^[a-z/-]{0,40}$/.test(routeHash)) {
     void win.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/${routeHash}`)}`).catch(() => {});
   }
@@ -133,7 +137,12 @@ function createWindow() {
     webPreferences: WEB,
   });
   win.removeMenu();
-  win.once('ready-to-show', () => win.show());
+  const reveal = () => {
+    if (alive(win) && !win.isVisible()) win.show();
+  };
+  win.once('ready-to-show', reveal);
+  win.webContents.once('did-finish-load', reveal);
+  setTimeout(reveal, 2500);
   guard(win);
   win.on('close', (event) => {
     if (!isQuitting && closeToTray) {
@@ -189,6 +198,7 @@ function getCompactWin() {
   compactWin.setIgnoreMouseEvents(true);
   compactWin.setAlwaysOnTop(true, 'screen-saver');
   compactWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  compactWin.on('page-title-updated', (e) => e.preventDefault());
   guard(compactWin);
   compactWin.on('moved', () => {
     if (!alive(compactWin)) return;
@@ -226,6 +236,7 @@ function getPanelWin() {
   });
   panelWin.setAlwaysOnTop(true, 'screen-saver');
   panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  panelWin.on('page-title-updated', (e) => e.preventDefault());
   guard(panelWin);
   panelWin.on('moved', () => {
     if (!alive(panelWin)) return;
@@ -481,12 +492,19 @@ while ($true) {
         triggerToggle();
       } else if (line.startsWith('RECT:')) {
         const parts = line.slice(5).split(',').map(Number);
-        if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] - parts[0] >= 640 && parts[3] - parts[1] >= 400) {
-          lolRect = screen.screenToDipRect(null, { x: parts[0], y: parts[1], width: parts[2] - parts[0], height: parts[3] - parts[1] });
-          if (mode === 'compact' && alive(compactWin)) placeCompact(compactWin);
+        if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] - parts[0] >= 640 && parts[3] - parts[1] >= 400 && parts[0] > -10000) {
+          try {
+            lolRect = screen.screenToDipRect(null, { x: parts[0], y: parts[1], width: parts[2] - parts[0], height: parts[3] - parts[1] });
+            if (mode === 'compact' && alive(compactWin)) placeCompact(compactWin);
+          } catch {
+            /* usa pantalla principal */
+          }
         }
       } else if (line === 'FOCUS:0' || line === 'FOCUS:1') {
         const next = line === 'FOCUS:1';
+        // Si el propio panel del overlay o el marcador en modo arrastre tiene el foco, no se cierra solo.
+        if (!next && ((alive(panelWin) && panelWin.isFocused()) || (compactMoving && alive(compactWin) && compactWin.isFocused()))) continue;
+        if (!next && mode === 'panel' && Date.now() - panelOpenedAt < 900) continue;
         if (next === lolFocused) continue;
         lolFocused = next;
         if (!next) setMode('hidden');

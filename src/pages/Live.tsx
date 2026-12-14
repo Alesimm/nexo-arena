@@ -7,6 +7,7 @@ import { useChampions, type Champ } from '../data/ddragon';
 import { focusMainWindow, pushOverlayConfig, resetOverlayPos, setCompactMove, setOverlayMode, useDesktop } from '../desktop';
 import { saveSettings, useApp } from '../store/store';
 import { Avatar, playerName, WinBar } from '../ui/bits';
+import { AugmentAdvisor } from '../ui/AugmentAdvisor';
 import { BlitzBuildBoard } from '../ui/BlitzBuildBoard';
 import { Btn, cx, Empty, navigate, Panel, Segmented, Switch } from '../ui/kit';
 import { LiveBanner } from '../ui/LiveBanner';
@@ -237,6 +238,9 @@ export function LivePage() {
           currentCs={focusRow.p.cs}
         />
       )}
+      {focusRow?.champ && (mapId === 12 || (view.live.gameMode && view.live.gameMode !== 'CLASSIC')) && (
+        <AugmentAdvisor champ={focusRow.champ} version={view.version} />
+      )}
       <div className="grid-2 wide-left">
         <Panel title="Objetivos">
           <ObjectiveFeed live={view.live} myTeam={view.myTeam} hasMe={Boolean(view.me)} />
@@ -293,7 +297,7 @@ const CORNER_ICON: Record<OverlayCorner, string> = {
 export function OverlayPage({ mode }: { mode: string }) {
   const app = useApp();
   const { bridge, view } = useLive();
-  const [tab, setTab] = useState<'scout' | 'match' | 'assist' | 'group'>('scout');
+  const [tab, setTab] = useState<'scout' | 'match' | 'assist' | 'augments' | 'group'>('scout');
   const [showOpts, setShowOpts] = useState(false);
   const [scouts, setScouts] = useState<Record<string, RiotAccountScout>>({});
   const [scouting, setScouting] = useState(false);
@@ -406,6 +410,9 @@ export function OverlayPage({ mode }: { mode: string }) {
           <button type="button" className={cx(tab === 'assist' && 'on')} onClick={() => setTab('assist')}>
             Build
           </button>
+          <button type="button" className={cx(tab === 'augments' && 'on')} onClick={() => setTab('augments')}>
+            Aumentos
+          </button>
           <button type="button" className={cx(tab === 'group' && 'on')} onClick={() => setTab('group')}>
             Grupo
           </button>
@@ -462,6 +469,15 @@ export function OverlayPage({ mode }: { mode: string }) {
       <div className="ov-body">
         {tab === 'group' ? (
           <GroupTab />
+        ) : tab === 'augments' ? (
+          focusRow?.champ ? (
+            <AugmentAdvisor champ={focusRow.champ} version={view?.version ?? null} compact />
+          ) : (
+            <div className="live-wait">
+              <h2>Aumentos en espera</h2>
+              <p>Al entrar en ARAM Caos o Arena podrás comparar aquí los 3 aumentos que te salgan en pantalla.</p>
+            </div>
+          )
         ) : tab === 'assist' ? (
           focusRow?.champ ? (
             <BlitzBuildBoard

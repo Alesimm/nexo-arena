@@ -221,22 +221,54 @@ export function parseOpggTierList(text) {
 }
 
 /**
- * Parsea aumentos de ARAM Caos (Mayhem) de OP.GG MCP (lol_list_aram_augments).
+ * Parsea aumentos de ARAM Caos (Mayhem) / modos especiales de OP.GG MCP (lol_list_aram_augments).
  */
-export function parseOpggAramAugments(text) {
+export function parseOpggAramAugments(text, limit = 80) {
   if (typeof text !== 'string' || !text.includes('LolListAramAugments(')) return [];
   const body = text.slice(text.indexOf('LolListAramAugments('));
   return [...body.matchAll(/Augment\((\d+),"([^"]+)","((?:\\.|[^"\\])*)",(\d+),([0-9.]+),([0-9.]+)\)/g)]
-    .map((m) => ({
-      id: Number(m[1]),
-      name: m[2],
-      desc: m[3].replace(/<[^>]+>/g, '').replace(/\\"/g, '"').trim(),
-      tier: Number(m[4]) || 3,
-      performance: Number(m[5]) || 0,
-      popular: Number(m[6]) || 0,
-    }))
+    .map((m) => {
+      const performance = Number(m[5]) || 0;
+      const rarity = Number(m[4]) || 1;
+      const tier = performance >= 80 ? 1 : performance >= 65 ? 2 : performance >= 50 ? 3 : performance >= 38 ? 4 : 5;
+      return {
+        id: Number(m[1]),
+        name: m[2],
+        desc: m[3].replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\\"/g, '"').replace(/\s+/g, ' ').trim(),
+        rarity,
+        tier,
+        performance,
+        popular: Number(m[6]) || 0,
+      };
+    })
     .sort((a, b) => b.performance - a.performance)
-    .slice(0, 8);
+    .slice(0, limit);
+}
+
+async function fetchOpggAugmentsBilingual(championKey) {
+  const id = Number(championKey);
+  if (!id || id <= 0) return [];
+  const callLang = (lang) =>
+    fetch('https://mcp-api.op.gg/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'lol_list_aram_augments', arguments: { champion_id: id, lang, client_app: 'NexoArena/0.9.14' } },
+      }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => j?.result?.content?.[0]?.text ?? null)
+      .catch(() => null);
+
+  const [esText, enText] = await Promise.all([callLang('es_ES'), callLang('en_US')]);
+  const esList = parseOpggAramAugments(esText, 120);
+  const enList = parseOpggAramAugments(enText, 120);
+  const enById = new Map(enList.map((a) => [a.id, a.name]));
+  const base = esList.length ? esList : enList;
+  return base.map((a) => ({ ...a, nameEn: enById.get(a.id) ?? a.name }));
 }
 
 /**
@@ -400,7 +432,7 @@ async function fetchOpggBuild(championId, position, mode, championKey = null, pr
   const masterParsed = parseOpggAnalysis(masterText);
   const sameCore = masterParsed?.core && parsed.core && masterParsed.core.ids.join(',') === parsed.core.ids.join(',');
   const altCore = masterParsed?.core && !sameCore ? { core: masterParsed.core, boots: masterParsed.boots } : null;
-  const augments = parseOpggAramAugments(augText);
+  const augments = parseOpggAramAugments(augText, 12);
   return {
     ...parsed,
     ...(altCore ? { altCore } : {}),
@@ -1205,6 +1237,21 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
         }),
       );
       return { status: 200, body: { mode, results } };
+    }
+    if (pathname === '/bridge/meta/augments') {
+      const champKey = (searchParams.get('championKey') ?? '').trim();
+      if (!champKey) return { status: 400, body: { error: 'Falta el championKey.' } };
+      const key = `aug:${champKey}`;
+      const hit = buildCache.get(key);
+      if (hit && Date.now() - hit.at < 30 * 60_000) return { status: 200, body: { augments: hit.data } };
+      try {
+        const augments = await fetchOpggAugmentsBilingual(champKey);
+        if (buildCache.size >= 160) buildCache.delete(buildCache.keys().next().value);
+        buildCache.set(key, { at: Date.now(), data: augments });
+        return { status: 200, body: { augments } };
+      } catch {
+        return { status: 502, body: { error: 'No se pudieron consultar los aumentos.' } };
+      }
     }
     if (pathname === '/bridge/meta/build') {
       const champ = (searchParams.get('champion') ?? '').trim();

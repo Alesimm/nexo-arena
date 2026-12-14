@@ -3,6 +3,7 @@ import { fetchOpggBuild, type OpggBuildData } from '../bridge/client';
 import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, teamComposition, type BuildPlan, type BuildVariant } from '../core/builds';
 import { img, loadAbilities, useChampions, type Champ, type ChampAbility } from '../data/ddragon';
 import { RUNE_ICON, SPELL_BY_KEY, useMetaData, type MetaItem } from '../data/meta';
+import { AugmentAdvisor } from './AugmentAdvisor';
 import { cx } from './kit';
 
 export function tierBadge(tier?: number | null): { label: string; cls: string } {
@@ -51,6 +52,7 @@ export function BlitzBuildBoard({
   const [sortTab, setSortTab] = useState<'best' | 'wr' | 'common'>('best');
   const [opgg, setOpgg] = useState<OpggBuildData | null>(null);
   const [loadingOpgg, setLoadingOpgg] = useState(true);
+  const [showAugAdvisor, setShowAugAdvisor] = useState(false);
   const [abilities, setAbilities] = useState<ChampAbility[] | null>(null);
   const version = champs?.version ?? null;
 
@@ -316,24 +318,6 @@ export function BlitzBuildBoard({
             </div>
           )}
 
-          {opgg?.counters && opgg.counters.length > 0 && (
-            <div className="blitz-box">
-              <div className="blitz-sec-label">Counters difíciles</div>
-              <div className="row gap-s wrap">
-                {opgg.counters.slice(0, 4).map((c) => {
-                  const ch = champs?.byKey[c.championId];
-                  return (
-                    <span key={c.championId} className="meta-pill" title={`${c.play} partidas · ${Math.round(c.winRate * 100)}% WR`}>
-                      {ch && <img src={img.square(version, ch.id)} width={20} height={20} alt={c.name} />}
-                      <small>{c.name}</small>
-                      <b style={{ fontSize: 11, color: '#fca5a5' }}>{Math.round(c.winRate * 100)}%</b>
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {(runeRec || useOpggRunes) && (
             <div className="blitz-box">
               <div className="blitz-sec-label">Runas y hechizos</div>
@@ -362,50 +346,6 @@ export function BlitzBuildBoard({
                     </span>
                   ))}
                 </div>
-              )}
-            </div>
-          )}
-
-          {csGoal && (
-            <div className="blitz-box">
-              <div className="blitz-sec-label">Objetivo de CS / min</div>
-              <div className="row between center-y">
-                <strong>
-                  {csGoal.current.toFixed(1)} / {csGoal.target.toFixed(1)}
-                </strong>
-                <span className={cx('scout-tag', csGoal.status === 'ahead' ? 'good' : csGoal.status === 'behind' ? 'warn' : 'info')}>
-                  {csGoal.diff >= 0 ? `+${csGoal.diff.toFixed(1)}` : csGoal.diff.toFixed(1)}/min
-                </span>
-              </div>
-            </div>
-          )}
-
-          {tips.length > 0 && (
-            <div className="blitz-box">
-              <div className="blitz-sec-label">Counters y amenazas</div>
-              <ul className="assist-tips">
-                {tips.map((t) => (
-                  <li key={t.label}>
-                    <span className={cx('scout-tag', t.tone)}>{t.label}</span>
-                    <small className="muted">{t.detail}</small>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {(enemyChamps.length > 0 || allyChamps.length >= 2) && (
-            <div className="blitz-box">
-              <div className="blitz-sec-label">Balance AD / AP</div>
-              {allyChamps.length >= 2 && (
-                <small className="muted">
-                  Tu equipo: {allyComp.adPct}% AD · {allyComp.apPct}% AP
-                </small>
-              )}
-              {enemyChamps.length > 0 && (
-                <small className="muted">
-                  Rivales: {enemyComp.label} ({enemyComp.adPct}% AD · {enemyComp.apPct}% AP · {enemyComp.tankCount} tanque{enemyComp.tankCount === 1 ? '' : 's'})
-                </small>
               )}
             </div>
           )}
@@ -463,23 +403,32 @@ export function BlitzBuildBoard({
             </div>
           )}
 
-          {opgg?.augments && opgg.augments.length > 0 && (
+          {(opgg?.augments?.length || mapId === 12) && (
             <div className="blitz-row">
-              <span className="blitz-sec-label">Mejores Aumentos (ARAM Caos)</span>
-              <div className="aug-grid">
-                {opgg.augments.slice(0, 6).map((aug) => {
-                  const tb = tierBadge(aug.tier);
-                  return (
-                    <div key={aug.id} className="aug-card" title={aug.desc}>
-                      <div className="row between center-y">
-                        <strong>{aug.name}</strong>
-                        <span className={cx('tier-pill', tb.cls)}>{tb.label}</span>
-                      </div>
-                      <small className="muted">{aug.desc}</small>
-                    </div>
-                  );
-                })}
+              <div className="row between center-y">
+                <span className="blitz-sec-label">Mejores Aumentos (ARAM Caos / Modos especiales)</span>
+                <button type="button" className="btn ghost small" onClick={() => setShowAugAdvisor((v) => !v)}>
+                  {showAugAdvisor ? 'Ocultar comparador' : 'Comparar 3 aumentos'}
+                </button>
               </div>
+              {showAugAdvisor ? (
+                <AugmentAdvisor champ={champ} version={version} compact />
+              ) : opgg?.augments && opgg.augments.length > 0 ? (
+                <div className="aug-grid">
+                  {opgg.augments.slice(0, 6).map((aug) => {
+                    const tb = tierBadge(aug.tier);
+                    return (
+                      <div key={aug.id} className="aug-card" title={aug.desc}>
+                        <div className="row between center-y">
+                          <strong>{aug.name}</strong>
+                          <span className={cx('tier-pill', tb.cls)}>{tb.label}</span>
+                        </div>
+                        <small className="muted">{aug.desc}</small>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
           )}
 
@@ -528,6 +477,69 @@ export function BlitzBuildBoard({
               )}
             </div>
           </div>
+
+          {((opgg?.counters?.length ?? 0) > 0 || tips.length > 0 || csGoal || enemyChamps.length > 0 || allyChamps.length >= 2) && (
+            <div className="blitz-insights-grid">
+              {((opgg?.counters?.length ?? 0) > 0 || tips.length > 0) && (
+                <div className="blitz-box">
+                  <div className="blitz-sec-label">Counters y lectura de partida</div>
+                  {opgg?.counters && opgg.counters.length > 0 && (
+                    <div className="row gap-s wrap">
+                      {opgg.counters.slice(0, 4).map((c) => {
+                        const ch = champs?.byKey[c.championId];
+                        return (
+                          <span key={c.championId} className="meta-pill" title={`${c.play} partidas · ${Math.round(c.winRate * 100)}% WR`}>
+                            {ch && <img src={img.square(version, ch.id)} width={20} height={20} alt={c.name} />}
+                            <small>{c.name}</small>
+                            <b style={{ fontSize: 11, color: '#fca5a5' }}>{Math.round(c.winRate * 100)}%</b>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {tips.length > 0 && (
+                    <ul className="assist-tips">
+                      {tips.map((t) => (
+                        <li key={t.label}>
+                          <span className={cx('scout-tag', t.tone)}>{t.label}</span>
+                          <small className="muted">{t.detail}</small>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {(csGoal || enemyChamps.length > 0 || allyChamps.length >= 2) && (
+                <div className="blitz-box">
+                  <div className="blitz-sec-label">Ritmo y composición</div>
+                  {csGoal && (
+                    <div className="row between center-y" style={{ gap: 10 }}>
+                      <span className="muted">Objetivo CS/min:</span>
+                      <span className="row gap-s center-y">
+                        <strong>
+                          {csGoal.current.toFixed(1)} / {csGoal.target.toFixed(1)}
+                        </strong>
+                        <span className={cx('scout-tag', csGoal.status === 'ahead' ? 'good' : csGoal.status === 'behind' ? 'warn' : 'info')}>
+                          {csGoal.diff >= 0 ? `+${csGoal.diff.toFixed(1)}` : csGoal.diff.toFixed(1)}/min
+                        </span>
+                      </span>
+                    </div>
+                  )}
+                  {allyChamps.length >= 2 && (
+                    <small className="muted">
+                      <strong>Tu equipo:</strong> {allyComp.adPct}% AD · {allyComp.apPct}% AP
+                    </small>
+                  )}
+                  {enemyChamps.length > 0 && (
+                    <small className="muted">
+                      <strong>Rivales:</strong> {enemyComp.label} ({enemyComp.adPct}% AD · {enemyComp.apPct}% AP · {enemyComp.tankCount} tanque{enemyComp.tankCount === 1 ? '' : 's'})
+                    </small>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </section>

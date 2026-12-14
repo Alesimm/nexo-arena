@@ -289,7 +289,9 @@ export interface LcuMatchItem {
 export interface OpggAramAugment {
   id: number;
   name: string;
+  nameEn?: string;
   desc: string;
+  rarity?: number;
   tier: number;
   performance: number;
   popular: number;
@@ -328,6 +330,17 @@ export interface OpggBuildData {
   counters: { championId: string; name: string; play: number; win: number; winRate: number }[];
   proBuilds?: OpggProBuild[];
   augments?: OpggAramAugment[];
+}
+
+export async function fetchOpggAugments(championKey: string): Promise<OpggAramAugment[]> {
+  try {
+    const res = await fetch(`/bridge/meta/augments?championKey=${encodeURIComponent(championKey)}`);
+    if (!res.ok) return [];
+    const body = (await res.json()) as { augments?: OpggAramAugment[] };
+    return body.augments ?? [];
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchOpggBuild(champion: string, position: string, mode: string, championKey?: string): Promise<OpggBuildData | null> {
