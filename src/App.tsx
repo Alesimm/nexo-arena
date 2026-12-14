@@ -72,10 +72,16 @@ function page(route: string[]): ReactNode {
 function ClientStatus() {
   const bridge = useBridge();
   if (!bridge) return null;
-  const { lcu, live } = bridge;
-  const label = live ? `${bridge.demo ? 'Simulación' : 'En partida'} · ${clock(live.gameTime)}` : lcu.connected ? (lcu.me || PHASE_LABEL[lcu.phase] || 'LoL conectado') : 'LoL cerrado';
+  const { lcu, live, champSelect } = bridge;
+  const label = live
+    ? `${bridge.demo ? 'Simulación' : 'En partida'} · ${clock(live.gameTime)}`
+    : champSelect
+      ? `Selección · ${champSelect.timeLeftSec}s`
+      : lcu.connected
+        ? lcu.me || PHASE_LABEL[lcu.phase] || 'LoL conectado'
+        : 'LoL cerrado';
   return (
-    <a href="#/vivo" className={cx('top-status', live ? 'live' : lcu.connected && 'on')} title={lcu.connected ? `Cliente conectado · ${PHASE_LABEL[lcu.phase] ?? lcu.phase}` : 'Se detecta al abrir LoL'}>
+    <a href="#/vivo" className={cx('top-status', (live || champSelect) ? 'live' : lcu.connected && 'on')} title={lcu.connected ? `Cliente conectado · ${PHASE_LABEL[lcu.phase] ?? lcu.phase}` : 'Se detecta al abrir LoL'}>
       <i aria-hidden="true" />
       <span>{label}</span>
     </a>
@@ -107,14 +113,17 @@ function Shell({ route }: { route: string[] }) {
     if (hasDesktop) void pushTrayConfig(closeToTray);
   }, [hasDesktop, closeToTray]);
 
-  // Al entrar a selección de campeones o cargar partida real, se pasa solo a En vivo.
+  // Al entrar a selección de campeones o al cargar partida real, se pasa solo a En vivo.
   const inGame = Boolean(bridge?.live) && !bridge?.demo;
   const inChampSelect = Boolean(bridge?.champSelect) && !inGame;
-  const wasLiveOrCs = useRef(inGame || inChampSelect);
+  const wasInGame = useRef(inGame);
+  const wasInCs = useRef(inChampSelect);
   useEffect(() => {
-    const active = inGame || inChampSelect;
-    if (active && !wasLiveOrCs.current && autoOpenLive) navigate('vivo');
-    wasLiveOrCs.current = active;
+    const enteredGame = inGame && !wasInGame.current;
+    const enteredCs = inChampSelect && !wasInCs.current;
+    if ((enteredGame || enteredCs) && autoOpenLive) navigate('vivo');
+    wasInGame.current = inGame;
+    wasInCs.current = inChampSelect;
   }, [inGame, inChampSelect, autoOpenLive]);
 
   return (

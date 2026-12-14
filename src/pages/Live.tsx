@@ -29,6 +29,7 @@ export function LivePage() {
   const [scoutMsg, setScoutMsg] = useState<string | null>(null);
   const [liveLayout, setLiveLayout] = useState<'poro' | 'cards' | 'board'>('poro');
   const [csTab, setCsTab] = useState<'picks' | 'lobby' | 'build'>('picks');
+  const [showPrePicks, setShowPrePicks] = useState(false);
   const { data: allChamps } = useChampions();
 
   const runScout = (players: { riotId: string; championKey?: string; puuid?: string }[]) => {
@@ -147,12 +148,14 @@ export function LivePage() {
               : 'Cuando el cliente esté abierto en este PC, la app lo detecta sola. No hace falta configurar nada.'}
           </p>
           <div className="row gap wrap center">
-            <Btn kind="primary" onClick={() => setDemo(true)}>
-              Ver una partida simulada
+            <Btn kind="primary" onClick={() => setShowPrePicks((v) => !v)}>
+              {showPrePicks ? 'Ocultar recomendador de picks' : '✨ Recomendador de picks (mi cuenta y línea)'}
             </Btn>
+            <Btn onClick={() => setDemo(true)}>Ver una partida simulada</Btn>
             <Btn onClick={() => navigate('ajustes/overlay')}>Configurar el overlay</Btn>
           </div>
         </section>
+        {showPrePicks && <ChampSuggestions />}
         <div className="grid-3">
           <Panel title="Marcador línea a línea">
             <p className="muted">Cada jugador frente a su rival: KDA, súbditos por minuto, objetos y la diferencia de oro entre ambos.</p>

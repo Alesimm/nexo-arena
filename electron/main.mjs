@@ -40,6 +40,7 @@ let closeToTray = true;
 /** 'hidden' | 'compact' (mini marcador, no recibe clics) | 'panel' (panel completo, interactivo) */
 let mode = 'hidden';
 let inGame = false;
+let inChampSelect = false;
 let lolFocused = false;
 let lolRect = null;
 let shortcutOk = false;
@@ -86,7 +87,7 @@ function showMainWindow(routeHash = null) {
 
 function updateTrayMenu() {
   if (!tray) return;
-  const statusText = inGame ? 'LoL: En partida' : 'LoL: Esperando en segundo plano';
+  const statusText = inGame ? 'LoL: En partida' : inChampSelect ? 'LoL: En selección de campeones' : 'LoL: Esperando en segundo plano';
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Abrir Nexo Arena', click: () => showMainWindow() },
@@ -680,6 +681,11 @@ if (!app.requestSingleInstanceLock()) {
     setInterval(async () => {
       const state = (await bridge.request({ pathname: '/bridge/state' })).body;
       const now = Boolean(state.live) && !state.demo;
+      const nowCs = Boolean(state.champSelect) && !now;
+      if (nowCs !== inChampSelect) {
+        inChampSelect = nowCs;
+        updateTrayMenu();
+      }
       if (now === inGame) return;
       inGame = now;
       updateTrayMenu();

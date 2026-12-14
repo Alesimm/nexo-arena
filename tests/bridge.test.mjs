@@ -344,7 +344,8 @@ describe('selección de campeones (ChampSelect LCU) y diagnóstico', () => {
       },
       {
         gameData: {
-          isCustomGame: true,
+          isCustomGame: false,
+          queue: { id: 420, gameMode: 'CLASSIC' },
           teamOne: [
             { puuid: 'p1', riotIdGameName: 'Kaiser', riotIdTagLine: 'LAS' },
             { puuid: 'p2', riotIdGameName: 'Lunita', riotIdTagLine: 'LAS' },
@@ -355,11 +356,18 @@ describe('selección de campeones (ChampSelect LCU) y diagnóstico', () => {
     );
     expect(cs).toMatchObject({
       isCustom: true,
+      queueId: 420,
+      queueName: 'Personalizada',
       phase: 'BAN_PICK',
       timeLeftSec: 25,
       localCellId: 0,
       bans: { myTeam: ['157'], theirTeam: ['238'] },
     });
+    const rankedCs = parseChampSelect(
+      { isCustomGame: false, localPlayerCellId: 0, myTeam: [{ cellId: 0, championId: 122, assignedPosition: 'top' }], theirTeam: [] },
+      { gameData: { isCustomGame: false, queue: { id: 420, gameMode: 'CLASSIC' } } },
+    );
+    expect(rankedCs).toMatchObject({ isCustom: false, queueId: 420, queueName: 'Solo/Dúo' });
     expect(cs.myTeam[0]).toMatchObject({ riotId: 'Kaiser#LAS', championKey: '122', completed: true, position: 'TOP' });
     expect(cs.myTeam[1]).toMatchObject({ riotId: 'Lunita#LAS', championKey: '103', completed: false, position: 'MIDDLE' });
     expect(cs.theirTeam[0]).toMatchObject({ riotId: 'ElTanque#LAS', championKey: '86' });

@@ -9,8 +9,27 @@ export function LiveBanner({ action }: { action?: boolean }) {
   const bridge = useBridge();
   const app = useApp();
   if (!bridge) return null;
-  const { lcu, live, result } = bridge;
+  const { lcu, live, champSelect, result } = bridge;
   const fresh = result && Date.now() - result.at < 6 * 3600_000 && !app.games.some((g) => g.externalId && g.externalId === result.gameId);
+
+  if (!live && champSelect) {
+    return (
+      <div className="live-banner on">
+        <span className="pulse" aria-hidden="true" />
+        <div>
+          <strong>Selección de campeones en curso{champSelect.queueName ? ` · ${champSelect.queueName}` : ''}</strong>
+          <span>
+            {champSelect.timeLeftSec}s restantes · Recomendaciones de pick según tu línea, modo y cuenta listas.
+          </span>
+        </div>
+        {action && (
+          <Btn kind="primary" small onClick={() => navigate('vivo')}>
+            Ver picks recomendados
+          </Btn>
+        )}
+      </div>
+    );
+  }
 
   if (live) {
     const myTeam = live.players.find((p) => live.me && p.riotId === live.me)?.team === 200 ? 200 : 100;

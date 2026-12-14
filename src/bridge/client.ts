@@ -148,7 +148,8 @@ let generation = 0;
 async function loop(mine: number) {
   await poll();
   if (mine !== generation) return;
-  timer = window.setTimeout(() => loop(mine), snapshot?.live ? 1000 : document.hidden ? 5000 : 3000);
+  const active = Boolean(snapshot?.live || snapshot?.champSelect);
+  timer = window.setTimeout(() => loop(mine), active ? 1000 : document.hidden ? 3000 : 2000);
 }
 
 function subscribe(cb: () => void) {

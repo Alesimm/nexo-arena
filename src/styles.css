@@ -1014,7 +1014,9 @@ html[data-font='lg'] body { font-size: 15.5px; }
 .csug-favs { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
 .csug-favs p { margin: 2px 0 0; font-size: 12px; }
 .csug-fav-strip { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
-.csug-fav-btn { padding: 0; border-radius: 8px; border: 1px solid var(--border-strong); background: none; overflow: hidden; transition: transform .12s, border-color .12s; }
+.csug-fav-btn { position: relative; padding: 0; border-radius: 8px; border: 1px solid var(--border-strong); background: none; overflow: hidden; transition: transform .12s, border-color .12s; }
+.csug-fav-wr { position: absolute; right: 0; bottom: 0; left: 0; font-style: normal; font-size: 9.5px; font-weight: 800; line-height: 1.3; text-align: center; background: rgba(11, 13, 19, .86); color: #e2e8f0; }
+.csug-fav-wr.good { color: #34d399; }
 .csug-fav-btn:hover { transform: translateY(-2px); border-color: var(--accent-hover); }
 .csug-fav-btn img { display: block; }
 .csug-sugs-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

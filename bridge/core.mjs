@@ -16,6 +16,32 @@ import { demoClock, demoGame } from './demo.mjs';
 
 const IN_GAME = new Set(['GameStart', 'InProgress', 'Reconnect']);
 const POST_GAME = new Set(['WaitingForStats', 'PreEndOfGame', 'EndOfGame']);
+const QUEUE_LABEL = {
+  400: 'Normal',
+  420: 'Solo/Dúo',
+  430: 'Normal',
+  440: 'Flexible',
+  450: 'ARAM',
+  480: 'Rápida',
+  490: 'Rápida',
+  900: 'ARURF',
+  1700: 'Arena',
+  1900: 'URF',
+  2300: 'ARAM Caos',
+  2400: 'ARAM Caos',
+};
+
+function resolveQueueName(qid, isCustom, gMode, desc = '') {
+  if (isCustom) return 'Personalizada';
+  if (qid != null && QUEUE_LABEL[qid]) return QUEUE_LABEL[qid];
+  const upDesc = String(desc || '').toUpperCase();
+  const upMode = String(gMode || '').toUpperCase();
+  if (upDesc.includes('CAOS') || upDesc.includes('MAYHEM')) return 'ARAM Caos';
+  if (upMode === 'CHERRY' || upDesc.includes('ARENA')) return 'Arena';
+  if (upMode === 'ARAM' || upMode === 'KIWI' || upDesc.includes('ARAM')) return 'ARAM';
+  if (upMode === 'URF' || upMode === 'ULTBOOK') return upMode;
+  return null;
+}
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const riotIdOf = (name, tag) => (name ? (tag ? `${name}#${tag}` : String(name)) : '');
@@ -101,16 +127,18 @@ export function parseChampSelect(cs, session = null) {
       }
     }
   }
+  const isCustom = Boolean(cs.isCustomGame ?? gd?.isCustomGame);
   const qid = num(gd?.queue?.id) ?? null;
   const gMode = typeof gd?.queue?.gameMode === 'string' && gd.queue.gameMode ? gd.queue.gameMode : cs.benchEnabled ? 'ARAM' : 'CLASSIC';
+  const qDesc = gd?.queue?.description ?? gd?.queue?.name ?? '';
   const benchChampions = Array.isArray(cs.benchChampions) ? cs.benchChampions.map((b) => num(b?.championId)).filter((x) => x && x > 0).map(String) : [];
   return {
-    isCustom: Boolean(cs.isCustomGame ?? gd?.isCustomGame),
+    isCustom,
     phase: typeof cs.timer?.phase === 'string' ? cs.timer.phase : 'PLANNING',
     timeLeftSec: Math.max(0, Math.ceil((num(cs.timer?.adjustedTimeLeftInPhase) ?? 0) / 1000)),
     localCellId: num(cs.localPlayerCellId) ?? null,
     queueId: qid,
-    queueName: qid != null ? (QUEUE_LABEL[qid] ?? (gMode === 'ARAM' ? 'ARAM' : null)) : gMode === 'ARAM' ? 'ARAM' : null,
+    queueName: resolveQueueName(qid, isCustom, gMode, qDesc) ?? (cs.benchEnabled ? 'ARAM' : null),
     gameMode: gMode,
     benchEnabled: Boolean(cs.benchEnabled),
     benchChampions,
@@ -1024,6 +1052,7 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
   let lastGame = null; // { gameId, isCustom, lastLive, historyTries }
   let busy = false;
   let lastPolledAt = 0;
+  let demoStartedAt = null;
 
   async function tick() {
     if (busy) return;
@@ -1062,23 +1091,7 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
           state.lcu.isCustom = Boolean(gd.isCustomGame);
           state.lcu.gameId = gd.gameId ? String(gd.gameId) : state.lcu.gameId;
           state.lcu.queueId = num(gd.queue?.id) ?? state.lcu.queueId;
-          const qid = state.lcu.queueId;
-          state.lcu.queueName =
-            state.lcu.isCustom
-              ? 'Personalizada'
-              : qid === 420
-                ? 'Solo/Dúo'
-                : qid === 440
-                  ? 'Flexible'
-                  : qid === 450
-                    ? 'ARAM'
-                    : qid === 1700
-                      ? 'Arena'
-                      : qid === 480 || qid === 490
-                        ? 'Rápida'
-                        : qid === 400 || qid === 430
-                          ? 'Normal'
-                          : null;
+          state.lcu.queueName = resolveQueueName(state.lcu.queueId, state.lcu.isCustom, gd.queue?.gameMode, gd.queue?.description ?? gd.queue?.name);
           for (const team of [gd.teamOne, gd.teamTwo]) {
             for (const p of Array.isArray(team) ? team : []) {
               const rid = riotIdOf(p?.riotIdGameName ?? p?.summonerName, p?.riotIdTagLine);
@@ -1094,9 +1107,10 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
         }
       }
 
-      if (connected && phase === 'ChampSelect') {
+      if (connected && (phase === 'ChampSelect' || phase === 'Planning')) {
         const cs = await local.lcu('/lol-champ-select/v1/session');
         state.champSelect = cs.status === 200 ? parseChampSelect(cs.json, sessionJson) : null;
+        if (state.champSelect) demoStartedAt = null;
       } else {
         state.champSelect = null;
       }
@@ -1107,6 +1121,7 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
         const parsed = live.status === 200 ? parseLive(live.json) : null;
         state.live = parsed;
         if (parsed) {
+          demoStartedAt = null;
           diagnostics.liveLastOkAt = Date.now();
           lastGame ??= { gameId: null, isCustom: false, lastLive: null, historyTries: 0 };
           lastGame.lastLive = parsed;
@@ -1167,20 +1182,23 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
   let stopped = false;
   const loop = async () => {
     if (stopped) return;
-    if (Date.now() - lastPolledAt < 15000) await tick().catch(() => {});
+    if (Date.now() - lastPolledAt < 15000) {
+      await tick().catch((err) => {
+        diagnostics.lastError = err?.message ?? String(err);
+      });
+    }
     if (stopped) return;
-    timer = setTimeout(loop, state.live ? 1000 : state.lcu.connected ? 2000 : 4000);
+    timer = setTimeout(loop, state.live || state.champSelect ? 1000 : state.lcu.connected ? 2000 : 4000);
     timer.unref?.();
   };
   timer = setTimeout(loop, 500);
   timer.unref?.();
 
   // Partida simulada para previsualizar el panel en vivo y el overlay.
-  let demoStartedAt = null;
   const snapshot = () => {
     const diag = { ...diagnostics, riotCacheSize: profileCache.size };
     const base = { ...state, demo: false, riotKey: Boolean(readEnvKey(root)), diagnostics: diag };
-    if (demoStartedAt == null || state.live) return base;
+    if (demoStartedAt == null || state.live || state.champSelect) return base;
     return { ...base, demo: true, live: parseLive(demoGame(demoClock(demoStartedAt))) };
   };
 
