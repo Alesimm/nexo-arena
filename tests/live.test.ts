@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, recommendItems, recommendMetaChampions, teamComposition } from '../src/core/builds';
-import { clock, csPerMin, fmtGold, goldLead, killShare, lanePairs, winChance } from '../src/core/live';
+import { classifyMatchWorth, clock, csPerMin, fmtGold, goldLead, killShare, lanePairs, winChance } from '../src/core/live';
 import { scoutPlayer } from '../src/core/scouting';
 import type { PlayerStats } from '../src/core/stats';
 import { defaultSettings, mergeSettings, type Player } from '../src/core/types';
@@ -210,5 +210,38 @@ describe('asistente de builds, composición y meta', () => {
     const tips = analyzeMatchup(jinx, aatrox, [aatrox], 11);
     expect(tips.some((t) => t.label.includes('Ventaja de rango'))).toBe(true);
     expect(tips.some((t) => t.label.includes('Alta curación'))).toBe(true);
+  });
+});
+
+describe('clasificación pública vs privada entre amigos', () => {
+  const reg = [{ riotId: 'Alex#LAS' }, { riotId: 'Kai#LAS' }, { riotId: 'Luna#LAS' }];
+
+  it('marca como válida una personalizada con al menos 2 amigos registrados', () => {
+    const res = classifyMatchWorth(
+      { isCustom: true, durationSec: 1250, players: [{ riotId: 'Alex#LAS' }, { riotId: 'Kai#LAS' }, { riotId: 'Invitado#LAS' }] },
+      reg,
+    );
+    expect(res.visibility).toBe('private');
+    expect(res.worthRecording).toBe(true);
+    expect(res.kind).toBe('private-friends');
+  });
+
+  it('descarta colas públicas (ARAM/SoloQ), partidas cortas, remakes y bots para el ranking privado', () => {
+    const pub = classifyMatchWorth({ isCustom: false, queueId: 2400, queueName: 'ARAM Caos', durationSec: 1140, players: [{ riotId: 'Alex#LAS' }, { riotId: 'Kai#LAS' }] }, reg);
+    expect(pub.visibility).toBe('public');
+    expect(pub.worthRecording).toBe(false);
+    expect(pub.kind).toBe('public');
+
+    const shortGame = classifyMatchWorth({ isCustom: true, durationSec: 95, players: [{ riotId: 'Alex#LAS' }, { riotId: 'Kai#LAS' }] }, reg);
+    expect(shortGame.worthRecording).toBe(false);
+    expect(shortGame.kind).toBe('short');
+
+    const remake = classifyMatchWorth({ isCustom: true, durationSec: 210, earlySurrender: true, players: [{ riotId: 'Alex#LAS' }, { riotId: 'Kai#LAS' }] }, reg);
+    expect(remake.worthRecording).toBe(false);
+    expect(remake.kind).toBe('remake');
+
+    const bots = classifyMatchWorth({ isCustom: true, durationSec: 900, players: [{ riotId: 'Alex#LAS' }, { riotId: 'Bot1', bot: true }] }, reg);
+    expect(bots.worthRecording).toBe(false);
+    expect(bots.kind).toBe('bots');
   });
 });

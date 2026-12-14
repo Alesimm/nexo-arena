@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby, parseOpggAnalysis, parseOpggAramAugments, parseOpggLeaderboard, parseOpggProMatch, parseOpggSummonerProfile, parseOpggSynergies, parseOpggTierList } from '../bridge/core.mjs';
+import { createBridge, matchOnScreenAugments, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby, parseOpggAnalysis, parseOpggAramAugments, parseOpggLeaderboard, parseOpggProMatch, parseOpggSummonerProfile, parseOpggSynergies, parseOpggTierList } from '../bridge/core.mjs';
 import { demoClock, demoGame } from '../bridge/demo.mjs';
 
 const eogBlock = {
@@ -288,9 +288,10 @@ describe('lectura de sala (lobby LCU)', () => {
         customSpectators: [{ riotIdGameName: 'Arbitro', riotIdTagLine: 'LAS', isBot: false }],
       },
     });
-    expect(parsed).toEqual({
+    expect(parsed).toMatchObject({
       isCustom: true,
       mapId: 11,
+      queueName: 'Personalizada',
       players: [
         { riotId: 'Kaiser#LAS', puuid: 'p1', team: 100, bot: false },
         { riotId: 'Lunita#LAS', puuid: 'p2', team: 200, bot: false },
@@ -501,5 +502,39 @@ describe('builds reales OP.GG MCP', () => {
 
     const pm = parseOpggProMatch('LolListSummonerMatches(Data([GameHistory("id1","2026-12-13T10:23:06+09:00",[Participant(Summoner("automatic world"),887,"BLUE","TOP",[3158,3157,4645,4633,3089],Stats(7,6,7,"WIN"))])]))', '887');
     expect(pm).toMatchObject({ championKey: '887', items: [3158, 3157, 4645, 4633, 3089], k: 7, d: 6, a: 7, win: true });
+
+    // Calibración D..S con atípicos sin muestra (pop=0, perf=170) + emparejamiento OCR bilingüe en pantalla
+    const mixedRaw = [
+      'LolListAramAugments("es_ES",8,Data([',
+      'Augment(1,"Destreza","Vel ataque",2,170.0,0.0),',
+      'Augment(2,"Mano del Barón","Poder adaptativo",3,92.5,0.12),',
+      'Augment(3,"Reina del baile","Celeridad",2,84.0,0.10),',
+      'Augment(4,"Algidez","Ralentiza",1,74.0,0.09),',
+      'Augment(5,"Omnialma","Alma dragón",3,65.0,0.08),',
+      'Augment(6,"Flujo débil","Poco útil",1,42.0,0.06)',
+      ']))',
+    ].join('');
+    const calibrated = parseOpggAramAugments(mixedRaw, 20);
+    const hand = calibrated.find((a) => a.id === 2);
+    const outlier = calibrated.find((a) => a.id === 1);
+    const weak = calibrated.find((a) => a.id === 6);
+    expect(hand?.tierLabel).toBe('S');
+    expect(outlier?.lowSample).toBe(true);
+    expect(outlier?.tier).toBeGreaterThanOrEqual(3); // Nunca S con pop=0
+    expect(weak?.tierLabel).toBe('D');
+
+    const withEn = calibrated.map((a) => ({ ...a, nameEn: a.id === 2 ? 'Hand of Baron' : a.id === 3 ? 'Dance Queen' : a.name }));
+    const ocrMatch = matchOnScreenAugments(
+      [
+        { cx: 0.25, cy: 0.41, text: 'Hand of Baron' },
+        { cx: 0.50, cy: 0.41, text: 'Reina del baile' },
+        { cx: 0.75, cy: 0.41, text: 'Destreza' },
+      ],
+      withEn,
+    );
+    expect(ocrMatch).not.toBeNull();
+    expect(ocrMatch?.cards).toHaveLength(3);
+    expect(ocrMatch?.cards[0]).toMatchObject({ tierLabel: 'S', bestPick: true });
+    expect(matchOnScreenAugments([{ cx: 0.25, cy: 0.41, text: 'Hand of Baron' }], withEn)).toBeNull();
   });
 });

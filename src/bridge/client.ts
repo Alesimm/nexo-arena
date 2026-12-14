@@ -56,6 +56,8 @@ export interface DetResult {
   gameId: string | null;
   source: 'eog' | 'history' | 'live';
   isCustom?: boolean;
+  queueId?: number | null;
+  queueName?: string | null;
   durationSec?: number;
   earlySurrender: boolean;
   winnerTeam: number;
@@ -73,6 +75,8 @@ export interface LobbyMember {
 export interface LobbyState {
   isCustom: boolean;
   mapId: number | null;
+  queueId?: number | null;
+  queueName?: string | null;
   players: LobbyMember[];
   spectators: LobbyMember[];
 }
@@ -342,6 +346,11 @@ export async function fetchOpggAugments(championKey: string): Promise<OpggAramAu
   } catch {
     return [];
   }
+}
+
+export async function dismissDetectedResult(): Promise<void> {
+  await fetch('/bridge/result/dismiss', { method: 'POST' }).catch(() => null);
+  await poll();
 }
 
 export async function fetchOpggBuild(champion: string, position: string, mode: string, championKey?: string): Promise<OpggBuildData | null> {

@@ -72,3 +72,115 @@ export function winChance(blueRatings: number[], redRatings: number[]): number |
   const avg = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length;
   return 1 / (1 + 10 ** ((avg(redRatings) - avg(blueRatings)) / 400));
 }
+
+export type MatchWorthKind = 'private-friends' | 'private-other' | 'public' | 'bots' | 'remake' | 'short';
+
+export interface MatchClassification {
+  kind: MatchWorthKind;
+  visibility: 'private' | 'public';
+  worthRecording: boolean;
+  label: string;
+  reason: string;
+  matchedFriends: number;
+  humanPlayers: number;
+}
+
+const COOP_QUEUE_IDS = new Set([830, 840, 850, 870, 880, 890, 2000]);
+const normRid = (s: string) => s.toLowerCase().replace(/\s+/g, '');
+
+/**
+ * Clasifica si una partida detectada (en vivo, sala o recién terminada) es pública o privada
+ * entre amigos, y si vale la pena registrarla en el ranking interno del grupo.
+ */
+export function classifyMatchWorth(
+  input: {
+    isCustom?: boolean;
+    queueId?: number | null;
+    queueName?: string | null;
+    durationSec?: number;
+    earlySurrender?: boolean;
+    players?: { riotId?: string; bot?: boolean }[];
+  },
+  registeredPlayers: { riotId?: string }[],
+): MatchClassification {
+  const players = Array.isArray(input.players) ? input.players : [];
+  const humans = players.filter((p) => !p.bot);
+  const botsCount = players.length - humans.length;
+  const regFull = new Set(registeredPlayers.map((p) => normRid(p.riotId ?? '')).filter(Boolean));
+  const regShort = new Set([...regFull].map((id) => id.split('#')[0]));
+
+  let matchedFriends = 0;
+  for (const h of humans) {
+    const id = normRid(h.riotId ?? '');
+    if (!id) continue;
+    if (regFull.has(id) || regShort.has(id.split('#')[0])) matchedFriends++;
+  }
+
+  const isCustom = Boolean(input.isCustom);
+  const isCoop = (input.queueId != null && COOP_QUEUE_IDS.has(input.queueId)) || input.queueName === 'Coop vs IA';
+
+  if (input.earlySurrender) {
+    return {
+      kind: 'remake',
+      visibility: isCustom ? 'private' : 'public',
+      worthRecording: false,
+      label: 'Remake temprano',
+      reason: 'Terminó por rendición anticipada; no cuenta para las estadísticas.',
+      matchedFriends,
+      humanPlayers: humans.length,
+    };
+  }
+  if (input.durationSec != null && input.durationSec < 180) {
+    return {
+      kind: 'short',
+      visibility: isCustom ? 'private' : 'public',
+      worthRecording: false,
+      label: 'Partida demasiado corta (< 3 min)',
+      reason: 'Dura menos de 3 minutos; probablemente fue una prueba o reinicio.',
+      matchedFriends,
+      humanPlayers: humans.length,
+    };
+  }
+  if (isCoop || (botsCount > 0 && humans.length <= 1)) {
+    return {
+      kind: 'bots',
+      visibility: isCustom ? 'private' : 'public',
+      worthRecording: false,
+      label: 'Contra bots / Práctica',
+      reason: 'Las partidas contra IA o de práctica no suman al ranking de amigos.',
+      matchedFriends,
+      humanPlayers: humans.length,
+    };
+  }
+  if (!isCustom) {
+    return {
+      kind: 'public',
+      visibility: 'public',
+      worthRecording: false,
+      label: input.queueName ? `Pública · ${input.queueName}` : 'Partida pública',
+      reason: 'Las colas públicas (Solo/Dúo, ARAM, Normales) solo cuentan para tu perfil personal, no para el grupo.',
+      matchedFriends,
+      humanPlayers: humans.length,
+    };
+  }
+  if (matchedFriends >= 2 && humans.length >= 2) {
+    return {
+      kind: 'private-friends',
+      visibility: 'private',
+      worthRecording: true,
+      label: `Privada entre amigos · ${matchedFriends} del grupo`,
+      reason: 'Partida personalizada con amigos registrados; lista para guardar y ajustar puntos.',
+      matchedFriends,
+      humanPlayers: humans.length,
+    };
+  }
+  return {
+    kind: 'private-other',
+    visibility: 'private',
+    worthRecording: false,
+    label: humans.length <= 1 ? 'Personalizada en solitario' : 'Personalizada sin amigos registrados',
+    reason: 'Faltan al menos 2 jugadores registrados por su Riot ID para contar como partida del grupo.',
+    matchedFriends,
+    humanPlayers: humans.length,
+  };
+}

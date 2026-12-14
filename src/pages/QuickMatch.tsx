@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { sidesFromDetection, useBridge } from '../bridge/client';
+import { dismissDetectedResult, sidesFromDetection, useBridge } from '../bridge/client';
+import { classifyMatchWorth } from '../core/live';
 import { sample } from '../core/rng';
 import { assignRoles, generateTeams, sortByRole, type GenPlayer } from '../core/teams';
 import type { GameSide, PendingMatch, Player } from '../core/types';
@@ -8,7 +9,6 @@ import { useChampions } from '../data/ddragon';
 import { recordGame, setPending, useApp } from '../store/store';
 import { Avatar, Celebration, PlayerPicker, playerName, VsBoard } from '../ui/bits';
 import { Btn, Empty, navigate, Panel } from '../ui/kit';
-import { LiveBanner } from '../ui/LiveBanner';
 import { ResultDialog, type ResultInitial } from '../ui/ResultDialog';
 import { defaultSetup, TeamSetup, type SetupOptions } from '../ui/TeamSetup';
 
@@ -42,6 +42,13 @@ export function QuickMatchPage() {
     bridge?.result && Date.now() - bridge.result.at < 6 * 3600_000 && !app.games.some((g) => g.externalId && g.externalId === bridge.result!.gameId)
       ? bridge.result
       : null;
+  const resultClass = freshResult ? classifyMatchWorth(freshResult, app.players) : null;
+  const liveClass = bridge?.live && !bridge.demo
+    ? classifyMatchWorth({ isCustom: bridge.lcu.isCustom, queueId: bridge.lcu.queueId, queueName: bridge.lcu.queueName, players: bridge.live.players }, app.players)
+    : null;
+  const lobbyClass = bridge?.lobby
+    ? classifyMatchWorth({ isCustom: bridge.lobby.isCustom, queueId: bridge.lobby.queueId, queueName: bridge.lobby.queueName, players: bridge.lobby.players }, app.players)
+    : null;
 
   const generate = () => {
     try {
@@ -151,7 +158,6 @@ export function QuickMatchPage() {
             </Btn>
           </div>
         </header>
-        <LiveBanner />
         {error && <div className="notice warn">{error}</div>}
         <VsBoard sides={pending.sides} players={app.players} selected={swap} onPlayerClick={clickPlayer} />
         <p className="muted center-text">{swap ? 'Ahora pulsa al jugador con el que quieres intercambiarlo.' : 'Pulsa dos jugadores para intercambiarlos de sitio.'}</p>
@@ -191,40 +197,55 @@ export function QuickMatchPage() {
       <header className="page-head">
         <div>
           <h1>Partida personalizada</h1>
-          <p className="muted">Elige quién juega, la modalidad y deja que la plataforma arme los equipos y sortee los roles.</p>
+          <p className="muted">Solo partidas privadas entre amigos · Elige quién juega y la plataforma arma equipos y roles.</p>
         </div>
       </header>
-      <LiveBanner />
-      {bridge?.live && (
-        <div className="notice live">
+      {bridge?.live && !bridge.demo && liveClass && (
+        <div className={liveClass.worthRecording ? 'notice live' : 'notice'}>
           <div>
-            <strong>Hay una partida en curso en tu cliente</strong>
-            <span>Puedes montar los equipos tal y como están jugando ahora mismo.</span>
+            <strong>{liveClass.worthRecording ? 'Partida privada entre amigos en curso' : liveClass.label}</strong>
+            <span>{liveClass.worthRecording ? liveClass.reason : liveClass.reason}</span>
           </div>
-          <Btn kind="primary" small onClick={fromClient}>
-            Crear desde el cliente
-          </Btn>
+          {liveClass.visibility === 'private' ? (
+            <Btn kind="primary" small onClick={fromClient}>
+              Crear desde el cliente
+            </Btn>
+          ) : (
+            <Btn small kind="ghost" onClick={() => navigate('vivo')}>
+              Ir a En vivo
+            </Btn>
+          )}
         </div>
       )}
-      {!bridge?.live && freshResult && (
-        <div className="notice live">
+      {!bridge?.live && freshResult && resultClass && (
+        <div className={resultClass.worthRecording ? 'notice live' : 'notice'}>
           <div>
-            <strong>Partida recién terminada detectada</strong>
+            <strong>
+              {resultClass.worthRecording ? 'Partida privada entre amigos lista para registrar' : `Última partida omitida · ${resultClass.label}`}
+            </strong>
             <span>
               Ganó el lado {freshResult.winnerTeam === 100 ? 'azul' : 'rojo'}
-              {freshResult.durationSec ? ` · ${Math.round(freshResult.durationSec / 60)} min` : ''}. Regístrala con un clic.
+              {freshResult.durationSec ? ` · ${Math.round(freshResult.durationSec / 60)} min` : ''}
+              {resultClass.worthRecording ? ` · ${resultClass.matchedFriends} jugadores del grupo.` : ` — ${resultClass.reason}`}
             </span>
           </div>
-          <Btn kind="primary" small onClick={fromResult}>
-            Registrar partida detectada
-          </Btn>
+          <div className="row gap-s">
+            {resultClass.worthRecording && (
+              <Btn kind="primary" small onClick={fromResult}>
+                Registrar partida privada
+              </Btn>
+            )}
+            <Btn kind="ghost" small onClick={() => void dismissDetectedResult()}>
+              {resultClass.worthRecording ? 'Descartar' : 'Ocultar'}
+            </Btn>
+          </div>
         </div>
       )}
-      {!bridge?.live && !freshResult && bridge?.lobby?.isCustom && bridge.lobby.players.length >= 2 && (
-        <div className="notice">
+      {!bridge?.live && !freshResult && bridge?.lobby && lobbyClass && lobbyClass.visibility === 'private' && bridge.lobby.players.length >= 2 && (
+        <div className="notice live">
           <div>
-            <strong>Sala personalizada detectada ({bridge.lobby.players.length} jugadores)</strong>
-            <span>Puedes montar los equipos tal como están colocados en tu sala de LoL.</span>
+            <strong>{lobbyClass.label} ({bridge.lobby.players.length} en sala)</strong>
+            <span>Puedes montar los equipos tal como están colocados en tu sala privada de LoL.</span>
           </div>
           <Btn kind="primary" small onClick={fromLobby}>
             Importar equipos de la sala

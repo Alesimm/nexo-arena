@@ -25,8 +25,15 @@ const QUEUE_LABEL = {
   480: 'Rápida',
   490: 'Rápida',
   900: 'ARURF',
+  830: 'Coop vs IA',
+  840: 'Coop vs IA',
+  850: 'Coop vs IA',
+  870: 'Coop vs IA',
+  880: 'Coop vs IA',
+  890: 'Coop vs IA',
   1700: 'Arena',
   1900: 'URF',
+  2000: 'Tutorial',
   2300: 'ARAM Caos',
   2400: 'ARAM Caos',
 };
@@ -36,9 +43,10 @@ function resolveQueueName(qid, isCustom, gMode, desc = '') {
   if (qid != null && QUEUE_LABEL[qid]) return QUEUE_LABEL[qid];
   const upDesc = String(desc || '').toUpperCase();
   const upMode = String(gMode || '').toUpperCase();
-  if (upDesc.includes('CAOS') || upDesc.includes('MAYHEM')) return 'ARAM Caos';
+  if (upDesc.includes('CAOS') || upDesc.includes('MAYHEM') || upMode === 'KIWI') return 'ARAM Caos';
   if (upMode === 'CHERRY' || upDesc.includes('ARENA')) return 'Arena';
-  if (upMode === 'ARAM' || upMode === 'KIWI' || upDesc.includes('ARAM')) return 'ARAM';
+  if (upMode === 'ARAM' || upDesc.includes('ARAM')) return 'ARAM';
+  if (upDesc.includes('BOT') || upDesc.includes('COOP') || upDesc.includes('INTRO')) return 'Coop vs IA';
   if (upMode === 'URF' || upMode === 'ULTBOOK') return upMode;
   return null;
 }
@@ -75,9 +83,12 @@ export function parseLobby(lobby) {
   players = players.filter((p) => !p.bot && p.riotId);
   const cleanSpecs = spectators.filter((p) => !p.bot && p.riotId);
   if (!players.length && !cleanSpecs.length) return null;
+  const qid = num(cfg.queueId) ?? null;
   return {
     isCustom,
     mapId: num(cfg.mapId) ?? null,
+    queueId: qid,
+    queueName: resolveQueueName(qid, isCustom, cfg.gameMode, '') ?? (isCustom ? 'Personalizada' : null),
     players,
     spectators: cleanSpecs,
   };
@@ -248,29 +259,203 @@ export function parseOpggTierList(text) {
   });
 }
 
+const TIER_LETTER = { 1: 'S', 2: 'A', 3: 'B', 4: 'C', 5: 'D' };
+const normAug = (s) =>
+  String(s ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+function editSimilarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length >= 6 && b.length >= 6 && (a.includes(b) || b.includes(a))) {
+    return Math.max(0.84, Math.min(a.length, b.length) / Math.max(a.length, b.length));
+  }
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > Math.max(6, Math.ceil(Math.max(m, n) * 0.45))) return 0;
+  const dp = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = i - 1;
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  return 1 - dp[n] / Math.max(m, n);
+}
+
 /**
- * Parsea aumentos de ARAM Caos (Mayhem) / modos especiales de OP.GG MCP (lol_list_aram_augments).
+ * Parsea aumentos de ARAM Caos (Mayhem) / Arena de OP.GG MCP (lol_list_aram_augments)
+ * calibrando las calificaciones D..S según el percentil real del campeón y filtrando valores
+ * atípicos con popularidad 0 (p. ej. 170.0 pts con 0 partidas).
  */
-export function parseOpggAramAugments(text, limit = 80) {
+export function parseOpggAramAugments(text, limit = 120) {
   if (typeof text !== 'string' || !text.includes('LolListAramAugments(')) return [];
   const body = text.slice(text.indexOf('LolListAramAugments('));
-  return [...body.matchAll(/Augment\((\d+),"([^"]+)","((?:\\.|[^"\\])*)",(\d+),([0-9.]+),([0-9.]+)\)/g)]
-    .map((m) => {
-      const performance = Number(m[5]) || 0;
-      const rarity = Number(m[4]) || 1;
-      const tier = performance >= 80 ? 1 : performance >= 65 ? 2 : performance >= 50 ? 3 : performance >= 38 ? 4 : 5;
+  const raw = [...body.matchAll(/Augment\((\d+),"([^"]+)","((?:\\.|[^"\\])*)",(\d+),([0-9.]+),([0-9.]+)\)/g)].map((m) => {
+    const performance = Number(m[5]) || 0;
+    const popular = Number(m[6]) || 0;
+    const lowSample = popular <= 0.005;
+    // Sin muestra real (popular <= 0.005) evitamos que un 170.0 artificial domine la lista.
+    const composite = lowSample
+      ? Math.min(performance, 55) * 0.6
+      : performance + Math.min(9, Math.sqrt(popular) * 14);
+    return {
+      id: Number(m[1]),
+      name: m[2],
+      desc: m[3].replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\\"/g, '"').replace(/\s+/g, ' ').trim(),
+      rarity: Number(m[4]) || 1,
+      performance,
+      popular,
+      lowSample,
+      composite,
+    };
+  });
+
+  const valid = raw.filter((a) => !a.lowSample && a.performance > 0).sort((a, b) => b.composite - a.composite);
+  const rankById = new Map(valid.map((a, idx) => [a.id, idx]));
+  const totalValid = valid.length;
+
+  return raw
+    .map((a) => {
+      let tier = 5;
+      let score = 42;
+      const rank = rankById.get(a.id);
+      if (rank != null && totalValid > 0) {
+        const pctRank = totalValid === 1 ? 0 : rank / Math.max(1, totalValid - 1);
+        tier = pctRank <= 0.16 ? 1 : pctRank <= 0.4 ? 2 : pctRank <= 0.7 ? 3 : pctRank <= 0.9 ? 4 : 5;
+        score = Math.round(98 - pctRank * 48);
+      } else if (a.performance > 0) {
+        // Sin muestra real: máximo B si tuvo muy alto puntaje o C estándar.
+        tier = a.performance >= 75 && totalValid < 4 ? 3 : 4;
+        score = Math.min(68, Math.round(45 + Math.min(a.performance, 100) * 0.2));
+      } else {
+        tier = 5;
+        score = 35;
+      }
       return {
-        id: Number(m[1]),
-        name: m[2],
-        desc: m[3].replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\\"/g, '"').replace(/\s+/g, ' ').trim(),
-        rarity,
+        id: a.id,
+        name: a.name,
+        desc: a.desc,
+        rarity: a.rarity,
         tier,
-        performance,
-        popular: Number(m[6]) || 0,
+        tierLabel: TIER_LETTER[tier] ?? 'C',
+        score,
+        lowSample: a.lowSample,
+        performance: a.performance,
+        popular: a.popular,
       };
     })
-    .sort((a, b) => b.performance - a.performance)
+    .sort((a, b) => a.tier - b.tier || b.score - a.score || b.popular - a.popular)
     .slice(0, limit);
+}
+
+/**
+ * Empareja líneas OCR de la ventana de LoL contra la lista bilingüe de aumentos del campeón activo.
+ * Devuelve las tarjetas detectadas ordenadas izquierda → centro → derecha solo cuando al menos 2
+ * tarjetas reales coinciden en la misma banda horizontal (evita falsos positivos con chat/HUD).
+ */
+export function matchOnScreenAugments(ocrLines, augments) {
+  if (!Array.isArray(ocrLines) || !ocrLines.length || !Array.isArray(augments) || !augments.length) return null;
+  const indexed = augments.map((a) => ({
+    aug: a,
+    es: normAug(a.name),
+    en: normAug(a.nameEn ?? a.name),
+  }));
+
+  const hits = [];
+  for (const line of ocrLines) {
+    const cx = Number(line?.cx);
+    const cy = Number(line?.cy);
+    const text = normAug(line?.text);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || text.length < 4) continue;
+    if (cy < 0.16 || cy > 0.66 || cx < 0.05 || cx > 0.95) continue;
+
+    let best = null;
+    for (const entry of indexed) {
+      const sEs = entry.es.length >= 4 ? editSimilarity(text, entry.es) : 0;
+      const sEn = entry.en.length >= 4 ? editSimilarity(text, entry.en) : 0;
+      const sim = Math.max(sEs, sEn);
+      if (sim >= 0.72 && (!best || sim > best.sim)) {
+        best = { aug: entry.aug, sim };
+      }
+    }
+    if (best) hits.push({ cx, cy, sim: best.sim, aug: best.aug });
+  }
+  if (hits.length < 2) return null;
+
+  const slotOf = (cx) => (cx < 0.37 ? 0 : cx <= 0.63 ? 1 : 2);
+  const bySlot = new Map();
+  for (const h of hits) {
+    const slot = slotOf(h.cx);
+    const prev = bySlot.get(slot);
+    if (!prev || h.sim > prev.sim) bySlot.set(slot, h);
+  }
+  if (bySlot.size < 2) return null;
+
+  const chosen = [...bySlot.entries()].sort((a, b) => a[0] - b[0]).map(([slot, h]) => ({ slot, ...h }));
+  // Verifica alineación horizontal (los títulos de las 3 cartas comparten altura similar).
+  const ys = chosen.map((c) => c.cy).sort((a, b) => a - b);
+  const spread = ys[ys.length - 1] - ys[0];
+  if (spread > 0.14) return null;
+
+  // Evita falsos positivos repetidos del mismo aumento si el OCR leyó la descripción.
+  const uniqueNames = new Set(chosen.map((c) => normAug(c.aug.nameEn || c.aug.name)));
+  if (uniqueNames.size < chosen.length) return null;
+
+  const topScore = Math.max(...chosen.map((c) => c.aug.score ?? 0));
+  return {
+    avgCy: chosen.reduce((s, c) => s + c.cy, 0) / chosen.length,
+    cards: chosen.map((c) => ({
+      slot: c.slot,
+      cx: c.cx,
+      cy: c.cy,
+      id: c.aug.id,
+      name: c.aug.name,
+      nameEn: c.aug.nameEn ?? c.aug.name,
+      tier: c.aug.tier,
+      tierLabel: c.aug.tierLabel ?? TIER_LETTER[c.aug.tier] ?? 'B',
+      score: c.aug.score ?? 50,
+      lowSample: Boolean(c.aug.lowSample),
+      bestPick: (c.aug.score ?? 0) === topScore && chosen.length >= 2,
+    })),
+  };
+}
+
+let cdragonAugmentsCache = null;
+
+async function fetchCDragonAugmentCatalog() {
+  if (cdragonAugmentsCache && Date.now() - cdragonAugmentsCache.at < 6 * 3600_000) return cdragonAugmentsCache.list;
+  const loadJson = (locale) =>
+    fetch(`https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/${locale}/v1/cherry-augments.json`)
+      .then((r) => (r.ok ? r.json() : []))
+      .catch(() => []);
+  const [esRaw, enRaw] = await Promise.all([loadJson('es_mx'), loadJson('default')]);
+  const enById = new Map((Array.isArray(enRaw) ? enRaw : []).map((a) => [a.id, a]));
+  const mapList = Array.isArray(esRaw) && esRaw.length ? esRaw : Array.isArray(enRaw) ? enRaw : [];
+  const rarityNum = { kSilver: 1, kGold: 2, kPrismatic: 3 };
+  const list = mapList
+    .filter((a) => a?.id && (a.nameTRA || enById.get(a.id)?.nameTRA))
+    .map((a) => {
+      const en = enById.get(a.id);
+      const r = rarityNum[a.rarity] ?? 2;
+      return {
+        id: Number(a.id),
+        name: String(a.nameTRA || en?.nameTRA || ''),
+        nameEn: String(en?.nameTRA || a.nameTRA || ''),
+        rarity: r,
+        tags: Array.isArray(a.augmentDisplayTags) ? a.augmentDisplayTags : [],
+      };
+    });
+  if (list.length) cdragonAugmentsCache = { at: Date.now(), list };
+  return list;
 }
 
 async function fetchOpggAugmentsBilingual(championKey) {
@@ -284,19 +469,52 @@ async function fetchOpggAugmentsBilingual(championKey) {
         jsonrpc: '2.0',
         id: 1,
         method: 'tools/call',
-        params: { name: 'lol_list_aram_augments', arguments: { champion_id: id, lang, client_app: 'NexoArena/0.9.14' } },
+        params: { name: 'lol_list_aram_augments', arguments: { champion_id: id, lang, client_app: 'NexoArena/0.9.17' } },
       }),
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => j?.result?.content?.[0]?.text ?? null)
       .catch(() => null);
 
-  const [esText, enText] = await Promise.all([callLang('es_ES'), callLang('en_US')]);
-  const esList = parseOpggAramAugments(esText, 120);
-  const enList = parseOpggAramAugments(enText, 120);
+  const [esText, enText, catalog] = await Promise.all([callLang('es_ES'), callLang('en_US'), fetchCDragonAugmentCatalog()]);
+  const esList = parseOpggAramAugments(esText, 250);
+  const enList = parseOpggAramAugments(enText, 250);
   const enById = new Map(enList.map((a) => [a.id, a.name]));
   const base = esList.length ? esList : enList;
-  return base.map((a) => ({ ...a, nameEn: enById.get(a.id) ?? a.name }));
+  const merged = base.map((a) => ({ ...a, nameEn: enById.get(a.id) ?? a.name }));
+
+  const seenId = new Set(merged.map((a) => a.id));
+  const byNorm = new Map();
+  for (const a of merged) {
+    if (a.name) byNorm.set(normAug(a.name), a);
+    if (a.nameEn) byNorm.set(normAug(a.nameEn), a);
+  }
+  // Completa con el catálogo completo (Arena + ARAM Caos ES/EN) para que siempre se reconozcan las cartas.
+  for (const c of catalog) {
+    if (seenId.has(c.id)) continue;
+    const statsRef = byNorm.get(normAug(c.nameEn)) ?? byNorm.get(normAug(c.name));
+    if (statsRef) {
+      merged.push({ ...statsRef, id: c.id, name: c.name || statsRef.name, nameEn: c.nameEn || statsRef.nameEn });
+    } else {
+      const baseScore = c.rarity === 3 ? 68 : c.rarity === 2 ? 58 : 49;
+      const tier = c.rarity === 3 ? 2 : 3;
+      merged.push({
+        id: c.id,
+        name: c.name,
+        nameEn: c.nameEn,
+        desc: '',
+        rarity: c.rarity,
+        tier,
+        tierLabel: TIER_LETTER[tier] ?? 'B',
+        score: baseScore,
+        lowSample: true,
+        performance: 0,
+        popular: 0,
+      });
+    }
+    seenId.add(c.id);
+  }
+  return merged;
 }
 
 /**
@@ -597,10 +815,14 @@ export function parseEog(block) {
     }
   }
   if (winnerTeam == null || !players.length) return null;
+  const qid = num(block.queueId) ?? null;
+  const isCustom = block.gameType === 'CUSTOM_GAME';
   return {
     gameId: block.gameId != null ? String(block.gameId) : null,
     source: 'eog',
-    isCustom: block.gameType === 'CUSTOM_GAME' ? true : undefined,
+    isCustom,
+    queueId: qid,
+    queueName: resolveQueueName(qid, isCustom, block.gameMode, block.gameType),
     durationSec: num(block.gameLength),
     earlySurrender: Boolean(block.gameEndedInEarlySurrender),
     winnerTeam,
@@ -623,7 +845,7 @@ export function parseHistory(game) {
       puuid: who.puuid,
       championKey: p.championId != null ? String(p.championId) : undefined,
       team: p.teamId,
-      bot: false,
+      bot: Boolean(who.botPlayer || p.botPlayer),
       k: num(s.kills),
       d: num(s.deaths),
       a: num(s.assists),
@@ -633,10 +855,14 @@ export function parseHistory(game) {
     };
   });
   if (winnerTeam == null) return null;
+  const qid = num(game.queueId) ?? null;
+  const isCustom = game.gameType === 'CUSTOM_GAME';
   return {
     gameId: game.gameId != null ? String(game.gameId) : null,
     source: 'history',
-    isCustom: game.gameType === 'CUSTOM_GAME' ? true : undefined,
+    isCustom,
+    queueId: qid,
+    queueName: resolveQueueName(qid, isCustom, game.gameMode, game.gameType),
     durationSec: num(game.gameDuration),
     earlySurrender: false,
     winnerTeam,
@@ -1049,10 +1275,60 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
   const scoutCache = new Map();
   const buildCache = new Map();
   const sessionPuuids = new Map(); // riotId (lower) -> puuid desde gameflow/lobby/champSelect
-  let lastGame = null; // { gameId, isCustom, lastLive, historyTries }
+  const dismissedGameIds = new Set();
+  let lastGame = null; // { gameId, isCustom, queueId, queueName, lastLive, historyTries }
   let busy = false;
   let lastPolledAt = 0;
   let demoStartedAt = null;
+  let champMapCache = null; // Map<normName, { key, id, name }>
+
+  async function resolveChampionInfo({ championKey, championName, rawChampion }) {
+    if (championKey && /^\d+$/.test(String(championKey))) {
+      return { key: String(championKey), id: championName || null, name: championName || '' };
+    }
+    if (!champMapCache) {
+      try {
+        const vRes = await fetch('https://ddragon.leagueoflegends.com/api/versions.json');
+        const versions = vRes.ok ? await vRes.json() : [];
+        const ver = Array.isArray(versions) && versions[0] ? versions[0] : '15.24.1';
+        const cRes = await fetch(`https://ddragon.leagueoflegends.com/cdn/${ver}/data/es_ES/champion.json`);
+        const data = cRes.ok ? (await cRes.json())?.data : null;
+        if (data && typeof data === 'object') {
+          const map = new Map();
+          for (const c of Object.values(data)) {
+            const entry = { key: String(c.key), id: String(c.id), name: String(c.name) };
+            for (const k of [c.id, c.name, c.key]) map.set(normAug(k), entry);
+          }
+          champMapCache = map;
+        }
+      } catch {
+        return null;
+      }
+    }
+    if (!champMapCache) return null;
+    const rawId = String(rawChampion ?? '').replace(/^Character_/i, '').split('_')[0];
+    for (const cand of [rawId, championName]) {
+      const hit = champMapCache.get(normAug(cand));
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  async function getAugmentsForChampion(info) {
+    const resolved = await resolveChampionInfo(info);
+    if (!resolved?.key) return null;
+    const key = `aug:${resolved.key}`;
+    const hit = buildCache.get(key);
+    let augments = hit && Date.now() - hit.at < 30 * 60_000 ? hit.data : null;
+    if (!augments) {
+      augments = await fetchOpggAugmentsBilingual(resolved.key).catch(() => []);
+      if (augments.length) {
+        if (buildCache.size >= 160) buildCache.delete(buildCache.keys().next().value);
+        buildCache.set(key, { at: Date.now(), data: augments });
+      }
+    }
+    return { champion: resolved, augments };
+  }
 
   async function tick() {
     if (busy) return;
@@ -1070,7 +1346,13 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
         const me = await local.lcu('/lol-summoner/v1/current-summoner');
         if (me.status === 200 && me.json) state.lcu.me = riotIdOf(me.json.gameName ?? me.json.displayName, me.json.tagLine);
       }
-      if (!connected) state.lcu.me = null;
+      if (!connected) {
+        state.lcu.me = null;
+        state.lcu.isCustom = false;
+        state.lcu.gameId = null;
+        state.lcu.queueId = null;
+        state.lcu.queueName = null;
+      }
 
       if (connected && phase === 'Lobby') {
         const lob = await local.lcu('/lol-lobby/v2/lobby');
@@ -1078,12 +1360,22 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
         for (const p of state.lobby?.players ?? []) {
           if (p.riotId && p.puuid) sessionPuuids.set(p.riotId.toLowerCase(), p.puuid);
         }
+        state.lcu.isCustom = Boolean(state.lobby?.isCustom);
+        state.lcu.queueId = state.lobby?.queueId ?? null;
+        state.lcu.queueName = state.lobby?.queueName ?? null;
+        state.lcu.gameId = null;
       } else {
         state.lobby = null;
+        if (connected && phase === 'None') {
+          state.lcu.isCustom = false;
+          state.lcu.queueId = null;
+          state.lcu.queueName = null;
+          state.lcu.gameId = null;
+        }
       }
 
       let sessionJson = null;
-      if (connected && (IN_GAME.has(phase) || POST_GAME.has(phase) || phase === 'ChampSelect')) {
+      if (connected && (IN_GAME.has(phase) || POST_GAME.has(phase) || phase === 'ChampSelect' || phase === 'Planning')) {
         const session = await local.lcu('/lol-gameflow/v1/session');
         sessionJson = session.status === 200 ? session.json : null;
         const gd = sessionJson?.gameData;
@@ -1103,7 +1395,14 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
           }
         }
         if (state.lcu.gameId && lastGame?.gameId !== state.lcu.gameId) {
-          lastGame = { gameId: state.lcu.gameId, isCustom: state.lcu.isCustom, lastLive: null, historyTries: 0 };
+          lastGame = {
+            gameId: state.lcu.gameId,
+            isCustom: state.lcu.isCustom,
+            queueId: state.lcu.queueId,
+            queueName: state.lcu.queueName,
+            lastLive: null,
+            historyTries: 0,
+          };
         }
       }
 
@@ -1123,14 +1422,28 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
         if (parsed) {
           demoStartedAt = null;
           diagnostics.liveLastOkAt = Date.now();
-          lastGame ??= { gameId: null, isCustom: false, lastLive: null, historyTries: 0 };
+          lastGame ??= {
+            gameId: state.lcu.gameId,
+            isCustom: state.lcu.isCustom,
+            queueId: state.lcu.queueId,
+            queueName: state.lcu.queueName,
+            lastLive: null,
+            historyTries: 0,
+          };
           lastGame.lastLive = parsed;
         }
       } else {
         state.live = null;
       }
 
-      const have = (gameId) => state.result && gameId && state.result.gameId === gameId;
+      const have = (gameId) => Boolean(gameId && ((state.result && state.result.gameId === gameId) || dismissedGameIds.has(gameId)));
+      const attachMeta = (parsed) => {
+        if (!parsed) return null;
+        const isCustom = Boolean(parsed.isCustom || lastGame?.isCustom || (parsed.gameId && parsed.gameId === state.lcu.gameId && state.lcu.isCustom));
+        const queueId = parsed.queueId ?? lastGame?.queueId ?? null;
+        const queueName = parsed.queueName ?? lastGame?.queueName ?? resolveQueueName(queueId, isCustom, parsed.gameMode ?? lastGame?.lastLive?.gameMode, '');
+        return { ...parsed, isCustom, queueId, queueName, at: Date.now() };
+      };
 
       // 1) Fuente principal: bloque de fin de partida.
       if (POST_GAME.has(phase) && !have(state.lcu.gameId)) {
@@ -1138,8 +1451,7 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
         const parsed = eog.status === 200 ? parseEog(eog.json) : null;
         if (parsed) {
           parsed.gameId ??= state.lcu.gameId;
-          parsed.isCustom ??= lastGame?.isCustom ?? state.lcu.isCustom;
-          state.result = { ...parsed, at: Date.now() };
+          if (!have(parsed.gameId)) state.result = attachMeta(parsed);
         }
       }
 
@@ -1148,26 +1460,24 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
         lastGame.historyTries++;
         const hist = await local.lcu(`/lol-match-history/v1/games/${lastGame.gameId}`);
         const parsed = hist.status === 200 ? parseHistory(hist.json) : null;
-        if (parsed) {
-          parsed.isCustom ??= lastGame.isCustom;
-          state.result = { ...parsed, at: Date.now() };
-        }
+        if (parsed && !have(parsed.gameId)) state.result = attachMeta(parsed);
       }
 
       // 3) Último recurso: el evento GameEnd de la API en vivo (solo KDA y súbditos).
       const ll = lastGame?.lastLive;
       if (ll?.winnerTeam && !state.live && !have(lastGame.gameId) && !(state.result && state.result.source === 'live' && state.result.at > Date.now() - 600000)) {
         if (!lastGame.gameId || lastGame.historyTries >= 5 || !connected) {
-          state.result = {
+          state.result = attachMeta({
             gameId: lastGame.gameId,
             source: 'live',
-            isCustom: lastGame.isCustom || undefined,
+            isCustom: Boolean(lastGame.isCustom),
+            queueId: lastGame.queueId ?? null,
+            gameMode: ll.gameMode,
             durationSec: Math.round(ll.gameTime),
             earlySurrender: false,
             winnerTeam: ll.winnerTeam,
             players: ll.players,
-            at: Date.now(),
-          };
+          });
           lastGame.lastLive = null;
         }
       }
@@ -1214,6 +1524,11 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
     if (pathname === '/bridge/demo' && method === 'POST') {
       demoStartedAt = body?.on ? (demoStartedAt ?? Date.now()) : null;
       return { status: 200, body: { demo: demoStartedAt != null } };
+    }
+    if (pathname === '/bridge/result/dismiss' && method === 'POST') {
+      if (state.result?.gameId) dismissedGameIds.add(state.result.gameId);
+      state.result = null;
+      return { status: 200, body: { ok: true } };
     }
     if (pathname === '/bridge/meta/picks') {
       const pos = (searchParams.get('position') ?? 'MID').trim();
@@ -1542,6 +1857,7 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
     request,
     tick,
     state,
+    getAugmentsForChampion,
     stop: () => {
       stopped = true;
       clearTimeout(timer);

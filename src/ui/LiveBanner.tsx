@@ -1,6 +1,7 @@
 import { PHASE_LABEL, useBridge } from '../bridge/client';
+import { classifyMatchWorth } from '../core/live';
 import { useApp } from '../store/store';
-import { Btn, navigate } from './kit';
+import { Btn, cx, navigate } from './kit';
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
@@ -11,6 +12,7 @@ export function LiveBanner({ action }: { action?: boolean }) {
   if (!bridge) return null;
   const { lcu, live, champSelect, result } = bridge;
   const fresh = result && Date.now() - result.at < 6 * 3600_000 && !app.games.some((g) => g.externalId && g.externalId === result.gameId);
+  const resultClass = fresh ? classifyMatchWorth(result, app.players) : null;
 
   if (!live && champSelect) {
     return (
@@ -32,6 +34,12 @@ export function LiveBanner({ action }: { action?: boolean }) {
   }
 
   if (live) {
+    const liveClass = bridge.demo
+      ? null
+      : classifyMatchWorth(
+          { isCustom: lcu.isCustom, queueId: lcu.queueId, queueName: lcu.queueName, players: live.players },
+          app.players,
+        );
     const myTeam = live.players.find((p) => live.me && p.riotId === live.me)?.team === 200 ? 200 : 100;
     const enemyTeam = myTeam === 200 ? 100 : 200;
     const kills = (team: number) => live.players.filter((p) => p.team === team).reduce((s, p) => s + (p.k ?? 0), 0);
@@ -39,7 +47,14 @@ export function LiveBanner({ action }: { action?: boolean }) {
       <div className="live-banner on">
         <span className="pulse" aria-hidden="true" />
         <div>
-          <strong>{bridge.demo ? 'Partida simulada' : lcu.isCustom ? 'Partida personalizada en curso' : 'Partida en curso'}</strong>
+          <div className="row gap-s center-y wrap">
+            <strong>{bridge.demo ? 'Partida simulada' : liveClass?.label ?? (lcu.isCustom ? 'Partida privada' : 'Partida pública')}</strong>
+            {liveClass && (
+              <span className={cx('scout-tag', liveClass.visibility === 'private' ? 'good' : 'info')}>
+                {liveClass.visibility === 'private' ? 'Privada' : 'Pública'}
+              </span>
+            )}
+          </div>
           <span>
             Minuto {clock(live.gameTime)} · {live.players.length} jugadores
           </span>
@@ -57,12 +72,15 @@ export function LiveBanner({ action }: { action?: boolean }) {
       </div>
     );
   }
-  if (fresh) {
+  if (fresh && resultClass?.worthRecording) {
     return (
       <div className="live-banner done">
         <div>
-          <strong>Partida terminada: ganó el lado {result.winnerTeam === 100 ? 'azul' : 'rojo'}</strong>
-          <span>{result.durationSec ? `${Math.round(result.durationSec / 60)} min · ` : ''}Lista para registrar con sus estadísticas.</span>
+          <strong>Partida privada terminada: ganó el lado {result.winnerTeam === 100 ? 'azul' : 'rojo'}</strong>
+          <span>
+            {result.durationSec ? `${Math.round(result.durationSec / 60)} min · ` : ''}
+            {resultClass.label}. Lista para registrar en tu grupo.
+          </span>
         </div>
         {action && (
           <Btn kind="primary" small onClick={() => navigate('partida')}>

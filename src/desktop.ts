@@ -2,9 +2,32 @@ import { useSyncExternalStore } from 'react';
 import type { AppState, OverlaySettings } from './core/types';
 
 /** Lo que la app de escritorio sabe hacer además de la web: el overlay y su atajo global. */
+export interface DetectedAugmentCard {
+  slot: number;
+  cx: number;
+  cy: number;
+  id: number;
+  name: string;
+  nameEn: string;
+  tier: number;
+  tierLabel: string;
+  score: number;
+  lowSample: boolean;
+  bestPick: boolean;
+}
+
+export interface DetectedAugmentsState {
+  championName: string;
+  championId: string | null;
+  avgCy: number;
+  cards: DetectedAugmentCard[];
+}
+
 export interface DesktopState {
   version: string;
   overlay: { mode: OverlayMode };
+  /** Cartas de aumentos detectadas en pantalla (solo en ARAM Caos / Arena cuando aparecen). */
+  augments?: DetectedAugmentsState | null;
   /** true si el atajo está activo (por Electron o por respaldo Win32). */
   hotkeyOk: boolean;
   /** true si Electron registró el acelerador sin conflicto con otros programas. */
@@ -17,7 +40,7 @@ export interface DesktopState {
   lastHotkeyAt?: number | null;
 }
 
-export type OverlayMode = 'hidden' | 'compact' | 'panel';
+export type OverlayMode = 'hidden' | 'compact' | 'panel' | 'augments';
 
 // undefined = todavía no se ha preguntado; null = no es la app de escritorio.
 let desk: DesktopState | null | undefined;
@@ -59,6 +82,8 @@ export const setOverlayMode = (mode: OverlayMode | 'auto') => call('overlay/mode
 export const setCompactMove = (on: boolean) => call('overlay/move-compact', { on }).then(set);
 export const resetOverlayPos = () => call('overlay/reset-pos', {}).then(set);
 export const focusMainWindow = (route?: string) => call('focus', { route: route ?? null });
+export const refreshDesktopState = () => call('state').then(set);
+export const previewAugmentOverlay = (on: boolean) => call('augments/preview', { on }).then(set);
 
 /** Guarda una copia automática en disco (%APPDATA%/Nexo Arena/app-state.json) en Electron. */
 export async function saveDesktopBackup(state: AppState): Promise<void> {

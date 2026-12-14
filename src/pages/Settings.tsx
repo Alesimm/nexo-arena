@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { PHASE_LABEL, saveRiotKey, setDemo, useBridge } from '../bridge/client';
 import { ACCENTS, GAME_MODES, OVERLAY_CORNERS, OVERLAY_HOTKEYS, REGIONS, type MatchDefaults, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { useChampions } from '../data/ddragon';
-import { quitApp, setOverlayMode, useDesktop } from '../desktop';
+import { previewAugmentOverlay, quitApp, setOverlayMode, useDesktop } from '../desktop';
 import { exportData, importData, loadDemoPlayers, resetAll, saveSettings, useApp } from '../store/store';
 import { ACCENT_COLORS } from '../theme';
 import { askConfirm, Btn, cx, Field, navigate, Segmented, Stat, Switch } from '../ui/kit';
@@ -165,6 +165,12 @@ function Overlay() {
             ))}
           </select>
         </Field>
+        <Switch
+          label="Calificar aumentos en pantalla (S–D)"
+          hint="En ARAM Caos y Arena detecta automáticamente las 3 cartas al instante y dibuja su nivel D–S sobre cada opción sin apartados manuales."
+          checked={o.augmentOverlay !== false}
+          onChange={(augmentOverlay) => set({ augmentOverlay })}
+        />
         <Switch label="Mostrar el mini marcador al empezar la partida" hint="Aparece solo al cargar la partida y se oculta al terminar. No intercepta los clics." checked={o.autoShow} onChange={(autoShow) => set({ autoShow })} disabled={!o.enabled} />
       </Group>
 
@@ -199,6 +205,9 @@ function Overlay() {
           </Btn>
           <Btn kind="ghost" disabled={!desktop} onClick={() => setOverlayMode('hidden').then(() => setDemo(false))}>
             Ocultar{bridge?.demo ? ' y detener la simulación' : ''}
+          </Btn>
+          <Btn kind="ghost" disabled={!desktop} onClick={() => void previewAugmentOverlay(!desktop?.augments)}>
+            {desktop?.augments ? 'Ocultar prueba de aumentos' : 'Probar etiquetas D–S de aumentos'}
           </Btn>
         </div>
       </Group>

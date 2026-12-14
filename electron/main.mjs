@@ -8,9 +8,10 @@
 import { app, BrowserWindow, globalShortcut, Menu, nativeImage, net, protocol, screen, session, shell, Tray } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createBridge } from '../bridge/core.mjs';
+import { createBridge, matchOnScreenAugments } from '../bridge/core.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
@@ -34,6 +35,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: t
 let win = null;
 let compactWin = null;
 let panelWin = null;
+let augWin = null;
 let tray = null;
 let isQuitting = false;
 let closeToTray = true;
@@ -43,16 +45,25 @@ let inGame = false;
 let inChampSelect = false;
 let lolFocused = false;
 let lolRect = null;
+let lolPhysicalRect = null;
 let shortcutOk = false;
 let panelOpenedAt = 0;
 let panelDraggingUntil = 0;
 let lastToggleAt = 0;
 let watcher = null;
 let watcherKey = null;
+let augWatcher = null;
+let activeBridge = null;
+let liveAugChamp = null; // { champion, augments }
+let isAugmentMode = false;
+let detectedAugments = null;
+let augMissCount = 0;
+let augPreview = false;
+const augRectFile = path.join(os.tmpdir(), `nexo-aug-rect-${process.pid}.txt`);
 let panelPos = null;
 let compactPos = null;
 let compactMoving = false;
-let config = { enabled: false, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
+let config = { enabled: false, augmentOverlay: true, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
 
 const clamp = (v, lo, hi, fallback) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
 const alive = (w) => Boolean(w && !w.isDestroyed());
@@ -170,6 +181,7 @@ function createWindow() {
     win = null;
     if (alive(compactWin)) compactWin.destroy();
     if (alive(panelWin)) panelWin.destroy();
+    if (alive(augWin)) augWin.destroy();
     if (tray) {
       tray.destroy();
       tray = null;
@@ -225,6 +237,207 @@ function getCompactWin() {
     if (mode === 'compact') mode = 'hidden';
   });
   return compactWin;
+}
+
+function getAugWin() {
+  if (alive(augWin)) return augWin;
+  augWin = new BrowserWindow({
+    width: 960,
+    height: 92,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    focusable: false,
+    alwaysOnTop: true,
+    title: 'Nexo Arena · Aumentos',
+    webPreferences: { ...WEB, backgroundThrottling: false },
+  });
+  augWin.setIgnoreMouseEvents(true);
+  augWin.setAlwaysOnTop(true, 'screen-saver');
+  augWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  augWin.on('page-title-updated', (e) => e.preventDefault());
+  guard(augWin);
+  augWin.on('closed', () => {
+    augWin = null;
+  });
+  return augWin;
+}
+
+function hideAugOverlay() {
+  detectedAugments = null;
+  augMissCount = 0;
+  if (alive(augWin)) {
+    augWin.hide();
+    route(augWin, '#/overlay/idle');
+  }
+}
+
+function showAugOverlay(payload) {
+  detectedAugments = payload;
+  const b = overlayBounds();
+  const ah = Math.round(86 * config.scale);
+  const ratioY = Math.min(0.86, Math.max(0.55, (payload.avgCy ?? 0.41) + 0.25));
+  const top = augPreview ? Math.round(b.y + b.height * 0.68) : Math.round(b.y + b.height * ratioY - ah / 2);
+  const w = getAugWin();
+  w.setResizable(true);
+  w.setBounds({ x: Math.round(b.x), y: top, width: Math.round(b.width), height: ah });
+  w.setResizable(false);
+  w.setIgnoreMouseEvents(true);
+  w.setAlwaysOnTop(true, 'screen-saver');
+  route(w, '#/overlay/augments');
+  if (!w.isVisible()) w.showInactive();
+}
+
+function writeAugScanRect() {
+  try {
+    const active = inGame && isAugmentMode && lolFocused && config.augmentOverlay && lolPhysicalRect && liveAugChamp?.augments?.length;
+    if (!active) {
+      fs.writeFileSync(augRectFile, 'OFF', 'utf8');
+      return;
+    }
+    const { x, y, width, height } = lolPhysicalRect;
+    fs.writeFileSync(augRectFile, `${x},${y},${width},${height}`, 'utf8');
+  } catch {
+    /* directorio temporal no accesible */
+  }
+}
+
+function stopAugWatcher() {
+  try {
+    if (fs.existsSync(augRectFile)) fs.unlinkSync(augRectFile);
+  } catch {
+    /* ya borrado */
+  }
+  if (augWatcher) {
+    try {
+      augWatcher.kill();
+    } catch {
+      /* ya cerrado */
+    }
+    augWatcher = null;
+  }
+  if (!augPreview) hideAugOverlay();
+}
+
+function ensureAugWatcher() {
+  if (process.platform !== 'win32') return;
+  if (augWatcher) return;
+  writeAugScanRect();
+  const rectPath = augRectFile.replace(/\\/g, '\\\\');
+  const script = `
+try {
+  Add-Type -AssemblyName System.Drawing
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class NexoOcrDpi {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+"@
+  [void][NexoOcrDpi]::SetProcessDPIAware()
+  [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Storage.Streams.DataWriter, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Globalization.Language, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+  $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' })[0]
+  function AwaitOp($op, $type) { $m = $asTask.MakeGenericMethod($type); $t = $m.Invoke($null, @($op)); $t.Wait(); return $t.Result }
+  $ocr = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  if ($null -eq $ocr) { $ocr = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('en-US')) }
+  if ($null -eq $ocr) { exit 0 }
+  $rectFile = "${rectPath}"
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+  while ($true) {
+    try {
+      if (-not (Test-Path $rectFile)) { Start-Sleep -Milliseconds 400; continue }
+      $raw = [System.IO.File]::ReadAllText($rectFile).Trim()
+      if ($raw -eq "OFF" -or -not $raw) { Start-Sleep -Milliseconds 350; continue }
+      $p = $raw.Split(',')
+      if ($p.Count -ne 4) { Start-Sleep -Milliseconds 350; continue }
+      $rx = [int]$p[0]; $ry = [int]$p[1]; $rw = [int]$p[2]; $rh = [int]$p[3]
+      if ($rw -lt 640 -or $rh -lt 400) { Start-Sleep -Milliseconds 350; continue }
+      $cx = $rx + [int]($rw * 0.05)
+      $cy = $ry + [int]($rh * 0.16)
+      $cw = [int]($rw * 0.90)
+      $ch = [int]($rh * 0.46)
+      $bmp = New-Object System.Drawing.Bitmap($cw, $ch)
+      $g = [System.Drawing.Graphics]::FromImage($bmp)
+      $g.CopyFromScreen($cx, $cy, 0, 0, (New-Object System.Drawing.Size($cw, $ch)))
+      $g.Dispose()
+      $ms = New-Object System.IO.MemoryStream
+      $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Bmp)
+      $bytes = $ms.ToArray()
+      $ms.Dispose(); $bmp.Dispose()
+      $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+      $wr = New-Object Windows.Storage.Streams.DataWriter($ras)
+      $wr.WriteBytes($bytes)
+      (AwaitOp ($wr.StoreAsync()) ([uint32])) | Out-Null
+      $wr.DetachStream() | Out-Null
+      $ras.Seek(0)
+      $dec = AwaitOp ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+      $sb = AwaitOp ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+      $res = AwaitOp ($ocr.RecognizeAsync($sb)) ([Windows.Media.Ocr.OcrResult])
+      $ras.Dispose()
+      $items = New-Object System.Collections.ArrayList
+      foreach ($line in @($res.Lines)) {
+        $words = @($line.Words)
+        if ($words.Count -eq 0) { continue }
+        $a = $words[0].BoundingRect; $b = $words[$words.Count - 1].BoundingRect
+        $nx = [Math]::Round((($cx + ($a.X + $b.X + $b.Width) / 2.0) - $rx) / $rw, 3)
+        $ny = [Math]::Round((($cy + ($a.Y + $a.Height / 2.0)) - $ry) / $rh, 3)
+        $txt = $line.Text.Replace([char]92, ' ').Replace([char]34, ' ').Replace([char]10, ' ').Replace([char]13, ' ')
+        [void]$items.Add("{""cx"":$nx,""cy"":$ny,""t"":""$txt""}")
+      }
+      $json = "{""lines"":[" + ($items -join ",") + "]}"
+      [Console]::Out.WriteLine($json)
+      [Console]::Out.Flush()
+    } catch {}
+    Start-Sleep -Milliseconds 650
+  }
+} catch {}
+`;
+  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  augWatcher = ps;
+  let buf = '';
+  ps.stdout.on('data', (chunk) => {
+    buf += String(chunk);
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() ?? '';
+    for (const raw of lines) {
+      const s = raw.trim();
+      if (!s.startsWith('{') || augPreview) continue;
+      if (!inGame || !isAugmentMode || !lolFocused || !config.augmentOverlay || !liveAugChamp?.augments?.length) continue;
+      try {
+        const parsed = JSON.parse(s);
+        const ocrLines = (parsed.lines ?? []).map((x) => ({ cx: x.cx, cy: x.cy, text: x.t }));
+        const match = matchOnScreenAugments(ocrLines, liveAugChamp.augments);
+        if (match) {
+          augMissCount = 0;
+          showAugOverlay({ championName: liveAugChamp.champion.name, championId: liveAugChamp.champion.id, ...match });
+        } else if (detectedAugments) {
+          augMissCount++;
+          if (augMissCount >= 2) hideAugOverlay();
+        }
+      } catch {
+        /* línea OCR parcial */
+      }
+    }
+  });
+  ps.on('exit', () => {
+    if (augWatcher === ps) augWatcher = null;
+  });
 }
 
 function getPanelWin() {
@@ -521,8 +734,10 @@ while ($true) {
       } else if (line.startsWith('RECT:')) {
         const parts = line.slice(5).split(',').map(Number);
         if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] - parts[0] >= 640 && parts[3] - parts[1] >= 400 && parts[0] > -10000) {
+          lolPhysicalRect = { x: parts[0], y: parts[1], width: parts[2] - parts[0], height: parts[3] - parts[1] };
+          writeAugScanRect();
           try {
-            lolRect = screen.screenToDipRect(null, { x: parts[0], y: parts[1], width: parts[2] - parts[0], height: parts[3] - parts[1] });
+            lolRect = screen.screenToDipRect(null, lolPhysicalRect);
             if (mode === 'compact' && alive(compactWin)) placeCompact(compactWin);
           } catch {
             /* usa pantalla principal */
@@ -536,8 +751,13 @@ while ($true) {
         if (!next && mode === 'panel' && Date.now() - panelOpenedAt < 1000) continue;
         if (next === lolFocused) continue;
         lolFocused = next;
-        if (!next) setMode('hidden');
-        else if (mode !== 'panel') setMode('auto');
+        writeAugScanRect();
+        if (!next) {
+          setMode('hidden');
+          if (!augPreview) hideAugOverlay();
+        } else if (mode !== 'panel') {
+          setMode('auto');
+        }
       }
     }
   });
@@ -549,6 +769,7 @@ while ($true) {
 function applyConfig(body) {
   const next = {
     enabled: body?.enabled !== false,
+    augmentOverlay: body?.augmentOverlay !== false,
     hotkey: HOTKEYS.includes(body?.hotkey) ? body.hotkey : config.hotkey,
     autoShow: body?.autoShow !== false,
     corner: CORNERS.includes(body?.corner) ? body.corner : config.corner,
@@ -558,6 +779,8 @@ function applyConfig(body) {
   const rebind = next.hotkey !== config.hotkey || next.enabled !== config.enabled || (next.enabled && !shortcutOk);
   if (next.corner !== config.corner) compactPos = null;
   config = next;
+  writeAugScanRect();
+  if (!config.augmentOverlay && !augPreview) stopAugWatcher();
   if (rebind) registerHotkey();
   if (!config.enabled) {
     setMode('hidden');
@@ -573,6 +796,7 @@ function applyConfig(body) {
 const desktopState = () => ({
   version: app.getVersion(),
   overlay: { mode },
+  augments: detectedAugments,
   hotkeyOk: shortcutOk || (process.platform === 'win32' && Boolean(watcher) && config.enabled),
   shortcutOk,
   win32Hook: process.platform === 'win32' && Boolean(watcher),
@@ -584,6 +808,22 @@ function desktopRequest(pathname, body) {
   if (pathname === '/desktop/overlay/config') {
     applyConfig(body);
     updateTrayMenu();
+  } else if (pathname === '/desktop/augments/preview') {
+    augPreview = Boolean(body?.on);
+    if (augPreview) {
+      showAugOverlay({
+        championName: 'Vladimir',
+        championId: 'Vladimir',
+        avgCy: 0.41,
+        cards: [
+          { slot: 0, cx: 0.25, cy: 0.41, id: 1088, name: 'Revolución definitiva', nameEn: 'Ultimate Revolution', tier: 2, tierLabel: 'A', score: 86, lowSample: false, bestPick: false },
+          { slot: 1, cx: 0.50, cy: 0.41, id: 3132, name: 'Mano del Barón', nameEn: 'Hand of Baron', tier: 1, tierLabel: 'S', score: 97, lowSample: false, bestPick: true },
+          { slot: 2, cx: 0.75, cy: 0.41, id: 1001, name: 'Destreza', nameEn: 'Deft', tier: 4, tierLabel: 'C', score: 54, lowSample: false, bestPick: false },
+        ],
+      });
+    } else {
+      hideAugOverlay();
+    }
   } else if (pathname === '/desktop/tray/config') {
     closeToTray = body?.closeToTray !== false;
   } else if (pathname === '/desktop/quit') {
@@ -623,6 +863,7 @@ if (!app.requestSingleInstanceLock()) {
     const userDir = app.getPath('userData');
     const backupFile = path.join(userDir, 'app-state.json');
     const bridge = createBridge({ root: userDir });
+    activeBridge = bridge;
     const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 
     protocol.handle('app', async (request) => {
@@ -676,7 +917,10 @@ if (!app.requestSingleInstanceLock()) {
 
     // Registra atajo + vigilante Win32 (foco de LoL + GetAsyncKeyState).
     registerHotkey();
-    app.on('will-quit', stopWinWatcher);
+    app.on('will-quit', () => {
+      stopWinWatcher();
+      stopAugWatcher();
+    });
 
     setInterval(async () => {
       const state = (await bridge.request({ pathname: '/bridge/state' })).body;
@@ -686,11 +930,38 @@ if (!app.requestSingleInstanceLock()) {
         inChampSelect = nowCs;
         updateTrayMenu();
       }
+      const gm = String(state.live?.gameMode ?? '').toUpperCase();
+      const qn = String(state.lcu?.queueName ?? '').toUpperCase();
+      isAugmentMode = Boolean(now && (gm === 'KIWI' || gm === 'CHERRY' || gm === 'ARAM' || qn.includes('CAOS') || qn.includes('ARENA') || qn.includes('ARAM')));
+
+      if (now && isAugmentMode && config.augmentOverlay) {
+        const mePlayer = state.live.players.find((p) => state.live.me && p.riotId === state.live.me) ?? state.live.players[0];
+        if (mePlayer && (!liveAugChamp || liveAugChamp.raw !== `${mePlayer.championName}:${mePlayer.rawChampion}`)) {
+          const rawKey = `${mePlayer.championName}:${mePlayer.rawChampion}`;
+          liveAugChamp = { raw: rawKey, champion: { id: null, name: mePlayer.championName || '' }, augments: [] };
+          void activeBridge
+            .getAugmentsForChampion({ championName: mePlayer.championName, rawChampion: mePlayer.rawChampion })
+            .then((res) => {
+              if (res && liveAugChamp?.raw === rawKey) {
+                liveAugChamp = { raw: rawKey, champion: res.champion, augments: res.augments };
+                writeAugScanRect();
+              }
+            })
+            .catch(() => {});
+        }
+        ensureAugWatcher();
+        writeAugScanRect();
+      } else {
+        liveAugChamp = null;
+        stopAugWatcher();
+      }
+
       if (now === inGame) return;
       inGame = now;
       updateTrayMenu();
       if (!inGame) {
         lolRect = null;
+        lolPhysicalRect = null;
         setMode('hidden');
       } else if (mode !== 'panel') {
         setMode('auto');

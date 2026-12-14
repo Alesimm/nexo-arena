@@ -3,7 +3,6 @@ import { fetchOpggBuild, type OpggBuildData } from '../bridge/client';
 import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, teamComposition, type BuildPlan, type BuildVariant } from '../core/builds';
 import { img, loadAbilities, useChampions, type Champ, type ChampAbility } from '../data/ddragon';
 import { RUNE_ICON, SPELL_BY_KEY, useMetaData, type MetaItem } from '../data/meta';
-import { AugmentAdvisor } from './AugmentAdvisor';
 import { cx, tierBadge } from './kit';
 
 export { tierBadge };
@@ -44,7 +43,6 @@ export function BlitzBuildBoard({
   const [sortTab, setSortTab] = useState<'best' | 'wr' | 'common'>('best');
   const [opgg, setOpgg] = useState<OpggBuildData | null>(null);
   const [loadingOpgg, setLoadingOpgg] = useState(true);
-  const [showAugAdvisor, setShowAugAdvisor] = useState(false);
   const [abilities, setAbilities] = useState<ChampAbility[] | null>(null);
   const version = champs?.version ?? null;
 
@@ -186,6 +184,12 @@ export function BlitzBuildBoard({
   const runeRec = useMemo(() => (meta ? pickRuneRecommendation(meta.recsByChampKey[champ.key], mapId, position) : null), [meta, champ.key, mapId, position]);
   const enemyComp = useMemo(() => teamComposition(enemyChamps), [enemyChamps]);
   const allyComp = useMemo(() => teamComposition(allyChamps), [allyChamps]);
+  const visibleVariants = useMemo(() => {
+    const main = variants.filter((v) => !v.id.startsWith('pro-'));
+    if (sortTab === 'wr') return main.slice().sort((a, b) => (b.wr ?? 0) - (a.wr ?? 0));
+    if (sortTab === 'common') return main.slice().sort((a, b) => (b.games ?? 0) - (a.games ?? 0));
+    return main;
+  }, [variants, sortTab]);
   const csGoal = gameTime != null && mapId === 11 ? csBenchmark(position, gameTime, currentCs) : null;
 
   if (!meta || !plan || !version) {
@@ -203,12 +207,6 @@ export function BlitzBuildBoard({
       : [];
   const spells = (active?.id === 'opgg' && opgg?.spells.length ? opgg.spells : runeRec?.summonerSpellIds ?? []).map((id) => SPELL_BY_KEY[id]).filter(Boolean);
   const abilityBySlot = (slot: 'Q' | 'W' | 'E' | 'R') => abilities?.find((a) => a.slot === slot);
-  const visibleVariants = useMemo(() => {
-    const main = variants.filter((v) => !v.id.startsWith('pro-'));
-    if (sortTab === 'wr') return main.slice().sort((a, b) => (b.wr ?? 0) - (a.wr ?? 0));
-    if (sortTab === 'common') return main.slice().sort((a, b) => (b.games ?? 0) - (a.games ?? 0));
-    return main;
-  }, [variants, sortTab]);
   const sumTier = opgg?.summary ? tierBadge(opgg.summary.tier) : null;
 
   return (
@@ -392,35 +390,6 @@ export function BlitzBuildBoard({
                   </span>
                 ))}
               </div>
-            </div>
-          )}
-
-          {(opgg?.augments?.length || mapId === 12) && (
-            <div className="blitz-row">
-              <div className="row between center-y">
-                <span className="blitz-sec-label">Mejores Aumentos (ARAM Caos / Modos especiales)</span>
-                <button type="button" className="btn ghost small" onClick={() => setShowAugAdvisor((v) => !v)}>
-                  {showAugAdvisor ? 'Ocultar comparador' : 'Comparar 3 aumentos'}
-                </button>
-              </div>
-              {showAugAdvisor ? (
-                <AugmentAdvisor champ={champ} version={version} compact />
-              ) : opgg?.augments && opgg.augments.length > 0 ? (
-                <div className="aug-grid">
-                  {opgg.augments.slice(0, 6).map((aug) => {
-                    const tb = tierBadge(aug.tier);
-                    return (
-                      <div key={aug.id} className="aug-card" title={aug.desc}>
-                        <div className="row between center-y">
-                          <strong>{aug.name}</strong>
-                          <span className={cx('tier-pill', tb.cls)}>{tb.label}</span>
-                        </div>
-                        <small className="muted">{aug.desc}</small>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
             </div>
           )}
 

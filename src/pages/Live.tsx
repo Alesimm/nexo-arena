@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
-import { clock } from '../core/live';
+import { classifyMatchWorth, clock } from '../core/live';
 import { computeStats } from '../core/stats';
 import { OVERLAY_CORNERS, type OverlayCorner, type OverlaySettings } from '../core/types';
-import { useChampions, type Champ } from '../data/ddragon';
-import { focusMainWindow, pushOverlayConfig, resetOverlayPos, setCompactMove, setOverlayMode, useDesktop } from '../desktop';
+import { img, useChampions, type Champ } from '../data/ddragon';
+import { focusMainWindow, pushOverlayConfig, refreshDesktopState, resetOverlayPos, setCompactMove, setOverlayMode, useDesktop } from '../desktop';
 import { saveSettings, useApp } from '../store/store';
 import { Avatar, playerName, WinBar } from '../ui/bits';
-import { AugmentAdvisor } from '../ui/AugmentAdvisor';
 import { BlitzBuildBoard } from '../ui/BlitzBuildBoard';
 import { Btn, cx, Empty, navigate, Panel, Segmented, Switch } from '../ui/kit';
 import { LiveBanner } from '../ui/LiveBanner';
@@ -182,14 +181,29 @@ export function LivePage() {
   const enemyChamps = allRows.filter((r) => r.p.team !== myTeamId && r.champ).map((r) => r.champ as Champ);
   const mapId = view.live.gameMode === 'ARAM' ? 12 : 11;
   const scoutInput = allRows.filter((r) => r.p.riotId).map((r) => ({ riotId: r.p.riotId, championKey: r.champ?.key }));
+  const liveClass = view.demo
+    ? null
+    : classifyMatchWorth(
+        { isCustom: bridge.lcu.isCustom, queueId: bridge.lcu.queueId, queueName: bridge.lcu.queueName, players: view.live.players },
+        app.players,
+      );
 
   return (
     <>
       <header className="page-head">
         <div>
-          <h1>En vivo</h1>
+          <div className="row gap-s center-y wrap">
+            <h1>En vivo</h1>
+            {liveClass && (
+              <span className={cx('scout-tag', liveClass.visibility === 'private' ? 'good' : 'info')}>
+                {liveClass.label}
+              </span>
+            )}
+          </div>
           <p className="muted">
-            {view.demo ? 'Partida simulada para probar el panel: no cuenta para la clasificación.' : `${view.matched} de ${view.live.players.length} jugadores reconocidos por su Riot ID.`}
+            {view.demo
+              ? 'Partida simulada para probar el panel: no cuenta para la clasificación.'
+              : `${view.matched} de ${view.live.players.length} jugadores reconocidos por su Riot ID.`}
           </p>
         </div>
         <div className="row gap wrap">
@@ -211,7 +225,7 @@ export function LivePage() {
           {view.demo ? (
             <Btn onClick={() => setDemo(false)}>Detener simulación</Btn>
           ) : (
-            !app.pending && (
+            !app.pending && liveClass?.visibility === 'private' && (
               <Btn kind="primary" onClick={() => navigate('partida')}>
                 Registrar esta partida
               </Btn>
@@ -240,9 +254,6 @@ export function LivePage() {
           gameTime={view.live.gameTime}
           currentCs={focusRow.p.cs}
         />
-      )}
-      {focusRow?.champ && (mapId === 12 || (view.live.gameMode && view.live.gameMode !== 'CLASSIC')) && (
-        <AugmentAdvisor champ={focusRow.champ} version={view.version} />
       )}
       <div className="grid-2 wide-left">
         <Panel title="Objetivos">
@@ -297,10 +308,42 @@ const CORNER_ICON: Record<OverlayCorner, string> = {
   'bottom-right': '↘',
 };
 
+const AUG_TIER_COLOR: Record<string, string> = { S: 'tier-s', A: 'tier-a', B: 'tier-b', C: 'tier-c', D: 'tier-d' };
+
+function OverlayAugments({ scale }: { scale: number }) {
+  const desktop = useDesktop();
+  const { data: champs } = useChampions();
+
+  useEffect(() => {
+    void refreshDesktopState();
+    const id = window.setInterval(() => void refreshDesktopState(), 350);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const augs = desktop?.augments;
+  if (!augs?.cards?.length) return null;
+  const ver = champs?.version;
+
+  return (
+    <div className="ov-aug-strip" style={{ zoom: scale }}>
+      {augs.cards.map((c) => (
+        <div key={`${c.slot}-${c.id}`} className={cx('ov-aug-pill', AUG_TIER_COLOR[c.tierLabel] ?? 'tier-b', c.bestPick && 'best')} style={{ left: `${c.cx * 100}%` }}>
+          {ver && augs.championId && <img src={img.square(ver, augs.championId)} width={22} height={22} alt="" />}
+          <span className="ov-aug-copy">
+            <small>{augs.championName || 'Aumento'}</small>
+            <b>Tier {c.tierLabel}</b>
+          </span>
+          {c.bestPick && c.tier <= 3 && <em className="ov-aug-best">MEJOR</em>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function OverlayPage({ mode }: { mode: string }) {
   const app = useApp();
   const { bridge, view } = useLive();
-  const [tab, setTab] = useState<'scout' | 'match' | 'assist' | 'augments' | 'group'>('scout');
+  const [tab, setTab] = useState<'scout' | 'match' | 'assist' | 'group'>('scout');
   const [showOpts, setShowOpts] = useState(false);
   const [scouts, setScouts] = useState<Record<string, RiotAccountScout>>({});
   const [scouting, setScouting] = useState(false);
@@ -346,6 +389,10 @@ export function OverlayPage({ mode }: { mode: string }) {
       .catch(() => null)
       .finally(() => setScouting(false));
   }, [autoKey, autoKeyDone, view, app.settings.region]);
+
+  if (mode === 'augments') {
+    return <OverlayAugments scale={overlay.scale} />;
+  }
 
   if (mode === 'compact-move') {
     return (
@@ -413,9 +460,6 @@ export function OverlayPage({ mode }: { mode: string }) {
           <button type="button" className={cx(tab === 'assist' && 'on')} onClick={() => setTab('assist')}>
             Build
           </button>
-          <button type="button" className={cx(tab === 'augments' && 'on')} onClick={() => setTab('augments')}>
-            Aumentos
-          </button>
           <button type="button" className={cx(tab === 'group' && 'on')} onClick={() => setTab('group')}>
             Grupo
           </button>
@@ -472,15 +516,6 @@ export function OverlayPage({ mode }: { mode: string }) {
       <div className="ov-body">
         {tab === 'group' ? (
           <GroupTab />
-        ) : tab === 'augments' ? (
-          focusRow?.champ ? (
-            <AugmentAdvisor champ={focusRow.champ} version={view?.version ?? null} compact />
-          ) : (
-            <div className="live-wait">
-              <h2>Aumentos en espera</h2>
-              <p>Al entrar en ARAM Caos o Arena podrás comparar aquí los 3 aumentos que te salgan en pantalla.</p>
-            </div>
-          )
         ) : tab === 'assist' ? (
           focusRow?.champ ? (
             <BlitzBuildBoard
