@@ -281,39 +281,132 @@ async function opggMcpCall(name, args) {
   return json?.result?.content?.[0]?.text ?? null;
 }
 
-async function fetchOpggBuild(championId, position, mode, championKey = null) {
+/**
+ * Parsea el top 3 de jugadores OTP / Master+ de un campeón (lol_list_champion_leaderboard).
+ */
+export function parseOpggLeaderboard(text) {
+  if (typeof text !== 'string' || !text.includes('LolListChampionLeaderboard(')) return [];
+  const body = text.slice(text.indexOf('LolListChampionLeaderboard('));
+  const rx = /Leaderboard\((\d+),Summoner\(\d+,"[^"]*","[^"]*","[^"]*","([^"]+)","([^"]+)","[^"]*","[^"]*","([^"]*)",\d+,"[^"]*",\[LeagueStat\("SOLORANKED",TierInfo\("([^"]*)",[^,]*,(\d+|null)/g;
+  const out = [];
+  for (const m of body.matchAll(rx)) {
+    out.push({
+      rank: Number(m[1]) || out.length + 1,
+      gameName: m[2],
+      tagLine: m[3],
+      profileImageUrl: m[4] || null,
+      tier: (m[5] || 'MASTER').toUpperCase(),
+      lp: m[6] && m[6] !== 'null' ? Number(m[6]) : 0,
+    });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+/**
+ * Parsea la partida más reciente con un campeón concreto desde lol_list_summoner_matches.
+ */
+export function parseOpggProMatch(text, championKey) {
+  if (typeof text !== 'string' || !text.includes('LolListSummonerMatches(')) return null;
+  const body = text.slice(text.indexOf('LolListSummonerMatches('));
+  const rx = /GameHistory\("[^"]*","([^"]+)",\[Participant\(Summoner\("[^"]*"\),(\d+),"[^"]*","[^"]*",\[([0-9,\s]*)\],Stats\((\d+),(\d+),(\d+),"(WIN|LOSE)"\)\)\]\)/g;
+  for (const m of body.matchAll(rx)) {
+    if (championKey && String(m[2]) !== String(championKey)) continue;
+    const items = m[3].split(',').map((s) => Number(s.trim())).filter((n) => n >= 2000);
+    if (items.length < 2) continue;
+    return {
+      createdAt: m[1],
+      championKey: String(m[2]),
+      items: items.slice(0, 6),
+      k: Number(m[4]) || 0,
+      d: Number(m[5]) || 0,
+      a: Number(m[6]) || 0,
+      win: m[7] === 'WIN',
+    };
+  }
+  return null;
+}
+
+async function fetchOpggProBuilds(championId, championKey) {
+  const lbText = await opggMcpCall('lol_list_champion_leaderboard', { champion: opggChamp(championId), region: 'KR' }).catch(() => null);
+  const leaders = parseOpggLeaderboard(lbText);
+  if (!leaders.length) return [];
+  const rows = await Promise.all(
+    leaders.map(async (p) => {
+      const mText = await opggMcpCall('lol_list_summoner_matches', {
+        game_name: p.gameName,
+        tag_line: p.tagLine,
+        region: 'KR',
+        limit: 5,
+        desired_output_fields: ['data.game_history[].{created_at,participants[].{champion_id,position,team_key,items[],summoner.{game_name},stats.{result,kill,death,assist}}}'],
+      }).catch(() => null);
+      const match = parseOpggProMatch(mText, championKey) ?? parseOpggProMatch(mText, null);
+      if (!match) return null;
+      return {
+        name: p.gameName,
+        tagLine: p.tagLine,
+        region: 'KR',
+        profileImageUrl: p.profileImageUrl,
+        tier: p.tier,
+        lp: p.lp,
+        ...match,
+      };
+    }),
+  );
+  return rows.filter(Boolean);
+}
+
+async function fetchOpggBuild(championId, position, mode, championKey = null, proCache = null) {
   const isAram = String(mode).toUpperCase().includes('ARAM');
   const gameMode = isAram ? 'aram' : mode === 'Flexible' ? 'flex' : 'ranked';
   const pos = isAram ? 'mid' : opggPos(position) === 'all' ? 'mid' : opggPos(position);
-  const [text, augText] = await Promise.all([
-    opggMcpCall('lol_get_champion_analysis', {
-      champion: opggChamp(championId),
-      position: pos,
-      game_mode: gameMode,
-      desired_output_fields: [
-        'champion',
-        'position',
-        'data.summary.average_stats.{play,win_rate,pick_rate,ban_rate,kda,tier,rank}',
-        'data.summary.positions[].counters[].{champion_id,champion_name,play,win}',
-        'data.core_items.{ids[],ids_names[],play,win,pick_rate}',
-        'data.boots.{ids[],ids_names[],play,win,pick_rate}',
-        'data.starter_items.{ids[],ids_names[],play,win,pick_rate}',
-        'data.last_items[].{ids[],ids_names[],play,win,pick_rate}',
-        'data.fourth_items[].{ids[],ids_names[],play,win,pick_rate}',
-        'data.summoner_spells.{ids[],ids_names[],play,win,pick_rate}',
-        'data.runes.{primary_page_id,primary_rune_ids[],secondary_page_id,secondary_rune_ids[],stat_mod_ids[],play,win,pick_rate}',
-        'data.skills.{order[],play,win,pick_rate}',
-        'data.skill_masteries.{ids[],play,win,pick_rate}',
-      ],
-    }),
+  const buildFields = [
+    'champion',
+    'position',
+    'data.summary.average_stats.{play,win_rate,pick_rate,ban_rate,kda,tier,rank}',
+    'data.summary.positions[].counters[].{champion_id,champion_name,play,win}',
+    'data.core_items.{ids[],ids_names[],play,win,pick_rate}',
+    'data.boots.{ids[],ids_names[],play,win,pick_rate}',
+    'data.starter_items.{ids[],ids_names[],play,win,pick_rate}',
+    'data.last_items[].{ids[],ids_names[],play,win,pick_rate}',
+    'data.fourth_items[].{ids[],ids_names[],play,win,pick_rate}',
+    'data.summoner_spells.{ids[],ids_names[],play,win,pick_rate}',
+    'data.runes.{primary_page_id,primary_rune_ids[],secondary_page_id,secondary_rune_ids[],stat_mod_ids[],play,win,pick_rate}',
+    'data.skills.{order[],play,win,pick_rate}',
+    'data.skill_masteries.{ids[],play,win,pick_rate}',
+  ];
+
+  const getPros = async () => {
+    const pk = `pro:${championId}`;
+    const hit = proCache?.get(pk);
+    if (hit && Date.now() - hit.at < 30 * 60_000) return hit.data;
+    const data = await fetchOpggProBuilds(championId, championKey).catch(() => []);
+    if (proCache && data.length) proCache.set(pk, { at: Date.now(), data });
+    return data;
+  };
+
+  const [text, masterText, augText, proBuilds] = await Promise.all([
+    opggMcpCall('lol_get_champion_analysis', { champion: opggChamp(championId), position: pos, game_mode: gameMode, desired_output_fields: buildFields }),
+    !isAram
+      ? opggMcpCall('lol_get_champion_analysis', { champion: opggChamp(championId), position: pos, game_mode: gameMode, tier: 'master_plus', desired_output_fields: ['data.core_items.{ids[],ids_names[],play,win,pick_rate}', 'data.boots.{ids[],ids_names[],play,win,pick_rate}'] }).catch(() => null)
+      : Promise.resolve(null),
     isAram && championKey && Number(championKey) > 0
       ? opggMcpCall('lol_list_aram_augments', { champion_id: Number(championKey) })
       : Promise.resolve(null),
+    getPros(),
   ]);
   const parsed = parseOpggAnalysis(text);
   if (!parsed) return null;
+  const masterParsed = parseOpggAnalysis(masterText);
+  const sameCore = masterParsed?.core && parsed.core && masterParsed.core.ids.join(',') === parsed.core.ids.join(',');
+  const altCore = masterParsed?.core && !sameCore ? { core: masterParsed.core, boots: masterParsed.boots } : null;
   const augments = parseOpggAramAugments(augText);
-  return augments.length ? { ...parsed, augments } : parsed;
+  return {
+    ...parsed,
+    ...(altCore ? { altCore } : {}),
+    ...(proBuilds.length ? { proBuilds } : {}),
+    ...(augments.length ? { augments } : {}),
+  };
 }
 
 async function fetchOpggModeEval(championId, mode, position = 'MID') {
@@ -1123,7 +1216,7 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
       const hit = buildCache.get(key);
       if (hit && Date.now() - hit.at < 15 * 60_000) return { status: 200, body: hit.data };
       try {
-        const data = await fetchOpggBuild(champ, pos, mode, champKey);
+        const data = await fetchOpggBuild(champ, pos, mode, champKey, buildCache);
         if (!data) return { status: 404, body: { error: 'Sin datos en vivo para esta combinación.' } };
         if (buildCache.size >= 160) buildCache.delete(buildCache.keys().next().value);
         buildCache.set(key, { at: Date.now(), data });

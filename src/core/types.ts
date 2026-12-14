@@ -191,7 +191,7 @@ export const OVERLAY_CORNERS = ['top-left', 'top-center', 'top-right', 'bottom-l
 export type OverlayCorner = (typeof OVERLAY_CORNERS)[number];
 
 /** Atajos que se ofrecen para abrir el overlay (formato de acelerador de Electron). */
-export const OVERLAY_HOTKEYS = ['F9', 'F8', 'Insert', 'Control+Shift+Space', 'Alt+Z', 'Shift+Tab', 'Control+Shift+O'] as const;
+export const OVERLAY_HOTKEYS = ['Control+Shift+Space', 'F9', 'F8', 'Insert', 'Alt+Z', 'Shift+Tab', 'Control+Shift+O'] as const;
 
 export interface OverlaySettings {
   enabled: boolean;
@@ -244,7 +244,7 @@ export const defaultSettings = (): Settings => ({
   autoOpenLive: true,
   closeToTray: true,
   match: { teamSize: 5, balance: 'balanced', roleMode: 'preference', gameMode: GAME_MODES[0] },
-  overlay: { enabled: true, hotkey: OVERLAY_HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1, showGold: true, showObjectives: true },
+  overlay: { enabled: false, hotkey: OVERLAY_HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1, showGold: true, showObjectives: true },
 });
 
 /** Completa unos ajustes guardados (quizá de una versión anterior) con los valores por defecto. */

@@ -4,7 +4,7 @@ import { clock } from './core/live';
 import { pushOverlayConfig, pushTrayConfig, useDesktop } from './desktop';
 import { LivePage, OverlayPage } from './pages/Live';
 import { HomePage, LEGAL_API } from './pages/Misc';
-import { useApp } from './store/store';
+import { saveSettings, useApp } from './store/store';
 import { applyTheme } from './theme';
 import { ChampDatalist } from './ui/bits';
 import { ConfirmHost, cx, navigate, useRoute } from './ui/kit';
@@ -142,6 +142,17 @@ function Shell({ route }: { route: string[] }) {
           ))}
         </nav>
         <div className="topbar-right">
+          {desktop && (
+            <button
+              type="button"
+              className={cx('ov-subtle-toggle', overlay.enabled && 'on')}
+              onClick={() => saveSettings({ overlay: { ...overlay, enabled: !overlay.enabled } })}
+              title={overlay.enabled ? 'Overlay activo dentro de partida (clic para desactivar)' : 'Overlay apagado (clic para activar)'}
+            >
+              <i aria-hidden="true" />
+              <span>Overlay</span>
+            </button>
+          )}
           <a href="#/ajustes" className={cx('top-settings', (current === 'ajustes' || current === 'riot') && 'on')} title="Ajustes">
             {icon(<path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4.5v5M10 14.5v5" />)}
             <span>Ajustes</span>

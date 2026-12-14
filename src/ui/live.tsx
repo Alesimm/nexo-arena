@@ -217,11 +217,11 @@ function Cell({ row, side, view, dense, scout }: { row?: LiveRow; side: 'blue' |
       </span>
       <span className="lb-who">
         <strong>
-          {row.player ? playerName(row.player) : riotName}
+          {riotName}
           {row.isMe && <em>tú</em>}
         </strong>
         <small>
-          {row.player ? `${row.player.rating} pts` : (row.champ?.name ?? p.championName ?? '')}
+          {row.player ? `${playerName(row.player)} · ${row.player.rating} pts` : (row.champ?.name ?? p.championName ?? '')}
           {row.record ? ` · ${pct(row.record.wins / row.record.games)} con ${row.champ?.name} (${row.record.games})` : ''}
         </small>
         <RiotScoutBadges scout={scout} />
@@ -346,10 +346,13 @@ export function BlitzMatchCards({ view, scouts }: { view: LiveView; scouts?: Rec
         <div className="bcard-mid">
           <div className="bcard-name">
             <strong>
-              {row.player ? playerName(row.player) : (row.p.riotId || 'Jugador').split('#')[0]}
+              {(row.p.riotId || 'Jugador').split('#')[0]}
               {row.isMe && <em>tú</em>}
             </strong>
-            <small>{row.champ?.name ?? row.p.championName ?? ''}</small>
+            <small>
+              {row.champ?.name ?? row.p.championName ?? ''}
+              {row.player ? ` · ${playerName(row.player)}` : ''}
+            </small>
           </div>
           {row.champ && view.version && (
             <img className="bcard-avatar" src={img.square(view.version, row.champ.id)} width={44} height={44} alt={row.champ.name} />

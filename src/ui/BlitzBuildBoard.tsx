@@ -48,7 +48,7 @@ export function BlitzBuildBoard({
   const { data: champs } = useChampions();
   const { data: meta, error } = useMetaData(champs?.version ?? null);
   const [variantId, setVariantId] = useState<string>('opgg');
-  const [sortTab, setSortTab] = useState<'best' | 'wr' | 'styles'>('best');
+  const [sortTab, setSortTab] = useState<'best' | 'wr' | 'common'>('best');
   const [opgg, setOpgg] = useState<OpggBuildData | null>(null);
   const [loadingOpgg, setLoadingOpgg] = useState(true);
   const [abilities, setAbilities] = useState<ChampAbility[] | null>(null);
@@ -93,61 +93,95 @@ export function BlitzBuildBoard({
     if (opgg?.core?.ids.length) {
       const byId = meta.itemsById;
       const base = baseVariants[0].plan;
-      const coreItems = opgg.core.ids.map((id) => byId[id]).filter((x): x is MetaItem => Boolean(x));
-      const bootItem = opgg.boots?.ids[0] ? byId[opgg.boots.ids[0]] : base.boots?.item ?? null;
-      const startItems = opgg.starter?.ids.length ? opgg.starter.ids.map((id) => byId[id]).filter((x): x is MetaItem => Boolean(x)) : base.starting;
-      const extras = opgg.extraItems.map((id) => byId[id]).filter((x): x is MetaItem => Boolean(x));
-      const buildOrder: MetaItem[] = [];
-      const pushComps = (it: MetaItem | undefined) => {
-        if (!it) return;
-        for (const cid of it.from.slice(0, 3)) {
-          const c = byId[Number(cid)];
-          if (c) buildOrder.push(c);
+      const buildFromCore = (coreIds: number[], bootId: number | undefined, id: string, label: string, subtitle: string, wr?: number, games?: number) => {
+        const coreItems = coreIds.map((cid) => byId[cid]).filter((x): x is MetaItem => Boolean(x));
+        const bootItem = bootId ? byId[bootId] : base.boots?.item ?? null;
+        const startItems = opgg.starter?.ids.length ? opgg.starter.ids.map((cid) => byId[cid]).filter((x): x is MetaItem => Boolean(x)) : base.starting;
+        const extras = opgg.extraItems.map((cid) => byId[cid]).filter((x): x is MetaItem => Boolean(x));
+        const buildOrder: MetaItem[] = [];
+        const pushComps = (it: MetaItem | undefined) => {
+          if (!it) return;
+          for (const cid of it.from.slice(0, 3)) {
+            const c = byId[Number(cid)];
+            if (c) buildOrder.push(c);
+          }
+          buildOrder.push(it);
+        };
+        pushComps(coreItems[0]);
+        if (bootItem) {
+          if (byId[1001]) buildOrder.push(byId[1001]);
+          buildOrder.push(bootItem);
         }
-        buildOrder.push(it);
+        pushComps(coreItems[1]);
+        const completed = [
+          ...(coreItems[0] ? [coreItems[0]] : []),
+          ...(bootItem ? [bootItem] : []),
+          ...coreItems.slice(1),
+          ...extras.filter((e) => !coreItems.some((c) => c.id === e.id) && e.id !== bootItem?.id),
+          ...base.situational.map((s) => s.item),
+        ].slice(0, 6);
+        const situ = [
+          ...extras.map((item) => ({ item, reason: 'Popular en el parche actual' })),
+          ...base.situational.filter((s) => !extras.some((e) => e.id === s.item.id)),
+        ].slice(0, 8);
+        let levels = base.abilityOrder.levels;
+        if (opgg.skills?.order.length) {
+          const padded = opgg.skills.order.slice(0, 18);
+          while (padded.length < 18) padded.push(base.abilityOrder.levels[padded.length] ?? 'W');
+          levels = padded;
+        }
+        const planObj: BuildPlan = {
+          archetype: base.archetype,
+          starting: startItems.length ? startItems : base.starting,
+          buildOrder: buildOrder.length ? buildOrder.slice(0, 10) : base.buildOrder,
+          boots: bootItem ? { item: bootItem, reason: 'Botas más usadas en el parche' } : base.boots,
+          core: coreItems.length ? coreItems.map((item) => ({ item, reason: 'Core real del parche' })) : base.core,
+          completed,
+          situational: situ,
+          abilityOrder: { priority: opgg.skills?.priority ?? base.abilityOrder.priority, levels },
+        };
+        return { id, label, subtitle, tag: 'META', wr, games, plan: planObj };
       };
-      pushComps(coreItems[0]);
-      if (bootItem) {
-        if (byId[1001]) buildOrder.push(byId[1001]);
-        buildOrder.push(bootItem);
+
+      list.push(
+        buildFromCore(
+          opgg.core.ids,
+          opgg.boots?.ids[0],
+          'opgg',
+          `Meta actual (${queueName ?? (mapId === 12 ? 'ARAM' : 'Solo/Dúo')})`,
+          `${opgg.core.play.toLocaleString('es')} partidas · parche actual`,
+          Math.round(opgg.core.winRate * 100),
+          opgg.core.play,
+        ),
+      );
+      if (opgg.altCore?.core?.ids.length) {
+        list.push(
+          buildFromCore(
+            opgg.altCore.core.ids,
+            opgg.altCore.boots?.ids[0] ?? opgg.boots?.ids[0],
+            'opgg-master',
+            'Alto Elo (Master+)',
+            `${opgg.altCore.core.play.toLocaleString('es')} partidas · Master+`,
+            Math.round(opgg.altCore.core.winRate * 100),
+            opgg.altCore.core.play,
+          ),
+        );
       }
-      pushComps(coreItems[1]);
-      const completed = [
-        ...(coreItems[0] ? [coreItems[0]] : []),
-        ...(bootItem ? [bootItem] : []),
-        ...coreItems.slice(1),
-        ...extras.filter((e) => !coreItems.some((c) => c.id === e.id) && e.id !== bootItem?.id),
-        ...base.situational.map((s) => s.item),
-      ].slice(0, 6);
-      const situ = [
-        ...extras.map((item) => ({ item, reason: 'Popular en el parche actual' })),
-        ...base.situational.filter((s) => !extras.some((e) => e.id === s.item.id)),
-      ].slice(0, 8);
-      let levels = base.abilityOrder.levels;
-      if (opgg.skills?.order.length) {
-        const padded = opgg.skills.order.slice(0, 18);
-        while (padded.length < 18) padded.push(base.abilityOrder.levels[padded.length] ?? 'W');
-        levels = padded;
+      for (const [idx, pro] of (opgg.proBuilds ?? []).entries()) {
+        const proItems = pro.items.map((cid) => byId[cid]).filter((x): x is MetaItem => Boolean(x));
+        if (proItems.length < 2) continue;
+        list.push(
+          buildFromCore(
+            pro.items,
+            undefined,
+            `pro-${idx}`,
+            `Pro · ${pro.name}`,
+            `${pro.tier} ${pro.lp} PL · ${pro.k}/${pro.d}/${pro.a} (${pro.win ? 'Victoria' : 'Derrota'})`,
+            pro.win ? 100 : undefined,
+            undefined,
+          ),
+        );
       }
-      const opggPlan: BuildPlan = {
-        archetype: base.archetype,
-        starting: startItems.length ? startItems : base.starting,
-        buildOrder: buildOrder.length ? buildOrder.slice(0, 10) : base.buildOrder,
-        boots: bootItem ? { item: bootItem, reason: 'Botas más usadas en el parche' } : base.boots,
-        core: coreItems.length ? coreItems.map((item) => ({ item, reason: 'Core principal del parche' })) : base.core,
-        completed,
-        situational: situ,
-        abilityOrder: { priority: opgg.skills?.priority ?? base.abilityOrder.priority, levels },
-      };
-      list.push({
-        id: 'opgg',
-        label: `Meta actual (${queueName ?? (mapId === 12 ? 'ARAM' : 'Solo/Dúo')})`,
-        subtitle: `${opgg.core.play.toLocaleString('es')} partidas analizadas`,
-        tag: 'META',
-        wr: Math.round(opgg.core.winRate * 100),
-        games: opgg.core.play,
-        plan: opggPlan,
-      });
     }
     return [...list, ...baseVariants];
   }, [meta, baseVariants, opgg, queueName, mapId]);
@@ -175,7 +209,12 @@ export function BlitzBuildBoard({
       : [];
   const spells = (active?.id === 'opgg' && opgg?.spells.length ? opgg.spells : runeRec?.summonerSpellIds ?? []).map((id) => SPELL_BY_KEY[id]).filter(Boolean);
   const abilityBySlot = (slot: 'Q' | 'W' | 'E' | 'R') => abilities?.find((a) => a.slot === slot);
-  const visibleVariants = sortTab === 'styles' ? variants.filter((v) => v.id !== 'opgg') : variants;
+  const visibleVariants = useMemo(() => {
+    const main = variants.filter((v) => !v.id.startsWith('pro-'));
+    if (sortTab === 'wr') return main.slice().sort((a, b) => (b.wr ?? 0) - (a.wr ?? 0));
+    if (sortTab === 'common') return main.slice().sort((a, b) => (b.games ?? 0) - (a.games ?? 0));
+    return main;
+  }, [variants, sortTab]);
   const sumTier = opgg?.summary ? tierBadge(opgg.summary.tier) : null;
 
   return (
@@ -222,8 +261,8 @@ export function BlitzBuildBoard({
             <button type="button" className={cx(sortTab === 'wr' && 'on')} onClick={() => setSortTab('wr')}>
               Win Rate
             </button>
-            <button type="button" className={cx(sortTab === 'styles' && 'on')} onClick={() => setSortTab('styles')}>
-              Estilos
+            <button type="button" className={cx(sortTab === 'common' && 'on')} onClick={() => setSortTab('common')}>
+              Popular
             </button>
           </div>
           <div className="blitz-sec-label">Estilos de build</div>
@@ -243,6 +282,39 @@ export function BlitzBuildBoard({
               </button>
             ))}
           </div>
+
+          {opgg?.proBuilds && opgg.proBuilds.length > 0 && (
+            <div className="blitz-box">
+              <div className="blitz-sec-label">Pro / OTP Builds (Alto Elo)</div>
+              <div className="pro-builds">
+                {opgg.proBuilds.map((pro, idx) => (
+                  <button
+                    key={`${pro.name}-${idx}`}
+                    type="button"
+                    className={cx('pro-row', active?.id === `pro-${idx}` && 'on')}
+                    onClick={() => setVariantId(`pro-${idx}`)}
+                    title={`Ver build exacta de ${pro.name} (${pro.k}/${pro.d}/${pro.a})`}
+                  >
+                    <span className="pro-ava">
+                      {pro.profileImageUrl ? <img src={pro.profileImageUrl} width={28} height={28} alt="" loading="lazy" /> : <i />}
+                      <em>{pro.region}</em>
+                    </span>
+                    <span className="pro-info">
+                      <strong>{pro.name}</strong>
+                      <small>
+                        {pro.tier} {pro.lp} PL · <b className={pro.win ? 'v-win' : 'v-loss'}>{pro.k}/{pro.d}/{pro.a}</b>
+                      </small>
+                    </span>
+                    <span className="pro-items">
+                      {pro.items.slice(0, 2).map((id, i) => (
+                        <img key={`${id}-${i}`} src={img.item(version, id)} width={22} height={22} alt="" />
+                      ))}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {opgg?.counters && opgg.counters.length > 0 && (
             <div className="blitz-box">

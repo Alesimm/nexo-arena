@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby, parseOpggAnalysis, parseOpggAramAugments, parseOpggSummonerProfile, parseOpggSynergies, parseOpggTierList } from '../bridge/core.mjs';
+import { createBridge, parseChampSelect, parseEog, parseHistory, parseLcuMatchList, parseLcuRanked, parseLive, parseLobby, parseOpggAnalysis, parseOpggAramAugments, parseOpggLeaderboard, parseOpggProMatch, parseOpggSummonerProfile, parseOpggSynergies, parseOpggTierList } from '../bridge/core.mjs';
 import { demoClock, demoGame } from '../bridge/demo.mjs';
 
 const eogBlock = {
@@ -486,5 +486,12 @@ describe('builds reales OP.GG MCP', () => {
     expect(prof?.solo).toMatchObject({ tier: 'DIAMOND', rank: 'I', lp: 75, wins: 448, losses: 371, hotStreak: true });
     expect(prof?.champStats).toMatchObject({ championKey: '777', play: 63, win: 31, avgCs: 227 });
     expect(parseOpggSummonerProfile('')).toBeNull();
+
+    const lb = parseOpggLeaderboard('LolListChampionLeaderboard("KR","887",[Leaderboard(1,Summoner(93131865,"a","b","c","automatic world","KR9","","","https://img/p.jpg",340,"2026-12-14",[LeagueStat("SOLORANKED",TierInfo("MASTER",1,1143,null,"",""),959,940,false)]))])');
+    expect(lb).toHaveLength(1);
+    expect(lb[0]).toMatchObject({ rank: 1, gameName: 'automatic world', tagLine: 'KR9', tier: 'MASTER', lp: 1143 });
+
+    const pm = parseOpggProMatch('LolListSummonerMatches(Data([GameHistory("id1","2026-12-13T10:23:06+09:00",[Participant(Summoner("automatic world"),887,"BLUE","TOP",[3158,3157,4645,4633,3089],Stats(7,6,7,"WIN"))])]))', '887');
+    expect(pm).toMatchObject({ championKey: '887', items: [3158, 3157, 4645, 4633, 3089], k: 7, d: 6, a: 7, win: true });
   });
 });

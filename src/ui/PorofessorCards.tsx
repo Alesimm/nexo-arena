@@ -140,7 +140,9 @@ export function PorofessorCards({
     const q = scout?.solo ?? scout?.flex;
     const cs = scout?.champStats;
     const [rawName, rawTag] = (row.p.riotId || '').split('#');
-    const displayName = row.player ? playerName(row.player) : rawName || 'Jugador';
+    const lolName = rawName || (row.player ? playerName(row.player) : 'Jugador');
+    const groupAlias = row.player ? playerName(row.player) : null;
+    const showAlias = Boolean(groupAlias && groupAlias.toLowerCase() !== lolName.toLowerCase());
     const roleKey = row.p.position ? (LANE_ROLE[row.p.position] ?? row.p.position) : null;
     const roleText = roleKey ? (ROLE_LABEL[roleKey] ?? roleKey) : 'Libre';
     const rate = csPerMin(row.p.cs, view.live.gameTime);
@@ -181,12 +183,15 @@ export function PorofessorCards({
             )}
           </span>
           <div className="pf-ident">
-            <strong title={row.p.riotId || displayName}>
-              <span className="pf-nick">{displayName}</span>
+            <strong title={row.p.riotId || lolName}>
+              <span className="pf-nick">{lolName}</span>
               {rawTag && <em className="pf-tag">#{rawTag}</em>}
               {row.isMe && <b className="pf-me">TÚ</b>}
             </strong>
-            <small>{scout?.level != null ? `Nivel ${scout.level}` : `Nv. ${row.p.level ?? 1} en partida`}</small>
+            <small>
+              {scout?.level != null ? `Nivel ${scout.level}` : `Nv. ${row.p.level ?? 1}`}
+              {showAlias && <span className="pf-alias"> · {groupAlias}</span>}
+            </small>
           </div>
         </header>
 

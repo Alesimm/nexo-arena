@@ -17,7 +17,7 @@ const dist = path.join(here, '..', 'dist');
 const ORIGIN = 'app://nexo';
 const WEB = { contextIsolation: true, nodeIntegration: false, sandbox: true };
 
-const HOTKEYS = ['F9', 'F8', 'Insert', 'Control+Shift+Space', 'Alt+Z', 'Shift+Tab', 'Control+Shift+O'];
+const HOTKEYS = ['Control+Shift+Space', 'F9', 'F8', 'Insert', 'Alt+Z', 'Shift+Tab', 'Control+Shift+O'];
 const HOTKEY_VKS = {
   F9: [0x78],
   F8: [0x77],
@@ -50,7 +50,7 @@ let watcherKey = null;
 let panelPos = null;
 let compactPos = null;
 let compactMoving = false;
-let config = { enabled: true, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
+let config = { enabled: false, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
 
 const clamp = (v, lo, hi, fallback) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
 const alive = (w) => Boolean(w && !w.isDestroyed());
@@ -99,10 +99,19 @@ function updateTrayMenu() {
   );
 }
 
+function resolveAppIcon() {
+  for (const p of [path.join(here, 'icon.png'), path.join(here, '..', 'build', 'icon.png')]) {
+    if (fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) return img;
+    }
+  }
+  return nativeImage.createEmpty();
+}
+
 function createTray() {
   if (tray) return;
-  const iconPath = path.join(here, '..', 'build', 'icon.png');
-  const icon = fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
+  const icon = resolveAppIcon().resize({ width: 16, height: 16, quality: 'best' });
   tray = new Tray(icon);
   tray.setToolTip('Nexo Arena — En segundo plano');
   tray.on('click', () => showMainWindow());
@@ -117,6 +126,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'Nexo Arena',
+    icon: resolveAppIcon(),
     backgroundColor: '#0a0a0c',
     autoHideMenuBar: true,
     show: false,

@@ -295,10 +295,30 @@ export interface OpggAramAugment {
   popular: number;
 }
 
+export interface OpggProBuild {
+  name: string;
+  tagLine: string;
+  region: string;
+  profileImageUrl: string | null;
+  tier: string;
+  lp: number;
+  createdAt: string;
+  championKey: string;
+  items: number[];
+  k: number;
+  d: number;
+  a: number;
+  win: boolean;
+}
+
 export interface OpggBuildData {
   source: 'opgg';
   summary: { games: number; winRate: number; pickRate: number; banRate: number; kda?: number; tier: number; rank?: number } | null;
   core: { ids: number[]; play: number; win: number; winRate: number; pickRate: number } | null;
+  altCore?: {
+    core: { ids: number[]; play: number; win: number; winRate: number; pickRate: number };
+    boots: { ids: number[]; play: number; win: number; winRate: number; pickRate: number } | null;
+  } | null;
   boots: { ids: number[]; play: number; win: number; winRate: number; pickRate: number } | null;
   starter: { ids: number[]; play: number; win: number } | null;
   extraItems: number[];
@@ -306,6 +326,7 @@ export interface OpggBuildData {
   runes: { primaryStyleId: number; primaryIds: number[]; secondaryStyleId: number; secondaryIds: number[]; play: number; win: number } | null;
   skills: { order: ('Q' | 'W' | 'E' | 'R')[]; priority: ('Q' | 'W' | 'E')[]; play: number; win: number } | null;
   counters: { championId: string; name: string; play: number; win: number; winRate: number }[];
+  proBuilds?: OpggProBuild[];
   augments?: OpggAramAugment[];
 }
 
