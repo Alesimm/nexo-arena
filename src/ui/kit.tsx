@@ -7,6 +7,16 @@ export const plural = (n: number, one: string, many = one + 's') => n + ' ' + (n
 
 export const pct = (n: number) => `${Math.round(n * 100)} %`;
 
+export function tierBadge(tier?: number | null): { label: string; cls: string } {
+  if (tier == null) return { label: '—', cls: 'c' };
+  if (tier <= 0) return { label: 'S+', cls: 's' };
+  if (tier === 1) return { label: 'S', cls: 's' };
+  if (tier === 2) return { label: 'A', cls: 'a' };
+  if (tier === 3) return { label: 'B', cls: 'b' };
+  if (tier === 4) return { label: 'C', cls: 'c' };
+  return { label: 'D', cls: 'd' };
+}
+
 // ───────── Navegación por hash (funciona igual en desarrollo, compilado o abierto desde un .exe) ─────────
 
 const hashPath = () => window.location.hash.replace(/^#\/?/, '');

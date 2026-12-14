@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchOpggAugments, type OpggAramAugment } from '../bridge/client';
 import { img, type Champ } from '../data/ddragon';
-import { tierBadge } from './BlitzBuildBoard';
-import { Btn, cx } from './kit';
+import { Btn, cx, tierBadge } from './kit';
 
 const RARITY_LABEL: Record<number, string> = { 1: 'Plata', 2: 'Oro', 3: 'Prismático' };
 

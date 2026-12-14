@@ -5,7 +5,7 @@
 // El overlay usa dos ventanas transparentes separadas (mini marcador click-through y panel
 // interactivo) para evitar fallos de foco/tamaño en Windows al alternar modos. No inyecta nada
 // en el juego ni lee su memoria; por eso necesita que LoL esté en modo «Sin bordes».
-import { app, BrowserWindow, globalShortcut, Menu, nativeImage, net, protocol, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, globalShortcut, Menu, nativeImage, net, protocol, screen, session, shell, Tray } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,6 +44,7 @@ let lolFocused = false;
 let lolRect = null;
 let shortcutOk = false;
 let panelOpenedAt = 0;
+let panelDraggingUntil = 0;
 let lastToggleAt = 0;
 let watcher = null;
 let watcherKey = null;
@@ -70,12 +71,14 @@ function showMainWindow(routeHash = null) {
   if (!alive(win)) createWindow();
   if (!alive(win)) return;
   if (win.isMinimized()) win.restore();
+  if (!win.webContents.getURL().startsWith(ORIGIN)) void win.loadURL(`${ORIGIN}/`);
   win.show();
-  // En Windows, elevar y soltar alwaysOnTop garantiza traer la ventana al frente incluso tras cerrar a la bandeja.
+  // En Windows, elevar/soltar alwaysOnTop y forzar repintado evita pantalla negra tras minimizar a la bandeja.
   win.setAlwaysOnTop(true);
   win.moveTop();
   win.focus();
   win.setAlwaysOnTop(false);
+  win.webContents.invalidate();
   if (typeof routeHash === 'string' && /^[a-z/-]{0,40}$/.test(routeHash)) {
     void win.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/${routeHash}`)}`).catch(() => {});
   }
@@ -138,10 +141,20 @@ function createWindow() {
   });
   win.removeMenu();
   const reveal = () => {
-    if (alive(win) && !win.isVisible()) win.show();
+    if (!alive(win)) return;
+    if (!win.isVisible()) win.show();
+    win.webContents.invalidate();
   };
   win.once('ready-to-show', reveal);
   win.webContents.once('did-finish-load', reveal);
+  win.webContents.on('render-process-gone', () => {
+    if (alive(win)) void win.loadURL(`${ORIGIN}/`);
+  });
+  win.webContents.on('did-fail-load', () => {
+    setTimeout(() => {
+      if (alive(win)) void win.loadURL(`${ORIGIN}/`);
+    }, 600);
+  });
   setTimeout(reveal, 2500);
   guard(win);
   win.on('close', (event) => {
@@ -238,14 +251,28 @@ function getPanelWin() {
   panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   panelWin.on('page-title-updated', (e) => e.preventDefault());
   guard(panelWin);
+  panelWin.on('will-move', () => {
+    panelDraggingUntil = Date.now() + 2500;
+  });
+  panelWin.on('move', () => {
+    panelDraggingUntil = Date.now() + 1800;
+  });
   panelWin.on('moved', () => {
+    panelDraggingUntil = Date.now() + 1200;
     if (!alive(panelWin)) return;
     const [px, py] = panelWin.getPosition();
     panelPos = { x: px, y: py };
   });
-  // Al hacer clic fuera del panel (en el juego) se cierra solo; margen de 400 ms al abrir.
+  // Al hacer clic fuera del panel (en el juego) se cierra solo; ignora blur transitorio al abrir o arrastrar.
   panelWin.on('blur', () => {
-    if (mode === 'panel' && Date.now() - panelOpenedAt > 400) setMode('auto');
+    if (mode !== 'panel') return;
+    setTimeout(() => {
+      if (mode !== 'panel') return;
+      if (Date.now() - panelOpenedAt < 800) return;
+      if (Date.now() < panelDraggingUntil) return;
+      if (alive(panelWin) && panelWin.isFocused()) return;
+      setMode('auto');
+    }, 180);
   });
   panelWin.on('closed', () => {
     panelWin = null;
@@ -502,9 +529,10 @@ while ($true) {
         }
       } else if (line === 'FOCUS:0' || line === 'FOCUS:1') {
         const next = line === 'FOCUS:1';
-        // Si el propio panel del overlay o el marcador en modo arrastre tiene el foco, no se cierra solo.
+        // Si el propio panel del overlay (o su arrastre) tiene el foco, nunca se cierra solo.
+        if (!next && Date.now() < panelDraggingUntil) continue;
         if (!next && ((alive(panelWin) && panelWin.isFocused()) || (compactMoving && alive(compactWin) && compactWin.isFocused()))) continue;
-        if (!next && mode === 'panel' && Date.now() - panelOpenedAt < 900) continue;
+        if (!next && mode === 'panel' && Date.now() - panelOpenedAt < 1000) continue;
         if (next === lolFocused) continue;
         lolFocused = next;
         if (!next) setMode('hidden');
@@ -587,7 +615,9 @@ if (!app.requestSingleInstanceLock()) {
     isQuitting = true;
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    // Limpia la caché HTTP de versiones previas para que nunca cargue un index.html antiguo (pantalla negra).
+    await session.defaultSession.clearCache().catch(() => {});
     // La clave de API, el respaldo automático y demás datos viven en la carpeta de datos del usuario.
     const userDir = app.getPath('userData');
     const backupFile = path.join(userDir, 'app-state.json');
@@ -629,8 +659,18 @@ if (!app.requestSingleInstanceLock()) {
         return json(out.status, out.body);
       }
       let file = path.normalize(path.join(dist, decodeURIComponent(url.pathname)));
-      if (!file.startsWith(dist) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dist, 'index.html');
-      return net.fetch(pathToFileURL(file).toString());
+      const exists = file.startsWith(dist) && fs.existsSync(file) && !fs.statSync(file).isDirectory();
+      if (!exists) {
+        if (url.pathname.startsWith('/assets/')) return new Response('Not found', { status: 404 });
+        file = path.join(dist, 'index.html');
+      }
+      const res = await net.fetch(pathToFileURL(file).toString());
+      if (file.endsWith('index.html')) {
+        const headers = new Headers(res.headers);
+        headers.set('cache-control', 'no-store');
+        return new Response(res.body, { status: res.status, headers });
+      }
+      return res;
     });
 
     // Registra atajo + vigilante Win32 (foco de LoL + GetAsyncKeyState).

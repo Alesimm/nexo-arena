@@ -4,17 +4,9 @@ import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVari
 import { img, loadAbilities, useChampions, type Champ, type ChampAbility } from '../data/ddragon';
 import { RUNE_ICON, SPELL_BY_KEY, useMetaData, type MetaItem } from '../data/meta';
 import { AugmentAdvisor } from './AugmentAdvisor';
-import { cx } from './kit';
+import { cx, tierBadge } from './kit';
 
-export function tierBadge(tier?: number | null): { label: string; cls: string } {
-  if (tier == null) return { label: '—', cls: 'c' };
-  if (tier <= 0) return { label: 'S+', cls: 's' };
-  if (tier === 1) return { label: 'S', cls: 's' };
-  if (tier === 2) return { label: 'A', cls: 'a' };
-  if (tier === 3) return { label: 'B', cls: 'b' };
-  if (tier === 4) return { label: 'C', cls: 'c' };
-  return { label: 'D', cls: 'd' };
-}
+export { tierBadge };
 
 /**
  * Vista detallada de Builds estilo Blitz:
