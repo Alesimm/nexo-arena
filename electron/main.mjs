@@ -60,6 +60,7 @@ let detectedAugments = null;
 let augMissCount = 0;
 let augPreview = false;
 const augRectFile = path.join(os.tmpdir(), `nexo-aug-rect-${process.pid}.txt`);
+let lastAugRectText = null;
 let panelPos = null;
 let compactPos = null;
 let compactMoving = false;
@@ -509,18 +510,17 @@ function showAugOverlay(payload) {
 function writeAugScanRect() {
   try {
     const active = inGame && isAugmentMode && lolFocused && config.augmentOverlay && lolPhysicalRect && liveAugChamp?.augments?.length;
-    if (!active) {
-      fs.writeFileSync(augRectFile, 'OFF', 'utf8');
-      return;
-    }
-    const { x, y, width, height } = lolPhysicalRect;
-    fs.writeFileSync(augRectFile, `${x},${y},${width},${height}`, 'utf8');
+    const next = active ? `${lolPhysicalRect.x},${lolPhysicalRect.y},${lolPhysicalRect.width},${lolPhysicalRect.height}` : 'OFF';
+    if (next === lastAugRectText) return;
+    lastAugRectText = next;
+    fs.writeFileSync(augRectFile, next, 'utf8');
   } catch {
     /* directorio temporal no accesible */
   }
 }
 
 function stopAugWatcher() {
+  lastAugRectText = null;
   try {
     if (fs.existsSync(augRectFile)) fs.unlinkSync(augRectFile);
   } catch {
@@ -1086,10 +1086,21 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
-    // Limpia la caché HTTP de versiones previas para que nunca cargue un index.html antiguo (pantalla negra).
-    await session.defaultSession.clearCache().catch(() => {});
     // La clave de API, el respaldo automático y demás datos viven en la carpeta de datos del usuario.
     const userDir = app.getPath('userData');
+    // Solo limpia la caché HTTP cuando cambia la versión instalada (evita frenar cada arranque normal).
+    const verFile = path.join(userDir, 'last-version.txt');
+    const curVer = app.getVersion();
+    try {
+      const prevVer = fs.existsSync(verFile) ? fs.readFileSync(verFile, 'utf8').trim() : '';
+      if (prevVer !== curVer) {
+        await session.defaultSession.clearCache().catch(() => {});
+        fs.mkdirSync(userDir, { recursive: true });
+        fs.writeFileSync(verFile, curVer, 'utf8');
+      }
+    } catch {
+      /* si no puede escribir el marcador, continúa sin bloquear */
+    }
     const backupFile = path.join(userDir, 'app-state.json');
     const bridge = createBridge({ root: userDir });
     activeBridge = bridge;

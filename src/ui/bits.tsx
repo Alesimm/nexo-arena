@@ -4,7 +4,7 @@ import { ROLE_LABEL, type GameSide, type Player } from '../core/types';
 import { img, useChampions } from '../data/ddragon';
 import { Btn, cx, RoleIcon } from './kit';
 
-export const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+export const reducedMotion = () => typeof document !== 'undefined' && document.documentElement.dataset.motion === 'off';
 
 // ───────── Campeones ─────────
 
