@@ -4,3 +4,8 @@ release
 .env
 .env.local
 *.log
+*.tmp
+*.download
+app-state.json
+.DS_Store
+Thumbs.db
