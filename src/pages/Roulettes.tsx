@@ -3,6 +3,7 @@ import { cryptoRng, pick, sample, shuffle, uid } from '../core/rng';
 import { DEFAULT_ROLE_SET, ROLE_LABEL, ROLES, type CustomWheel, type GameSide, type Team } from '../core/types';
 import { img, TAG_LABEL, useChampions, type Champ } from '../data/ddragon';
 import { deleteWheel, savePlayer, saveWheel, setPending, useApp } from '../store/store';
+import { broadcastRoomWheelEvent } from '../net/p2pRoom';
 import { Avatar, ChampIcon, PlayerPicker, playerName, Wheel } from '../ui/bits';
 import { askConfirm, Btn, Chip, cx, Field, navigate, Panel, RoleIcon, Segmented, Tabs } from '../ui/kit';
 import { TeamWheelDrawer } from '../ui/TeamWheel';
@@ -90,6 +91,7 @@ function TeamRoulette() {
       if (ticks >= 12) {
         window.clearInterval(id);
         setRollingDie(false);
+        broadcastRoomWheelEvent({ kind: 'dice', label: 'Dado primer pick', result: `${blue ? tA : tB} (${n})` });
       }
     }, 80);
   };
@@ -197,7 +199,10 @@ function TeamRoulette() {
             teamSize={teamSize}
             roleSet={roleMode === 'none' ? [] : DEFAULT_ROLE_SET[teamSize] ?? []}
             roleMode={roleMode}
-            onComplete={setDrawn}
+            onComplete={(teams) => {
+              setDrawn(teams);
+              broadcastRoomWheelEvent({ kind: 'team', label: 'Equipos', result: teams.map((t) => t.name).join(' vs ') });
+            }}
           />
         </Panel>
       )}
@@ -257,6 +262,7 @@ function ChampionRoulette() {
                 if (!c) return;
                 setChosen(c);
                 setHistory((h) => [c, ...h.filter((x) => x.id !== c.id)].slice(0, 8));
+                broadcastRoomWheelEvent({ kind: 'champion', label: 'Campeón al azar', result: c.name });
               }}
             />
           </div>
@@ -332,7 +338,15 @@ function RoleRoulette() {
     <div className="grid-2">
       <Panel title="Ruleta de roles">
         <div className="row center">
-          <Wheel entries={ROLES.map((r) => ({ label: ROLE_LABEL[r] }))} onResult={(i) => setResult(ROLES[i])} size={300} fast />
+          <Wheel
+            entries={ROLES.map((r) => ({ label: ROLE_LABEL[r] }))}
+            onResult={(i) => {
+              setResult(ROLES[i]);
+              broadcastRoomWheelEvent({ kind: 'role', label: 'Rol', result: ROLE_LABEL[ROLES[i]] ?? ROLES[i] });
+            }}
+            size={300}
+            fast
+          />
         </div>
         {result && (
           <p className="wheel-result">
@@ -446,7 +460,14 @@ function CustomWheels() {
       <Panel title={wheel?.name ?? 'Ruleta personalizada'}>
         {wheel && wheel.entries.length >= 2 ? (
           <div className="col gap center-y">
-            <Wheel entries={wheel.entries} onResult={(i) => setResult(wheel.entries[i].label)} fast />
+            <Wheel
+              entries={wheel.entries}
+              onResult={(i) => {
+                setResult(wheel.entries[i].label);
+                broadcastRoomWheelEvent({ kind: 'custom', label: wheel.name, result: wheel.entries[i].label });
+              }}
+              fast
+            />
             {result && <p className="wheel-result">{result}</p>}
           </div>
         ) : (

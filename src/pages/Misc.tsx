@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchLcuMe, useBridge, type LcuMeProfile } from '../bridge/client';
 import { resolveBracket, tournamentChampion } from '../core/bracket';
+import { loadLastProfile, saveLastProfile } from '../core/profileCache';
 import { computeStats } from '../core/stats';
 import { FORMAT_LABEL } from '../core/types';
 import { img, useChampions } from '../data/ddragon';
@@ -35,7 +36,7 @@ export function HomePage() {
   const app = useApp();
   const bridge = useBridge();
   const { data: champs } = useChampions();
-  const [meProfile, setMeProfile] = useState<LcuMeProfile | null>(null);
+  const [meProfile, setMeProfile] = useState<LcuMeProfile | null>(() => loadLastProfile());
   const stats = useMemo(() => computeStats(app.games, app.players), [app.games, app.players]);
   const byId = useMemo(() => new Map(app.players.map((p) => [p.id, p])), [app.players]);
   const top = app.players.slice().sort((a, b) => b.rating - a.rating).slice(0, 5);
@@ -49,7 +50,10 @@ export function HomePage() {
     if (!bridge?.lcu.connected) return;
     let alive = true;
     fetchLcuMe()
-      .then((p) => alive && setMeProfile(p))
+      .then((p) => {
+        saveLastProfile(p);
+        if (alive) setMeProfile(p);
+      })
       .catch(() => null);
     return () => {
       alive = false;
@@ -134,7 +138,7 @@ export function HomePage() {
               )}
               <div>
                 <span className="muted" style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '.08em' }}>
-                  Tu cuenta conectada
+                  {bridge?.lcu.connected ? 'Tu cuenta conectada' : 'Última cuenta guardada'}
                 </span>
                 <h2 style={{ margin: '2px 0' }}>{meProfile.riotId || 'Invocador'}</h2>
                 <small className="muted">Nivel {meProfile.level ?? '—'}</small>

@@ -6,6 +6,7 @@ import { LivePage, OverlayPage } from './pages/Live';
 import { HomePage, LEGAL_API } from './pages/Misc';
 import { saveSettings, useApp } from './store/store';
 import { applyTheme } from './theme';
+import { useRoom } from './net/p2pRoom';
 import { ChampDatalist } from './ui/bits';
 import { ConfirmHost, cx, navigate, useRoute } from './ui/kit';
 import { SplashScreen } from './ui/SplashScreen';
@@ -22,6 +23,7 @@ const RankingsPage = lazy(() => import('./pages/Rankings').then((m) => ({ defaul
 const PlayersPage = lazy(() => import('./pages/Players').then((m) => ({ default: m.PlayersPage })));
 const PlayerProfilePage = lazy(() => import('./pages/Players').then((m) => ({ default: m.PlayerProfilePage })));
 const RoulettesPage = lazy(() => import('./pages/Roulettes').then((m) => ({ default: m.RoulettesPage })));
+const RoomPage = lazy(() => import('./pages/Room').then((m) => ({ default: m.RoomPage })));
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })));
 
 const icon = (d: ReactNode) => (
@@ -40,6 +42,7 @@ const NAV_ITEMS: { path: string; label: string; icon: ReactNode }[] = [
   { path: 'jugadores', label: 'Jugadores', icon: icon(<path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm-6 9c0-3.3 2.7-6 6-6s6 2.7 6 6m1-9a3 3 0 1 0-1-5.8M21 20c0-2.8-1.7-5-4-5.7" />) },
   { path: 'clasificacion', label: 'Ranking', icon: icon(<path d="M5 20V11m7 9V4m7 16v-6" />) },
   { path: 'ruletas', label: 'Ruletas', icon: icon(<path d="M12 3v18m9-9H3m15.4-6.4L5.6 18.4m12.8 0L5.6 5.6M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z" />) },
+  { path: 'salas', label: 'Salas', icon: icon(<path d="M16 11a3 3 0 1 0-3-3m3 13v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m19 0v-2a3.5 3.5 0 0 0-2.5-3.4M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" />) },
 ];
 
 function page(route: string[]): ReactNode {
@@ -61,6 +64,8 @@ function page(route: string[]): ReactNode {
       return b ? <PlayerProfilePage key={b} id={b} /> : <PlayersPage />;
     case 'ruletas':
       return <RoulettesPage />;
+    case 'salas':
+      return <RoomPage />;
     case 'riot':
       return <SettingsPage section="conexion" />;
     case 'ajustes':
@@ -110,6 +115,7 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
   const app = useApp();
   const bridge = useBridge();
   const desktop = useDesktop();
+  const room = useRoom();
   const current = route[0] ?? '';
   const { overlay, autoOpenLive, closeToTray, autoCheckUpdates } = app.settings;
 
@@ -170,6 +176,7 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
               <span>{n.label}</span>
               {n.path === 'partida' && app.pending && <i className="nav-dot" title="Partida en preparación" />}
               {n.path === 'vivo' && (inGame || inChampSelect) && <i className="nav-dot live" title={inGame ? 'Partida en curso' : 'Selección de campeones'} />}
+              {n.path === 'salas' && room.status === 'connected' && <i className="nav-dot" title="Conectado a una sala en línea" />}
             </a>
           ))}
         </nav>

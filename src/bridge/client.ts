@@ -414,14 +414,16 @@ export interface OpggSynergyPick {
 
 export interface OpggPicksData {
   source: 'opgg';
+  sources?: string[];
+  updatedAt?: number;
   position: string;
   tierList: OpggTierPick[];
   synergies: OpggSynergyPick[];
 }
 
-export async function fetchOpggPicks(position: string, ally?: string | null, allyPos?: string | null): Promise<OpggPicksData | null> {
+export async function fetchOpggPicks(position: string, ally?: string | null, allyPos?: string | null, refresh = false): Promise<OpggPicksData | null> {
   try {
-    const q = `position=${encodeURIComponent(position)}&ally=${encodeURIComponent(ally ?? '')}&allyPos=${encodeURIComponent(allyPos ?? '')}`;
+    const q = `position=${encodeURIComponent(position)}&ally=${encodeURIComponent(ally ?? '')}&allyPos=${encodeURIComponent(allyPos ?? '')}${refresh ? '&refresh=1' : ''}`;
     const res = await fetch(`/bridge/meta/picks?${q}`);
     if (!res.ok) return null;
     return (await res.json()) as OpggPicksData;

@@ -14,10 +14,11 @@ export const ACCENT_COLORS: Record<Accent, { label: string; base: string; hover:
 export function applyTheme(settings: Pick<Settings, 'accent' | 'density' | 'fontSize' | 'uiScale' | 'motion'>): void {
   const root = document.documentElement;
   const c = ACCENT_COLORS[settings.accent] ?? ACCENT_COLORS.signal;
+  const safeScale = Math.max(0.88, Math.min(1.12, Number(settings.uiScale) || 0.96));
   root.style.setProperty('--accent', c.base);
   root.style.setProperty('--accent-hover', c.hover);
   root.style.setProperty('--accent-text', c.text);
-  root.style.setProperty('--ui-scale', String(settings.uiScale ?? 0.92));
+  root.style.setProperty('--ui-scale', String(safeScale));
   root.dataset.density = settings.density;
   root.dataset.font = settings.fontSize ?? 'sm';
   root.dataset.motion = settings.motion ? 'on' : 'off';

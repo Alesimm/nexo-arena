@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, recommendItems, recommendMetaChampions, teamComposition } from '../src/core/builds';
-import { classifyMatchWorth, clock, csPerMin, fmtGold, goldLead, killShare, lanePairs, winChance } from '../src/core/live';
+import { classifyMatchWorth, classifyQueueMode, clock, csPerMin, fmtGold, goldLead, killShare, lanePairs, winChance } from '../src/core/live';
 import { scoutPlayer } from '../src/core/scouting';
 import type { PlayerStats } from '../src/core/stats';
 import { defaultSettings, mergeSettings, type Player } from '../src/core/types';
@@ -243,5 +243,35 @@ describe('clasificación pública vs privada entre amigos', () => {
     const bots = classifyMatchWorth({ isCustom: true, durationSec: 900, players: [{ riotId: 'Alex#LAS' }, { riotId: 'Bot1', bot: true }] }, reg);
     expect(bots.worthRecording).toBe(false);
     expect(bots.kind).toBe('bots');
+  });
+});
+
+describe('detección exacta de modo de juego en Selección', () => {
+  it('clasifica Solo/Dúo, Flexible, Normal, ARAM, ARAM Caos, Arena, URF y Personalizada', () => {
+    expect(classifyQueueMode({ queueId: 420 }).kind).toBe('ranked_solo');
+    expect(classifyQueueMode({ queueId: 420 }).isRanked).toBe(true);
+    expect(classifyQueueMode({ queueId: 440 }).kind).toBe('ranked_flex');
+    expect(classifyQueueMode({ queueId: 400, queueName: 'Normal' }).kind).toBe('normal');
+
+    const aram = classifyQueueMode({ queueId: 450, gameMode: 'ARAM' });
+    expect(aram.kind).toBe('aram');
+    expect(aram.mapId).toBe(12);
+    expect(aram.isAram).toBe(true);
+    expect(aram.hasAugments).toBe(false);
+
+    const mayhem = classifyQueueMode({ gameMode: 'KIWI', queueName: 'ARAM Caos' });
+    expect(mayhem.kind).toBe('aram_mayhem');
+    expect(mayhem.mapId).toBe(12);
+    expect(mayhem.hasAugments).toBe(true);
+
+    const arena = classifyQueueMode({ queueId: 1700, gameMode: 'CHERRY' });
+    expect(arena.kind).toBe('arena');
+    expect(arena.hasAugments).toBe(true);
+
+    expect(classifyQueueMode({ queueId: 900, gameMode: 'URF' }).kind).toBe('urf');
+
+    const custom = classifyQueueMode({ isCustom: true, gameMode: 'CLASSIC' });
+    expect(custom.kind).toBe('custom');
+    expect(custom.isRanked).toBe(false);
   });
 });

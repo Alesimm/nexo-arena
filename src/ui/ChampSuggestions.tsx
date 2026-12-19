@@ -11,7 +11,8 @@ import {
   type RiotAccountScout,
 } from '../bridge/client';
 import { teamComposition } from '../core/builds';
-import { LANE_ROLE } from '../core/live';
+import { classifyQueueMode, LANE_ROLE } from '../core/live';
+import { loadLastProfile, saveLastProfile } from '../core/profileCache';
 import { ROLES, ROLE_LABEL } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
 import { useApp } from '../store/store';
@@ -52,9 +53,9 @@ interface ScoredPick {
 }
 
 /**
- * Vista de Selección de campeones estilo Blitz:
- * - Combina el modo de juego actual (Grieta / SoloQ / Flex / ARAM / ARAM Caos), tu línea asignada,
- *   la Tier List y sinergias reales de OP.GG, y las estadísticas personales de TU cuenta (WR, KDA y maestrías).
+ * Vista de Selección de campeones:
+ * - Detecta el modo exacto (Solo/Dúo, Flexible, Normal, ARAM, ARAM Caos, Arena, URF, Personalizada).
+ * - Combina tu línea asignada, la Tier List y sinergias del parche y tus estadísticas personales.
  */
 export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }) {
   const cs = rawCs ?? EMPTY_CS;
@@ -63,7 +64,18 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
   const version = champs?.version ?? null;
   const meSlot = cs.myTeam.find((m) => cs.localCellId != null && m.cellId === cs.localCellId);
   const autoRole = meSlot?.position ? (LANE_ROLE[meSlot.position] ?? 'MID') : 'MID';
-  const detectedAram = Boolean(cs.benchEnabled || cs.gameMode === 'ARAM' || cs.gameMode === 'KIWI' || (cs.queueName ?? '').toUpperCase().includes('ARAM'));
+  const modeInfo = useMemo(
+    () =>
+      classifyQueueMode({
+        queueId: cs.queueId,
+        gameMode: cs.gameMode,
+        queueName: cs.queueName,
+        isCustom: cs.isCustom,
+        benchEnabled: cs.benchEnabled,
+      }),
+    [cs.queueId, cs.gameMode, cs.queueName, cs.isCustom, cs.benchEnabled],
+  );
+  const detectedAram = modeInfo.isAram;
 
   const [viewMode, setViewMode] = useState<'rift' | 'aram'>(detectedAram ? 'aram' : 'rift');
   const [role, setRole] = useState<string>(autoRole);
@@ -73,7 +85,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
   const [showAllSyn, setShowAllSyn] = useState(false);
   const [picks, setPicks] = useState<OpggPicksData | null>(null);
   const [aramEvals, setAramEvals] = useState<Record<string, ModeChampEval>>({});
-  const [lcuMe, setLcuMe] = useState<LcuMeProfile | null>(null);
+  const [lcuMe, setLcuMe] = useState<LcuMeProfile | null>(() => loadLastProfile());
   const [myOpgg, setMyOpgg] = useState<RiotAccountScout | null>(null);
   const [previewChamp, setPreviewChamp] = useState<Champ | null>(null);
 
@@ -85,11 +97,12 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
     if (meSlot?.position && LANE_ROLE[meSlot.position]) setRole(LANE_ROLE[meSlot.position]);
   }, [meSlot?.position]);
 
-  // 1) Carga perfil personal del cliente (maestrías + últimas 20 partidas) y stats de temporada OP.GG.
+  // 1) Carga perfil personal del cliente (maestrías + últimas 20 partidas) con respaldo local si LoL está cerrado.
   useEffect(() => {
     let alive = true;
     fetchLcuMe()
       .then((me) => {
+        saveLastProfile(me);
         if (!alive) return;
         setLcuMe(me);
         if (me.riotId && me.riotId.includes('#')) {
@@ -350,8 +363,8 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
           allyChamps={[...allyPicks, previewChamp]}
           enemyChamps={enemyPicks}
           laneOpponent={viewMode === 'aram' ? undefined : vsChamp}
-          mapId={viewMode === 'aram' ? 12 : 11}
-          queueName={viewMode === 'aram' ? 'ARAM' : cs.queueName ?? 'Solo/Dúo'}
+          mapId={viewMode === 'aram' ? 12 : modeInfo.mapId}
+          queueName={viewMode === 'aram' ? (modeInfo.isAram ? modeInfo.queueName : 'ARAM') : modeInfo.queueName}
           position={viewMode === 'aram' ? 'MIDDLE' : posMap[role]}
           compact
         />
@@ -373,9 +386,9 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
       <section className="csug-shell">
         <header className="csug-top">
           <div className="row gap-s center-y wrap">
-            <span className="csug-pill">❄️ {cs.queueName ?? 'ARAM / ARAM Caos'}</span>
+            <span className="csug-pill">{modeInfo.hasAugments ? 'Aumentos D–S · ' : ''}{modeInfo.isAram ? modeInfo.label : 'ARAM / Caos'}</span>
             <span className="muted" style={{ fontSize: 12 }}>
-              Calificación real D–S en ARAM + rendimiento personal de tu cuenta
+              {modeInfo.strategy}
               {hasRoomPicks ? ` · Equipo: ${comp.adPct}% AD / ${comp.apPct}% AP` : ''}
             </span>
           </div>
@@ -466,9 +479,15 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
   return (
     <section className="csug-shell">
       <header className="csug-top">
-        <div className="row gap-s center-y wrap">
-          <span className="csug-pill">✨ Picks para {ROLE_LABEL[role] ?? role}</span>
-          {cs.queueName && <span className="tag">{cs.queueName}</span>}
+        <div className="col gap-s" style={{ minWidth: 0 }}>
+          <div className="row gap-s center-y wrap">
+            <span className="csug-pill">Picks para {ROLE_LABEL[role] ?? role}</span>
+            <span className={cx('queue-pill', modeInfo.kind === 'ranked_solo' ? 'solo' : modeInfo.kind === 'ranked_flex' ? 'flex' : modeInfo.isAram ? 'aram' : '')}>
+              {modeInfo.label}
+            </span>
+            {modeInfo.hasAugments && <span className="scout-tag good">Aumentos D–S activos</span>}
+          </div>
+          <small className="muted">{modeInfo.strategy}</small>
         </div>
         <div className="csug-filters">
           <Segmented
@@ -660,7 +679,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
               );
             })}
           </div>
-          <div className="csug-patch">Parche {version} · Meta OP.GG + Estadísticas de tu cuenta</div>
+          <div className="csug-patch">Parche {version} · Fuentes públicas gratuitas + Estadísticas de tu cuenta</div>
         </div>
       </div>
     </section>

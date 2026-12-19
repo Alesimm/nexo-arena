@@ -703,6 +703,37 @@ async function fetchOpggModeEval(championId, mode, position = 'MID') {
 }
 
 async function fetchOpggPicks(position, allyChamp, allyPos) {
+  const rawPos = String(position ?? 'MID').toUpperCase();
+  // En «ALL», OP.GG MCP etiqueta a todos los campeones como `Top(...)`.
+  // Consultamos las 5 líneas reales en paralelo y conservamos la línea principal (más partidas) de cada campeón.
+  if (rawPos === 'ALL') {
+    const LANES = [
+      { key: 'TOP', api: 'top' },
+      { key: 'JUNGLE', api: 'jungle' },
+      { key: 'MID', api: 'mid' },
+      { key: 'ADC', api: 'adc' },
+      { key: 'SUPPORT', api: 'support' },
+    ];
+    const results = await Promise.all(
+      LANES.map((l) =>
+        opggMcpCall('lol_list_lane_meta_champions', { position: l.api })
+          .then((txt) => parseOpggTierList(txt).map((row) => ({ ...row, position: l.key })))
+          .catch(() => []),
+      ),
+    );
+    const byName = new Map();
+    for (const rows of results) {
+      for (const r of rows) {
+        const k = r.name.toLowerCase();
+        const prev = byName.get(k);
+        if (!prev || r.play > prev.play) byName.set(k, r);
+      }
+    }
+    const tierList = [...byName.values()].sort((a, b) => a.tier - b.tier || b.winRate - a.winRate);
+    if (!tierList.length) return null;
+    return { source: 'opgg', sources: ['OP.GG', 'Data Dragon', 'CDragon'], updatedAt: Date.now(), position: 'all', tierList, synergies: [] };
+  }
+
   const pos = opggPos(position);
   const synPos = allyPos ? opggPos(allyPos) : null;
   const [tierText, synText] = await Promise.all([
@@ -711,10 +742,10 @@ async function fetchOpggPicks(position, allyChamp, allyPos) {
       ? opggMcpCall('lol_get_champion_synergies', { champion: opggChamp(allyChamp), my_position: synPos, synergy_position: pos })
       : Promise.resolve(null),
   ]);
-  const tierList = parseOpggTierList(tierText);
+  const tierList = parseOpggTierList(tierText).map((r) => ({ ...r, position: rawPos === 'MIDDLE' ? 'MID' : rawPos === 'BOTTOM' ? 'ADC' : rawPos === 'UTILITY' ? 'SUPPORT' : rawPos }));
   const synergies = parseOpggSynergies(synText);
   if (!tierList.length && !synergies.length) return null;
-  return { source: 'opgg', position: pos, tierList, synergies };
+  return { source: 'opgg', sources: ['OP.GG', 'Data Dragon', 'CDragon'], updatedAt: Date.now(), position: pos, tierList, synergies };
 }
 
 /** Parsea /lol-ranked/v1/current-ranked-stats o /lol-ranked/v1/ranked-stats/{puuid}. */
@@ -1534,9 +1565,10 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
       const pos = (searchParams.get('position') ?? 'MID').trim();
       const ally = (searchParams.get('ally') ?? '').trim();
       const allyPos = (searchParams.get('allyPos') ?? '').trim();
+      const refresh = searchParams.get('refresh') === '1';
       const key = `picks:${pos}:${ally}:${allyPos}`;
       const hit = buildCache.get(key);
-      if (hit && Date.now() - hit.at < 15 * 60_000) return { status: 200, body: hit.data };
+      if (!refresh && hit && Date.now() - hit.at < 15 * 60_000) return { status: 200, body: hit.data };
       try {
         const data = await fetchOpggPicks(pos, ally, allyPos);
         if (!data) return { status: 404, body: { error: 'Sin tier list disponible para este rol.' } };
@@ -1544,6 +1576,7 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
         buildCache.set(key, { at: Date.now(), data });
         return { status: 200, body: data };
       } catch {
+        if (hit) return { status: 200, body: hit.data };
         return { status: 502, body: { error: 'No se pudo consultar la tier list.' } };
       }
     }

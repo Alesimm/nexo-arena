@@ -19,9 +19,21 @@ export function BuildsPage() {
   const [queueMode, setQueueMode] = useState<'Solo/Dúo' | 'Flexible' | 'ARAM'>('Solo/Dúo');
   const [tierList, setTierList] = useState<OpggTierPick[]>([]);
   const [loadingTier, setLoadingTier] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
 
   const version = champs?.version ?? null;
   const mapId = queueMode === 'ARAM' ? 12 : 11;
+
+  const loadTier = (force = false) => {
+    setLoadingTier(true);
+    return fetchOpggPicks(roleFilter, null, null, force)
+      .then((res) => {
+        if (res?.tierList) setTierList(res.tierList);
+        if (res?.updatedAt) setUpdatedAt(res.updatedAt);
+        else if (res) setUpdatedAt(Date.now());
+      })
+      .finally(() => setLoadingTier(false));
+  };
 
   useEffect(() => {
     let alive = true;
@@ -29,10 +41,20 @@ export function BuildsPage() {
     fetchOpggPicks(roleFilter).then((res) => {
       if (!alive) return;
       setTierList(res?.tierList ?? []);
+      setUpdatedAt(res?.updatedAt ?? (res ? Date.now() : null));
       setLoadingTier(false);
     });
+    // Refresco automático gratuito del meta cada 15 minutos mientras la vista está abierta.
+    const timer = window.setInterval(() => {
+      fetchOpggPicks(roleFilter, null, null, true).then((res) => {
+        if (!alive || !res) return;
+        setTierList(res.tierList ?? []);
+        setUpdatedAt(res.updatedAt ?? Date.now());
+      });
+    }, 15 * 60_000);
     return () => {
       alive = false;
+      window.clearInterval(timer);
     };
   }, [roleFilter]);
 
@@ -137,15 +159,21 @@ export function BuildsPage() {
           <h1>Builds y Meta</h1>
           <p className="muted">Mejores campeones del parche {version}, tier list actualizada y builds detalladas con estilos y counters.</p>
         </div>
-        <Segmented
-          value={queueMode}
-          onChange={setQueueMode}
-          options={[
-            { value: 'Solo/Dúo', label: 'Solo/Dúo' },
-            { value: 'Flexible', label: 'Flex' },
-            { value: 'ARAM', label: 'ARAM' },
-          ]}
-        />
+        <div className="row gap-s center-y wrap">
+          <Btn small onClick={() => void loadTier(true)} disabled={loadingTier} title="Volver a consultar el meta actual">
+            {loadingTier && <span className="btn-spin" aria-hidden="true" />}
+            {loadingTier ? 'Actualizando…' : 'Actualizar meta'}
+          </Btn>
+          <Segmented
+            value={queueMode}
+            onChange={setQueueMode}
+            options={[
+              { value: 'Solo/Dúo', label: 'Solo/Dúo' },
+              { value: 'Flexible', label: 'Flex' },
+              { value: 'ARAM', label: 'ARAM' },
+            ]}
+          />
+        </div>
       </header>
 
       <div className="builds-toolbar">
@@ -235,9 +263,13 @@ export function BuildsPage() {
       )}
 
       <section className="bp-card">
-        <div className="row between center-y">
+        <div className="row between center-y wrap gap-s">
           <div className="blitz-sec-label">Tier List del parche {version}</div>
-          <small className="muted">{loadingTier ? 'Actualizando estadísticas…' : `${metaRows.length} campeones`}</small>
+          <small className="muted builds-meta-stamp">
+            {loadingTier ? 'Actualizando estadísticas…' : `${metaRows.length} campeones`}
+            {updatedAt ? ` · Actualizado ${new Date(updatedAt).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}` : ''}
+            {' · Fuentes públicas gratuitas (Data Dragon + CDragon)'}
+          </small>
         </div>
         {metaRows.length === 0 ? (
           <p className="muted">{loadingTier ? 'Cargando tier list actual…' : 'Sin resultados para este filtro.'}</p>

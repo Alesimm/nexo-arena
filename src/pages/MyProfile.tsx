@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchLcuMe, matchPlayer, useBridge, type LcuMatchItem, type LcuMeProfile, type RiotRankInfo } from '../bridge/client';
+import { clearLastProfile, loadLastProfile, saveLastProfile } from '../core/profileCache';
 import { img, useChampions } from '../data/ddragon';
 import { SPELL_BY_KEY } from '../data/meta';
 import { savePlayer, useApp } from '../store/store';
@@ -117,14 +118,16 @@ function RankRow({ title, info }: { title: string; info: RiotRankInfo | null }) 
   );
 }
 
-type FilterMode = 'all' | 'ranked' | 'aram' | 'other';
+type FilterMode = 'all' | 'solo' | 'flex' | 'aram' | 'other';
 type SubTab = 'overview' | 'champions' | 'mastery';
 
 export function MyProfilePage() {
   const app = useApp();
   const bridge = useBridge();
   const { data: champs } = useChampions();
-  const [profile, setProfile] = useState<LcuMeProfile | null>(null);
+  const [cachedProfile] = useState(() => loadLastProfile());
+  const [profile, setProfile] = useState<LcuMeProfile | null>(cachedProfile);
+  const [savedAt, setSavedAt] = useState<number | null>(cachedProfile?.savedAt ?? null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterMode>('all');
@@ -135,9 +138,19 @@ export function MyProfilePage() {
     setLoading(true);
     setError(null);
     fetchLcuMe()
-      .then(setProfile)
+      .then((p) => {
+        const saved = saveLastProfile(p);
+        setProfile(p);
+        setSavedAt(saved.savedAt);
+      })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
+  };
+
+  const forgetAccount = () => {
+    clearLastProfile();
+    setProfile(null);
+    setSavedAt(null);
   };
 
   useEffect(() => {
@@ -147,7 +160,8 @@ export function MyProfilePage() {
   const filtered = useMemo(() => {
     if (!profile) return [];
     return profile.matches.filter((m) => {
-      if (filter === 'ranked') return m.queueId === 420 || m.queueId === 440;
+      if (filter === 'solo') return m.queueId === 420;
+      if (filter === 'flex') return m.queueId === 440;
       if (filter === 'aram') return m.queueId === 450 || m.mode === 'ARAM';
       if (filter === 'other') return m.queueId !== 420 && m.queueId !== 440 && m.queueId !== 450 && m.mode !== 'ARAM';
       return true;
@@ -176,7 +190,9 @@ export function MyProfilePage() {
     return { games: list.length, wins, losses: list.length - wins, wr: wins / list.length, kda: (k + a) / Math.max(1, d), topChamps };
   }, [filtered]);
 
-  if (!bridge) {
+  const isOnline = Boolean(bridge?.lcu.connected);
+
+  if (!bridge && !profile) {
     return (
       <Empty title="Disponible en la app de escritorio">
         Abre Nexo Arena en el mismo PC donde juegas League of Legends para consultar tu perfil, rangos e historial automáticamente.
@@ -185,20 +201,29 @@ export function MyProfilePage() {
   }
 
   if (!profile) {
+    if (loading) {
+      return (
+        <div className="loading-panel" role="status" aria-live="polite">
+          <span className="btn-spin lg" aria-hidden="true" />
+          <strong>Buscando tu historial de partidas…</strong>
+          <small className="muted">Leyendo rango, maestrías y partidas recientes del cliente de League of Legends.</small>
+        </div>
+      );
+    }
     return (
       <>
         {error && <div className="notice warn">{error}</div>}
         <Empty
-          title={bridge.lcu.connected ? 'Cargando tu perfil de invocador…' : 'Abre League of Legends'}
+          title={bridge?.lcu.connected ? 'Listo para leer tu perfil de invocador' : 'Abre League of Legends'}
           action={
-            bridge.lcu.connected ? (
+            bridge?.lcu.connected ? (
               <Btn kind="primary" onClick={load} disabled={loading}>
-                {loading ? 'Cargando…' : 'Cargar mi perfil'}
+                Cargar mi perfil
               </Btn>
             ) : undefined
           }
         >
-          Cuando inicies sesión en el cliente de League of Legends, tu rango, maestrías e historial se sincronizan automáticamente.
+          Cuando inicies sesión en el cliente de League of Legends, tu cuenta queda guardada en este equipo para que puedas consultarla incluso con el juego cerrado.
         </Empty>
       </>
     );
@@ -241,7 +266,10 @@ export function MyProfilePage() {
               {gameName}
               {tagLine && <span>#{tagLine}</span>}
             </h1>
-            <small className="muted">Perfil sincronizado · {app.settings.region}</small>
+            <small className="muted">
+              {isOnline ? 'Cliente conectado' : 'Última cuenta guardada · Cliente cerrado'} · {app.settings.region}
+              {!isOnline && savedAt ? ` · ${fmtAgo(savedAt)}` : ''}
+            </small>
           </div>
         </div>
         <div className="row gap-s wrap">
@@ -250,9 +278,17 @@ export function MyProfilePage() {
               Añadirme al grupo
             </Btn>
           )}
-          <Btn small kind="primary" onClick={load} disabled={loading}>
-            {loading ? 'Actualizando…' : 'Actualizar'}
-          </Btn>
+          {!isOnline && (
+            <Btn small kind="ghost" onClick={forgetAccount} title="Borrar la copia local de esta cuenta">
+              Olvidar cuenta
+            </Btn>
+          )}
+          {isOnline && (
+            <Btn small kind="primary" onClick={load} disabled={loading}>
+              {loading && <span className="btn-spin" aria-hidden="true" />}
+              {loading ? 'Actualizando…' : 'Actualizar'}
+            </Btn>
+          )}
         </div>
       </header>
 
@@ -339,7 +375,8 @@ export function MyProfilePage() {
                   onChange={setFilter}
                   options={[
                     { value: 'all', label: 'Todas' },
-                    { value: 'ranked', label: 'Ranked' },
+                    { value: 'solo', label: 'Solo/Dúo' },
+                    { value: 'flex', label: 'Flexible' },
                     { value: 'aram', label: 'ARAM' },
                     { value: 'other', label: 'Otras' },
                   ]}
@@ -347,7 +384,12 @@ export function MyProfilePage() {
               </div>
             </div>
 
-            {filtered.length === 0 ? (
+            {loading ? (
+              <div className="loading-panel compact" role="status" aria-live="polite">
+                <span className="btn-spin" aria-hidden="true" />
+                <span>Buscando historial de partidas…</span>
+              </div>
+            ) : filtered.length === 0 ? (
               <Panel>
                 <p className="muted">No hay partidas recientes en este filtro.</p>
               </Panel>
@@ -370,7 +412,9 @@ export function MyProfilePage() {
                         <div className="bp-match-main">
                           <div className="bp-match-head">
                             <strong className={m.win ? 'v-win' : 'v-loss'}>{m.win ? 'Victoria' : 'Derrota'}</strong>
-                            <span>· {QUEUE_NAME[m.queueId] ?? m.mode}</span>
+                            <span className={cx('queue-pill', m.queueId === 420 ? 'solo' : m.queueId === 440 ? 'flex' : m.queueId === 450 ? 'aram' : '')}>
+                              {QUEUE_NAME[m.queueId] ?? m.mode}
+                            </span>
                             <span>· {fmtDur(m.durationSec)}</span>
                             <span>· {fmtAgo(m.at)}</span>
                           </div>

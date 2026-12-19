@@ -8,9 +8,9 @@ import { cx, tierBadge } from './kit';
 export { tierBadge };
 
 /**
- * Vista detallada de Builds estilo Blitz:
- * - Izquierda: estilos de juego (OP.GG Meta real + variantes Tank/Bruiser/Letalidad/Counter), counters y runas.
- * - Derecha: iniciales, orden de compra, objetos completos, situacionales, aumentos ARAM Caos y matriz 1–18.
+ * Vista detallada de Builds:
+ * - Izquierda: estilos de juego (meta real, alto elo, variante experimental y counters/runas).
+ * - Derecha: iniciales, orden de compra, objetos completos, situacionales y matriz 1–18.
  */
 export function BlitzBuildBoard({
   champ,
@@ -156,6 +156,22 @@ export function BlitzBuildBoard({
             `${opgg.altCore.core.play.toLocaleString('es')} partidas · Master+`,
             Math.round(opgg.altCore.core.winRate * 100),
             opgg.altCore.core.play,
+          ),
+        );
+      }
+      // Variante alternativa / experimental combinando el core con objetos secundarios del parche.
+      const altExtras = opgg.extraItems.filter((cid) => !opgg.core!.ids.includes(cid) && cid !== opgg.boots?.ids[0]);
+      if (altExtras.length >= 2) {
+        const expIds = [opgg.core.ids[0], altExtras[0], altExtras[1]].filter((x): x is number => Boolean(x));
+        list.push(
+          buildFromCore(
+            expIds,
+            opgg.boots?.ids[0],
+            'experimental',
+            'Alternativa / Experimental',
+            'Combinación menos popular probada en el parche actual',
+            undefined,
+            undefined,
           ),
         );
       }

@@ -67,11 +67,135 @@ export function goldLead(blue: number, red: number): { share: number; diff: numb
  * Pronóstico del grupo: probabilidad de victoria del lado azul según la media de puntos internos
  * de los jugadores reconocidos. Es la clasificación propia del grupo, no un rango oficial.
  */
-export function winChance(blueRatings: number[], redRatings: number[]): number | null {
+export const winChance = (blueRatings: number[], redRatings: number[]): number | null => {
   if (!blueRatings.length || !redRatings.length) return null;
   const avg = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length;
   return 1 / (1 + 10 ** ((avg(redRatings) - avg(blueRatings)) / 400));
+};
+
+export type QueueModeKind = 'ranked_solo' | 'ranked_flex' | 'normal' | 'aram' | 'aram_mayhem' | 'arena' | 'urf' | 'custom';
+
+export interface QueueModeInfo {
+  kind: QueueModeKind;
+  label: string;
+  queueName: string;
+  mapId: 11 | 12;
+  isAram: boolean;
+  isRanked: boolean;
+  hasAugments: boolean;
+  strategy: string;
 }
+
+/**
+ * Clasifica el modo de juego en Selección de campeones (o sala) para recomendar
+ * campeones, builds y activación de OCR de aumentos acordes a la cola exacta.
+ */
+export function classifyQueueMode(input: {
+  queueId?: number | null;
+  gameMode?: string | null;
+  queueName?: string | null;
+  isCustom?: boolean;
+  benchEnabled?: boolean;
+}): QueueModeInfo {
+  const qid = input.queueId ?? null;
+  const gm = String(input.gameMode ?? '').toUpperCase();
+  const qn = String(input.queueName ?? '').toUpperCase();
+
+  if (input.isCustom) {
+    return {
+      kind: 'custom',
+      label: 'Personalizada',
+      queueName: input.queueName || 'Personalizada',
+      mapId: gm === 'ARAM' || input.benchEnabled ? 12 : 11,
+      isAram: gm === 'ARAM' || Boolean(input.benchEnabled),
+      isRanked: false,
+      hasAugments: gm === 'KIWI' || gm === 'CHERRY' || qn.includes('CAOS') || qn.includes('ARENA'),
+      strategy: 'Equilibrio entre tus mains y la composición de tu grupo.',
+    };
+  }
+  if (gm === 'CHERRY' || qid === 1700 || qn.includes('ARENA')) {
+    return {
+      kind: 'arena',
+      label: 'Arena',
+      queueName: 'Arena',
+      mapId: 11,
+      isAram: false,
+      isRanked: false,
+      hasAugments: true,
+      strategy: 'Prioriza dúos con buen escalado y aumentos Tier S/A en pantalla.',
+    };
+  }
+  if (gm === 'KIWI' || qn.includes('CAOS') || qn.includes('MAYHEM')) {
+    return {
+      kind: 'aram_mayhem',
+      label: 'ARAM Caos',
+      queueName: 'ARAM Caos',
+      mapId: 12,
+      isAram: true,
+      isRanked: false,
+      hasAugments: true,
+      strategy: 'Evalúa la banca con el meta ARAM y activa el calificador automático D–S de aumentos.',
+    };
+  }
+  if (gm === 'ARAM' || qid === 450 || input.benchEnabled || qn.includes('ARAM')) {
+    return {
+      kind: 'aram',
+      label: 'ARAM',
+      queueName: 'ARAM',
+      mapId: 12,
+      isAram: true,
+      isRanked: false,
+      hasAugments: false,
+      strategy: 'Prioriza campeones fuertes en peleas 5v5, poke y sustain de tu banca.',
+    };
+  }
+  if (gm === 'URF' || gm === 'ARURF' || qid === 900 || qid === 1900 || qn.includes('URF')) {
+    return {
+      kind: 'urf',
+      label: 'URF',
+      queueName: 'URF',
+      mapId: 11,
+      isAram: false,
+      isRanked: false,
+      hasAugments: false,
+      strategy: 'Prioriza daño explosivo, movilidad y builds agresivas.',
+    };
+  }
+  if (qid === 420 || qn.includes('SOLO') || qn.includes('DÚO') || qn.includes('DUO')) {
+    return {
+      kind: 'ranked_solo',
+      label: 'Solo / Dúo',
+      queueName: 'Solo/Dúo',
+      mapId: 11,
+      isAram: false,
+      isRanked: true,
+      hasAugments: false,
+      strategy: 'Prioriza campeones meta con tu mejor winrate y maestría personal.',
+    };
+  }
+  if (qid === 440 || qn.includes('FLEX')) {
+    return {
+      kind: 'ranked_flex',
+      label: 'Flexible',
+      queueName: 'Flexible',
+      mapId: 11,
+      isAram: false,
+      isRanked: true,
+      hasAugments: false,
+      strategy: 'Prioriza sinergias con tus compañeros y balance de daño AD/AP.',
+    };
+  }
+  return {
+    kind: 'normal',
+    label: input.queueName || 'Normal',
+    queueName: input.queueName || 'Solo/Dúo',
+    mapId: 11,
+    isAram: false,
+    isRanked: false,
+    hasAugments: false,
+    strategy: 'Combina el meta de tu línea con campeones cómodos para practicar.',
+  };
+};
 
 export type MatchWorthKind = 'private-friends' | 'private-other' | 'public' | 'bots' | 'remake' | 'short';
 

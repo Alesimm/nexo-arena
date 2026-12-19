@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { PHASE_LABEL, saveRiotKey, setDemo, useBridge } from '../bridge/client';
+import { PHASE_LABEL, setDemo, useBridge } from '../bridge/client';
 import { ACCENTS, GAME_MODES, OVERLAY_CORNERS, OVERLAY_HOTKEYS, REGIONS, type MatchDefaults, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { useChampions } from '../data/ddragon';
 import { checkUpdates, downloadUpdate, installUpdate, previewAugmentOverlay, pushUpdateConfig, quitApp, setOverlayMode, useDesktop } from '../desktop';
@@ -13,7 +13,7 @@ const SECTIONS = [
   { id: 'partidas', label: 'Partidas', text: 'Valores por defecto' },
   { id: 'overlay', label: 'Overlay', text: 'Panel dentro del juego' },
   { id: 'apariencia', label: 'Apariencia', text: 'Color, tamaño y animaciones' },
-  { id: 'conexion', label: 'Conexión', text: 'Cliente de LoL y clave de Riot' },
+  { id: 'conexion', label: 'Conexión', text: 'Cliente local y fuentes del meta' },
   { id: 'actualizaciones', label: 'Actualizaciones', text: 'Versión y mejoras automáticas' },
   { id: 'datos', label: 'Datos', text: 'Copias de seguridad' },
 ] as const;
@@ -245,7 +245,7 @@ function Appearance() {
           value={settings.density}
           onChange={(density) => saveSettings({ density })}
           options={[
-            { value: 'compact', label: 'Compacta (estilo Blitz)' },
+            { value: 'compact', label: 'Compacta' },
             { value: 'comfortable', label: 'Cómoda' },
           ]}
         />
@@ -262,8 +262,8 @@ function Appearance() {
             ]}
           />
         </Field>
-        <Field label={`Escala de la app · ${Math.round((settings.uiScale ?? 0.92) * 100)} %`} hint="Ajusta el zoom general de toda la ventana.">
-          <input type="range" min={0.8} max={1.15} step={0.02} value={settings.uiScale ?? 0.92} onChange={(e) => saveSettings({ uiScale: Number(e.target.value) })} />
+        <Field label={`Escala de la app · ${Math.round(Math.max(0.88, Math.min(1.12, settings.uiScale ?? 0.96)) * 100)} %`} hint="Ajusta la proporción de lectura sin recortar botones ni datos.">
+          <input type="range" min={0.88} max={1.12} step={0.02} value={Math.max(0.88, Math.min(1.12, settings.uiScale ?? 0.96))} onChange={(e) => saveSettings({ uiScale: Number(e.target.value) })} />
         </Field>
       </div>
       <Switch label="Animaciones" hint="Transiciones, confeti de victoria y giros de ruleta." checked={settings.motion} onChange={(motion) => saveSettings({ motion })} />
@@ -278,73 +278,34 @@ const CAPABILITIES: [string, string, string][] = [
   ['Overlay sobre el juego', 'Sí, en modo Sin bordes', 'Ventana siempre visible. Sin inyección, así que no funciona en pantalla completa exclusiva.'],
   ['Leer partidas personalizadas desde la API web de Riot', 'No', 'Las personalizadas privadas no aparecen en match-v5. Solo con inicio de sesión de Riot (RSO), que exige clave de producción.'],
   ['Crear salas con código de torneo oficial', 'No para nosotros', 'La API de torneos requiere clave de producción y, por política, al menos 20 participantes.'],
-  ['Perfil, rango, maestrías y partidas públicas', 'Sí, con clave personal', 'API oficial con tu clave, guardada solo en este PC.'],
+  ['Perfil, rango, maestrías y partidas recientes', 'Sí, sin clave', 'Lectura local directa del cliente de LoL; la última cuenta queda guardada en este PC.'],
+  ['Meta, tier list, builds y counters', 'Sí, 100 % gratis', 'Fuentes públicas sin registro ni pagos, con actualización periódica automática.'],
+  ['Salas entre amigos en varios PC', 'Sí, P2P gratuito', 'Conexión directa WebRTC entre navegadores/apps sin servidores propios ni cuentas.'],
   ['Temporizadores de enemigos, datos ocultos, automatizar acciones', 'Prohibido', 'Riot lo veta expresamente. Esta plataforma solo lee; nunca actúa por ti.'],
 ];
 
 function Connection() {
   const bridge = useBridge();
   const { data, error } = useChampions();
-  const [key, setKey] = useState('');
-  const [keyMsg, setKeyMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const storeKey = (value: string) =>
-    saveRiotKey(value)
-      .then(() => {
-        setKey('');
-        setKeyMsg({ ok: true, text: value ? 'Clave guardada en este equipo.' : 'Clave eliminada.' });
-      })
-      .catch((e: Error) => setKeyMsg({ ok: false, text: e.message }));
   return (
     <>
       <div className="stat-row">
         <Stat label="Cliente de LoL" value={bridge?.lcu.connected ? 'Conectado' : bridge ? 'Cerrado' : 'No disponible'} sub={bridge?.lcu.connected ? `${bridge.lcu.me ?? ''} · ${PHASE_LABEL[bridge.lcu.phase] ?? bridge.lcu.phase}` : bridge ? 'Se detecta solo al abrirlo' : 'Solo en la app de escritorio'} />
-        <Stat label="Datos de campeones" value={data ? `Parche ${data.version}` : error ? 'Sin conexión' : 'Cargando…'} sub="Data Dragon (oficial, sin clave)" />
-        <Stat label="Clave de API de Riot" value={bridge?.riotKey ? 'Configurada' : 'Sin configurar'} sub="Opcional: perfiles y rangos" />
+        <Stat label="Datos de campeones" value={data ? `Parche ${data.version}` : error ? 'Sin conexión' : 'Cargando…'} sub="Data Dragon (oficial, gratuito)" />
+        <Stat label="Datos del meta" value="Activos · Gratis" sub="Sin claves ni cuentas de pago" />
       </div>
 
       <Group title="Detección automática" hint="No hay nada que configurar: basta con tener la app abierta en el PC de alguien que juegue la partida.">
         <ol className="bullets">
           <li>Añade a cada jugador su Riot ID (Nombre#TAG): así se le reconoce en la partida.</li>
-          <li>Al empezar, «En vivo» muestra el marcador y puedes crear los equipos desde lo que hay en el cliente.</li>
+          <li>Al empezar, «En vivo» muestra el marcador y detecta automáticamente el modo de juego.</li>
+          <li>Tu última cuenta conectada queda guardada en este PC para ver perfil e historial con LoL cerrado.</li>
           <li>Al terminar, «Registrar resultado» ofrece «Usar estos datos»: ganador, campeones y KDA se rellenan solos.</li>
         </ol>
         <p className="field-hint">El cliente local no es una API con soporte oficial: Riot puede cambiarla sin avisar. Por eso el registro manual siempre funciona.</p>
       </Group>
 
-      <Group
-        title="Clave de API de Riot (opcional)"
-        hint={
-          <>
-            Sirve para consultar perfil, rango y maestrías. Se consigue gratis en{' '}
-            <a href="https://developer.riotgames.com" target="_blank" rel="noreferrer">
-              developer.riotgames.com
-            </a>{' '}
-            registrando el producto como clave personal.
-          </>
-        }
-      >
-        {bridge ? (
-          <>
-            <div className="row gap">
-              <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={bridge.riotKey ? 'Hay una clave guardada. Pega otra para cambiarla.' : 'RGAPI-…'} aria-label="Clave de API de Riot" autoComplete="off" />
-              <Btn kind="primary" disabled={!key.trim()} onClick={() => storeKey(key.trim())}>
-                Guardar
-              </Btn>
-              {bridge.riotKey && (
-                <Btn kind="danger" onClick={() => storeKey('')}>
-                  Quitar
-                </Btn>
-              )}
-            </div>
-            {keyMsg && <div className={keyMsg.ok ? 'notice ok' : 'notice warn'}>{keyMsg.text}</div>}
-            <p className="field-hint">Se guarda solo en este equipo y solo se envía a Riot. La de desarrollo caduca cada 24 horas; la personal no.</p>
-          </>
-        ) : (
-          <p className="field-hint">Disponible en la app de escritorio.</p>
-        )}
-      </Group>
-
-      <Group title="Diagnóstico del puente" hint="Estado técnico en tiempo real de la lectura local (LCU, puerto 2999 y caché de Riot).">
+      <Group title="Diagnóstico del puente" hint="Estado técnico en tiempo real de la lectura local (LCU, puerto 2999 y caché del meta).">
         {bridge?.diagnostics ? (
           <ul className="bullets">
             <li>
@@ -357,7 +318,7 @@ function Connection() {
               <strong>Último latido Live Client (2999):</strong> {bridge.diagnostics.liveLastOkAt ? new Date(bridge.diagnostics.liveLastOkAt).toLocaleTimeString('es') : 'Sin partida activa'}
             </li>
             <li>
-              <strong>Perfiles en caché (Riot API, 5 min):</strong> {bridge.diagnostics.riotCacheSize}
+              <strong>Perfiles en caché (5 min):</strong> {bridge.diagnostics.riotCacheSize}
             </li>
             {bridge.diagnostics.lastError && (
               <li>
@@ -507,7 +468,7 @@ function Updates() {
     <>
       {!desktop && <div className="notice warn">La búsqueda y descarga automática de actualizaciones funciona en la app de escritorio (.exe portable).</div>}
       <div className="stat-row">
-        <Stat label="Versión instalada" value={`v${desktop?.version ?? '0.9.17'}`} sub="Nexo Arena (portable)" />
+        <Stat label="Versión instalada" value={`v${desktop?.version ?? '0.9.18'}`} sub="Nexo Arena (escritorio)" />
         <Stat
           label="Estado"
           value={statusLabel}

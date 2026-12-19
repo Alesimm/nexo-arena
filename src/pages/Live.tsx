@@ -89,7 +89,7 @@ export function LivePage() {
         <header className="page-head">
           <div>
             <h1>Selección de campeones</h1>
-            <p className="muted">Sugerencias de pick según el meta OP.GG, sinergias, tus maestrías y análisis de sala.</p>
+            <p className="muted">Sugerencias de pick según el meta actual, sinergias, tus maestrías y análisis de sala.</p>
           </div>
           <div className="row gap wrap center-y">
             <Segmented
@@ -211,7 +211,7 @@ export function LivePage() {
             value={liveLayout}
             onChange={setLiveLayout}
             options={[
-              { value: 'poro', label: 'Porofessor' },
+              { value: 'poro', label: 'Tarjetas 5v5' },
               { value: 'cards', label: 'Skins' },
               { value: 'board', label: 'Marcador' },
             ]}
