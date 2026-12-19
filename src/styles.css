@@ -634,7 +634,8 @@ html.is-overlay, html.is-overlay body { background: transparent; overflow: hidde
 .ov-head .brand-mark { width: 26px; height: 26px; border-radius: 8px; }
 .ov-head > strong { font-weight: 650; }
 .ov-hint { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.ov-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.ov-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.ov-body > * { flex: none; }
 .ov-body .lb { border: 0; padding: 0; background: none; }
 .ov-body .lb-cell, .ov-body .lb-mid:not(.blue):not(.red), .ov-body .stat { background: rgba(255, 255, 255, .045); }
 .ov-body .stat { padding: 10px 14px; border-color: transparent; }
@@ -771,8 +772,12 @@ html[data-motion='off'] *, html[data-motion='off'] *::before, html[data-motion='
 .top-settings.on { border-color: var(--accent-hover); background: var(--accent-soft); color: var(--text); }
 
 /* ───────── Vista Builds estilo Blitz ───────── */
-.blitz-shell { display: flex; flex-direction: column; gap: 18px; padding: 20px; border-radius: 16px; border: 1px solid var(--border-strong); background-size: cover; background-position: right top; overflow: hidden; }
+.blitz-shell { display: flex; flex-direction: column; gap: 18px; padding: 20px; border-radius: 16px; border: 1px solid var(--border-strong); background-size: cover; background-position: right top; overflow: visible; flex: none; }
 .blitz-shell.compact { padding: 14px; gap: 12px; }
+.ov-body .blitz-shell { overflow: visible; }
+@media (max-width: 820px) {
+  .blitz-body, .blitz-shell.compact .blitz-body, .blitz-insights-grid { grid-template-columns: 1fr; }
+}
 .blitz-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .blitz-body { display: grid; grid-template-columns: 290px 1fr; gap: 20px; align-items: start; }
 .blitz-shell.compact .blitz-body { grid-template-columns: 240px 1fr; gap: 14px; }

@@ -62,6 +62,7 @@ let augPreview = false;
 const augRectFile = path.join(os.tmpdir(), `nexo-aug-rect-${process.pid}.txt`);
 let lastAugRectText = null;
 let panelPos = null;
+let panelSize = null;
 let compactPos = null;
 let compactMoving = false;
 let config = { enabled: false, augmentOverlay: true, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
@@ -655,11 +656,13 @@ function getPanelWin() {
   panelWin = new BrowserWindow({
     width: 1060,
     height: 690,
+    minWidth: 560,
+    minHeight: 400,
     show: false,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
-    resizable: false,
+    resizable: true,
     movable: true,
     minimizable: false,
     maximizable: false,
@@ -684,6 +687,20 @@ function getPanelWin() {
   panelWin.on('moved', () => {
     panelDraggingUntil = Date.now() + 1200;
     if (!alive(panelWin)) return;
+    const [px, py] = panelWin.getPosition();
+    panelPos = { x: px, y: py };
+  });
+  panelWin.on('will-resize', () => {
+    panelDraggingUntil = Date.now() + 2500;
+  });
+  panelWin.on('resize', () => {
+    panelDraggingUntil = Date.now() + 1800;
+  });
+  panelWin.on('resized', () => {
+    panelDraggingUntil = Date.now() + 1200;
+    if (!alive(panelWin)) return;
+    const [rw, rh] = panelWin.getSize();
+    panelSize = { width: rw, height: rh };
     const [px, py] = panelWin.getPosition();
     panelPos = { x: px, y: py };
   });
@@ -726,15 +743,16 @@ function placeCompact(w) {
 
 function placePanel(w) {
   const { x, y, width, height } = overlayBounds();
-  const pw = Math.round(Math.min(width - 36, 1180 * config.scale));
-  const ph = Math.round(Math.min(height - 36, 750 * config.scale));
+  const baseW = panelSize?.width ?? Math.round(1180 * config.scale);
+  const baseH = panelSize?.height ?? Math.round(750 * config.scale);
+  const pw = Math.round(clamp(baseW, Math.min(560, width - 24), width - 24, Math.min(width - 36, 1180 * config.scale)));
+  const ph = Math.round(clamp(baseH, Math.min(400, height - 24), height - 24, Math.min(height - 36, 750 * config.scale)));
   const defLeft = x + (width - pw) / 2;
   const defTop = y + (height - ph) / 2;
   const left = panelPos ? clamp(panelPos.x, x, x + width - pw, defLeft) : defLeft;
   const top = panelPos ? clamp(panelPos.y, y, y + height - ph, defTop) : defTop;
   w.setResizable(true);
   w.setBounds({ x: Math.round(left), y: Math.round(top), width: pw, height: ph });
-  w.setResizable(false);
 }
 
 function setCompactMove(on) {
@@ -1062,6 +1080,7 @@ function desktopRequest(pathname, body) {
   else if (pathname === '/desktop/overlay/move-compact') setCompactMove(body?.on);
   else if (pathname === '/desktop/overlay/reset-pos') {
     panelPos = null;
+    panelSize = null;
     compactPos = null;
     if (mode === 'panel') setMode('panel');
     else setMode('auto');
