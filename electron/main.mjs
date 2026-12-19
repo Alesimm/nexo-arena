@@ -65,6 +65,205 @@ let compactPos = null;
 let compactMoving = false;
 let config = { enabled: false, augmentOverlay: true, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
 
+// ───────────── Comprobador y descargador de actualizaciones (GitHub Releases) ─────────────
+const GITHUB_REPO = 'Alesimm/nexo-arena';
+let updateAutoCheck = true;
+let updateTimer = null;
+let updateState = {
+  status: 'idle', // 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'ready' | 'error'
+  currentVersion: app.getVersion(),
+  latestVersion: null,
+  releaseName: null,
+  releaseNotes: null,
+  releaseUrl: null,
+  publishedAt: null,
+  assetName: null,
+  assetUrl: null,
+  assetSize: 0,
+  downloadProgress: 0,
+  downloadedPath: null,
+  checkedAt: null,
+  message: null,
+  error: null,
+  dismissedVersion: null,
+  autoCheck: true,
+};
+
+function compareVersions(a, b) {
+  const clean = (v) =>
+    String(v ?? '')
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const pa = clean(a);
+  const pb = clean(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x > y) return 1;
+    if (x < y) return -1;
+  }
+  return 0;
+}
+
+function allowedUpdateUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && (u.hostname === 'github.com' || u.hostname.endsWith('.github.com') || u.hostname.endsWith('.githubusercontent.com'));
+  } catch {
+    return false;
+  }
+}
+
+async function checkForUpdates({ manual = false } = {}) {
+  if (updateState.status === 'checking' || updateState.status === 'downloading') return updateState;
+  updateState = { ...updateState, status: 'checking', currentVersion: app.getVersion(), error: null, message: null };
+  try {
+    const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `NexoArena/${app.getVersion()}`,
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    const now = Date.now();
+    if (res.status === 404) {
+      updateState = {
+        ...updateState,
+        status: 'up-to-date',
+        checkedAt: now,
+        latestVersion: app.getVersion(),
+        message: 'No se encontraron releases públicos en GitHub (revisa que el repo o release sea público).',
+      };
+      return updateState;
+    }
+    if (!res.ok) throw new Error(`GitHub respondió HTTP ${res.status}`);
+    const data = await res.json();
+    const rawTag = String(data.tag_name ?? data.name ?? '').trim();
+    const latest = rawTag.replace(/^v/i, '');
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+    const exeAsset = assets.find((a) => /NexoArena.*\.exe$/i.test(a.name ?? '')) ?? assets.find((a) => /\.exe$/i.test(a.name ?? '')) ?? null;
+    const isNewer = Boolean(latest && compareVersions(latest, app.getVersion()) > 0);
+    const keepDismissed = !manual && updateState.dismissedVersion === latest;
+    updateState = {
+      ...updateState,
+      status: isNewer ? 'available' : 'up-to-date',
+      currentVersion: app.getVersion(),
+      latestVersion: latest || app.getVersion(),
+      releaseName: data.name || (latest ? `v${latest}` : null),
+      releaseNotes: typeof data.body === 'string' ? data.body.trim().slice(0, 2000) : null,
+      releaseUrl: typeof data.html_url === 'string' && allowedUpdateUrl(data.html_url) ? data.html_url : `https://github.com/${GITHUB_REPO}/releases`,
+      publishedAt: data.published_at ?? null,
+      assetName: exeAsset?.name ?? null,
+      assetUrl: exeAsset?.browser_download_url && allowedUpdateUrl(exeAsset.browser_download_url) ? exeAsset.browser_download_url : null,
+      assetSize: Number(exeAsset?.size ?? 0),
+      downloadProgress: 0,
+      downloadedPath: null,
+      checkedAt: now,
+      dismissedVersion: keepDismissed ? updateState.dismissedVersion : null,
+      message: isNewer ? `Nueva versión v${latest} disponible.` : `Ya tienes la última versión (v${app.getVersion()}).`,
+      error: null,
+    };
+  } catch (err) {
+    updateState = {
+      ...updateState,
+      status: 'error',
+      checkedAt: Date.now(),
+      error: err?.name === 'TimeoutError' ? 'Tiempo de espera agotado al consultar GitHub.' : 'No se pudo conectar con GitHub para buscar actualizaciones.',
+      message: null,
+    };
+  }
+  return updateState;
+}
+
+async function downloadUpdateAsset() {
+  if (updateState.status === 'downloading') return updateState;
+  if (!updateState.assetUrl || !allowedUpdateUrl(updateState.assetUrl)) {
+    if (updateState.releaseUrl && allowedUpdateUrl(updateState.releaseUrl)) {
+      await shell.openExternal(updateState.releaseUrl);
+    }
+    return updateState;
+  }
+  const safeName = path.basename(updateState.assetName || `NexoArena-${updateState.latestVersion || 'latest'}.exe`).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const targetDir = process.env.PORTABLE_EXECUTABLE_DIR && fs.existsSync(process.env.PORTABLE_EXECUTABLE_DIR) ? process.env.PORTABLE_EXECUTABLE_DIR : app.getPath('downloads');
+  const targetPath = path.join(targetDir, safeName);
+  const tmpPath = `${targetPath}.download`;
+  updateState = { ...updateState, status: 'downloading', downloadProgress: 0, error: null, message: `Descargando ${safeName}…` };
+  try {
+    const res = await fetch(updateState.assetUrl, {
+      headers: { 'User-Agent': `NexoArena/${app.getVersion()}` },
+    });
+    if (!res.ok || !res.body) throw new Error(`Error al descargar (HTTP ${res.status})`);
+    const total = Number(res.headers.get('content-length') || updateState.assetSize || 0);
+    const fileStream = fs.createWriteStream(tmpPath);
+    let received = 0;
+    const reader = res.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        received += value.byteLength;
+        fileStream.write(Buffer.from(value));
+        if (total > 0) updateState = { ...updateState, downloadProgress: Math.min(99, Math.round((received / total) * 100)) };
+      }
+    }
+    await new Promise((resolve, reject) => {
+      fileStream.end((err) => (err ? reject(err) : resolve()));
+    });
+    if (received < 100000) throw new Error('Archivo descargado incompleto.');
+    fs.renameSync(tmpPath, targetPath);
+    updateState = {
+      ...updateState,
+      status: 'ready',
+      downloadProgress: 100,
+      downloadedPath: targetPath,
+      message: `Lista para instalar: ${safeName}`,
+      error: null,
+    };
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      /* ignore */
+    }
+    updateState = {
+      ...updateState,
+      status: 'error',
+      downloadProgress: 0,
+      error: `No se pudo descargar la actualización: ${err?.message || 'error desconocido'}`,
+    };
+  }
+  return updateState;
+}
+
+function installDownloadedUpdate() {
+  const exe = updateState.downloadedPath;
+  if (!exe || !fs.existsSync(exe)) return false;
+  try {
+    const child = spawn(exe, [], { detached: true, stdio: 'ignore' });
+    child.unref();
+    isQuitting = true;
+    setTimeout(() => app.quit(), 250);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleUpdateChecks() {
+  if (updateTimer) {
+    clearInterval(updateTimer);
+    updateTimer = null;
+  }
+  if (!updateAutoCheck) return;
+  updateTimer = setInterval(() => {
+    if (updateAutoCheck) void checkForUpdates({ manual: false });
+  }, 30 * 60 * 1000);
+}
+
 const clamp = (v, lo, hi, fallback) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
 const alive = (w) => Boolean(w && !w.isDestroyed());
 
@@ -128,9 +327,18 @@ function resolveAppIcon() {
   return nativeImage.createEmpty();
 }
 
+function resolveTrayIcon() {
+  const trayPath = path.join(here, 'tray-icon.png');
+  if (fs.existsSync(trayPath)) {
+    const img = nativeImage.createFromPath(trayPath);
+    if (!img.isEmpty()) return img;
+  }
+  return resolveAppIcon();
+}
+
 function createTray() {
   if (tray) return;
-  const icon = resolveAppIcon().resize({ width: 16, height: 16, quality: 'best' });
+  const icon = resolveTrayIcon().resize({ width: 16, height: 16, quality: 'best' });
   tray = new Tray(icon);
   tray.setToolTip('Nexo Arena — En segundo plano');
   tray.on('click', () => showMainWindow());
@@ -146,7 +354,9 @@ function createWindow() {
     minHeight: 600,
     title: 'Nexo Arena',
     icon: resolveAppIcon(),
-    backgroundColor: '#0a0a0c',
+    backgroundColor: '#0c0d0f',
+    frame: false,
+    thickFrame: true,
     autoHideMenuBar: true,
     show: false,
     webPreferences: WEB,
@@ -795,8 +1005,10 @@ function applyConfig(body) {
 
 const desktopState = () => ({
   version: app.getVersion(),
+  maximized: Boolean(alive(win) && win.isMaximized()),
   overlay: { mode },
   augments: detectedAugments,
+  updates: { ...updateState, autoCheck: updateAutoCheck },
   hotkeyOk: shortcutOk || (process.platform === 'win32' && Boolean(watcher) && config.enabled),
   shortcutOk,
   win32Hook: process.platform === 'win32' && Boolean(watcher),
@@ -808,6 +1020,14 @@ function desktopRequest(pathname, body) {
   if (pathname === '/desktop/overlay/config') {
     applyConfig(body);
     updateTrayMenu();
+  } else if (pathname === '/desktop/updates/dismiss') {
+    if (typeof body?.version === 'string') updateState = { ...updateState, dismissedVersion: body.version };
+  } else if (pathname === '/desktop/updates/config') {
+    updateAutoCheck = body?.autoCheck !== false;
+    updateState = { ...updateState, autoCheck: updateAutoCheck };
+    scheduleUpdateChecks();
+  } else if (pathname === '/desktop/updates/install') {
+    installDownloadedUpdate();
   } else if (pathname === '/desktop/augments/preview') {
     augPreview = Boolean(body?.on);
     if (augPreview) {
@@ -826,6 +1046,15 @@ function desktopRequest(pathname, body) {
     }
   } else if (pathname === '/desktop/tray/config') {
     closeToTray = body?.closeToTray !== false;
+  } else if (pathname === '/desktop/window/minimize') {
+    if (alive(win)) win.minimize();
+  } else if (pathname === '/desktop/window/maximize') {
+    if (alive(win)) {
+      if (win.isMaximized()) win.unmaximize();
+      else win.maximize();
+    }
+  } else if (pathname === '/desktop/window/close') {
+    if (alive(win)) win.close();
   } else if (pathname === '/desktop/quit') {
     isQuitting = true;
     setImmediate(() => app.quit());
@@ -893,6 +1122,14 @@ if (!app.requestSingleInstanceLock()) {
             return json(200, { ok: true, state: null });
           }
         }
+        if (url.pathname === '/desktop/updates/check') {
+          await checkForUpdates({ manual: body?.manual !== false });
+          return json(200, desktopState());
+        }
+        if (url.pathname === '/desktop/updates/download') {
+          void downloadUpdateAsset();
+          return json(200, desktopState());
+        }
         if (url.pathname.startsWith('/desktop/')) {
           const out = desktopRequest(url.pathname, body);
           return out ? json(200, out) : json(404, { error: 'Ruta desconocida.' });
@@ -920,6 +1157,10 @@ if (!app.requestSingleInstanceLock()) {
     app.on('will-quit', () => {
       stopWinWatcher();
       stopAugWatcher();
+      if (updateTimer) {
+        clearInterval(updateTimer);
+        updateTimer = null;
+      }
     });
 
     setInterval(async () => {
@@ -968,8 +1209,13 @@ if (!app.requestSingleInstanceLock()) {
       }
     }, 1500);
 
+    app.setAppUserModelId('com.alesimm.nexoarena');
     createTray();
     createWindow();
+    scheduleUpdateChecks();
+    setTimeout(() => {
+      if (updateAutoCheck) void checkForUpdates({ manual: false });
+    }, 6000);
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });

@@ -444,11 +444,7 @@ export function OverlayPage({ mode }: { mode: string }) {
   return (
     <div className="ov-panel" style={{ zoom: overlay.scale }}>
       <header className="ov-head">
-        <span className="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="14" height="14">
-            <path d="M12 3 20 12 12 21 4 12z" fill="#fff" />
-          </svg>
-        </span>
+        <img className="brand-logo sm" src="./brand-logo.png" width={24} height={24} alt="" />
         <strong>{view ? clock(view.live.gameTime) : 'Nexo Arena'}</strong>
         <div className="segmented">
           <button type="button" className={cx(tab === 'scout' && 'on')} onClick={() => setTab('scout')}>

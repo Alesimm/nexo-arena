@@ -23,11 +23,36 @@ export interface DetectedAugmentsState {
   cards: DetectedAugmentCard[];
 }
 
+export type UpdateStatus = 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'ready' | 'error';
+
+export interface UpdateState {
+  status: UpdateStatus;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseName: string | null;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSize: number;
+  downloadProgress: number;
+  downloadedPath: string | null;
+  checkedAt: number | null;
+  message: string | null;
+  error: string | null;
+  dismissedVersion: string | null;
+  autoCheck: boolean;
+}
+
 export interface DesktopState {
   version: string;
+  maximized?: boolean;
   overlay: { mode: OverlayMode };
   /** Cartas de aumentos detectadas en pantalla (solo en ARAM Caos / Arena cuando aparecen). */
   augments?: DetectedAugmentsState | null;
+  /** Estado del comprobador de actualizaciones en GitHub Releases. */
+  updates?: UpdateState | null;
   /** true si el atajo está activo (por Electron o por respaldo Win32). */
   hotkeyOk: boolean;
   /** true si Electron registró el acelerador sin conflicto con otros programas. */
@@ -84,6 +109,14 @@ export const resetOverlayPos = () => call('overlay/reset-pos', {}).then(set);
 export const focusMainWindow = (route?: string) => call('focus', { route: route ?? null });
 export const refreshDesktopState = () => call('state').then(set);
 export const previewAugmentOverlay = (on: boolean) => call('augments/preview', { on }).then(set);
+export const minimizeWindow = () => call('window/minimize', {}).then(set);
+export const toggleMaximizeWindow = () => call('window/maximize', {}).then(set);
+export const closeWindow = () => call('window/close', {}).then(set);
+export const checkUpdates = (manual = true) => call('updates/check', { manual }).then(set);
+export const downloadUpdate = () => call('updates/download', {}).then(set);
+export const installUpdate = () => call('updates/install', {}).then(set);
+export const dismissUpdate = (version: string) => call('updates/dismiss', { version }).then(set);
+export const pushUpdateConfig = (autoCheck: boolean) => call('updates/config', { autoCheck }).then(set);
 
 /** Guarda una copia automática en disco (%APPDATA%/Nexo Arena/app-state.json) en Electron. */
 export async function saveDesktopBackup(state: AppState): Promise<void> {

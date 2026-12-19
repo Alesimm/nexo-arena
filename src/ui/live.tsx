@@ -491,23 +491,25 @@ export function LiveBar({ view, showGold, showObjectives }: { view: LiveView; sh
   const even = Math.abs(diff) < 100;
   const myLead = hasMe ? (mySide === 'left' ? diff : -diff) : diff;
   return (
-    <div className="ov-bar">
-      <span className="ov-clock">{clock(live.gameTime)}</span>
-      <span className={cx('ov-side left', leftMine && 'mine')} title={leftMine ? 'Tu equipo (lado izquierdo)' : 'Lado izquierdo (azul)'}>
+    <div className="ov-bar ov-seg-bar">
+      <span className="ov-seg ov-seg-clock">
+        <span className="ov-clock">{clock(live.gameTime)}</span>
+      </span>
+      <span className={cx('ov-seg ov-side left', leftMine && 'mine')} title={leftMine ? 'Tu equipo (lado izquierdo)' : 'Lado izquierdo (azul)'}>
         {leftMine && <em className="ov-me-tag">TÚ</em>}
         {showObjectives && <Objectives team={mapLeft} dense />}
       </span>
-      <span className="ov-score">
+      <span className="ov-seg ov-score">
         <b className={cx('blue', leftMine && 'mine')}>{mapLeft.kills}</b>
         <i>–</i>
         <b className={cx('red', rightMine && 'mine')}>{mapRight.kills}</b>
       </span>
-      <span className={cx('ov-side right', rightMine && 'mine')} title={rightMine ? 'Tu equipo (lado derecho)' : 'Lado derecho (rojo)'}>
+      <span className={cx('ov-seg ov-side right', rightMine && 'mine')} title={rightMine ? 'Tu equipo (lado derecho)' : 'Lado derecho (rojo)'}>
         {showObjectives && <Objectives team={mapRight} dense />}
         {rightMine && <em className="ov-me-tag">TÚ</em>}
       </span>
       {showGold && (
-        <span className="ov-gold" title="Diferencia de oro en objetos">
+        <span className="ov-seg ov-gold" title="Diferencia de oro en objetos">
           <i className={even ? undefined : myLead > 0 ? 'blue' : 'red'} aria-hidden="true" />
           {even ? 'Oro =' : `${myLead > 0 ? '+' : '-'}${fmtGold(Math.abs(myLead))} ${hasMe ? (myLead > 0 ? 'tú' : 'rival') : diff > 0 ? 'izq' : 'der'}`}
         </span>

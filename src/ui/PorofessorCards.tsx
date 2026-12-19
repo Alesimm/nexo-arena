@@ -324,7 +324,11 @@ export function PorofessorCards({
               {totals.kills} kills · {totals.towers} torres · {totals.dragons.length} drag.
             </span>
             <span className="pf-dmg-chip" title="Balance aproximado de daño físico vs mágico">
-              <b className="ad">{dmg.ad}% AD</b>
+              <b className="ad">AD {dmg.ad}%</b>
+              <span className="pf-dmg-bar" aria-hidden="true">
+                <i className="ad" style={{ width: `${dmg.ad}%` }} />
+                <i className="ap" style={{ width: `${dmg.ap}%` }} />
+              </span>
               <b className="ap">{dmg.ap}% AP</b>
             </span>
           </div>

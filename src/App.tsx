@@ -1,13 +1,15 @@
-import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { PHASE_LABEL, useBridge } from './bridge/client';
 import { clock } from './core/live';
-import { pushOverlayConfig, pushTrayConfig, useDesktop } from './desktop';
+import { closeWindow, minimizeWindow, pushOverlayConfig, pushTrayConfig, pushUpdateConfig, refreshDesktopState, toggleMaximizeWindow, useDesktop } from './desktop';
 import { LivePage, OverlayPage } from './pages/Live';
 import { HomePage, LEGAL_API } from './pages/Misc';
 import { saveSettings, useApp } from './store/store';
 import { applyTheme } from './theme';
 import { ChampDatalist } from './ui/bits';
 import { ConfirmHost, cx, navigate, useRoute } from './ui/kit';
+import { SplashScreen } from './ui/SplashScreen';
+import { UpdateBanner } from './ui/UpdateBanner';
 
 // Cada sección se descarga al abrirla: la ventana del overlay solo carga lo que necesita.
 const QuickMatchPage = lazy(() => import('./pages/QuickMatch').then((m) => ({ default: m.QuickMatchPage })));
@@ -91,20 +93,27 @@ function ClientStatus() {
 export function App() {
   const route = useRoute();
   const { accent, density, fontSize, uiScale, motion } = useApp().settings;
+  const [revealed, setRevealed] = useState(!motion);
+  const handleReveal = useCallback(() => setRevealed(true), []);
   useEffect(() => applyTheme({ accent, density, fontSize, uiScale, motion }), [accent, density, fontSize, uiScale, motion]);
   // La ventana del overlay no monta el resto de la app; oculta («idle») no hace nada de nada.
   if (route[0] === 'overlay') return route[1] === 'idle' ? null : <OverlayPage mode={route[1] ?? 'compact'} />;
-  return <Shell route={route} />;
+  return (
+    <>
+      <Shell route={route} revealed={revealed || !motion} />
+      <SplashScreen enabled={motion} onReveal={handleReveal} />
+    </>
+  );
 }
 
-function Shell({ route }: { route: string[] }) {
+function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
   const app = useApp();
   const bridge = useBridge();
   const desktop = useDesktop();
   const current = route[0] ?? '';
-  const { overlay, autoOpenLive, closeToTray } = app.settings;
+  const { overlay, autoOpenLive, closeToTray, autoCheckUpdates } = app.settings;
 
-  // La ventana principal es la que le dice a la app de escritorio cómo debe comportarse el overlay y la bandeja.
+  // La ventana principal es la que le dice a la app de escritorio cómo debe comportarse el overlay, bandeja y actualizaciones.
   const hasDesktop = Boolean(desktop);
   useEffect(() => {
     if (hasDesktop) void pushOverlayConfig(overlay);
@@ -112,6 +121,9 @@ function Shell({ route }: { route: string[] }) {
   useEffect(() => {
     if (hasDesktop) void pushTrayConfig(closeToTray);
   }, [hasDesktop, closeToTray]);
+  useEffect(() => {
+    if (hasDesktop) void pushUpdateConfig(autoCheckUpdates !== false);
+  }, [hasDesktop, autoCheckUpdates]);
 
   // Al entrar a selección de campeones o al cargar partida real, se pasa solo a En vivo.
   const inGame = Boolean(bridge?.live) && !bridge?.demo;
@@ -126,16 +138,27 @@ function Shell({ route }: { route: string[] }) {
     wasInCs.current = inChampSelect;
   }, [inGame, inChampSelect, autoOpenLive]);
 
+  // Sincroniza el icono maximizar/restaurar al redimensionar la ventana sin marco.
+  useEffect(() => {
+    if (!hasDesktop) return;
+    let t: number | undefined;
+    const onResize = () => {
+      window.clearTimeout(t);
+      t = window.setTimeout(() => void refreshDesktopState(), 120);
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [hasDesktop]);
+
   return (
-    <div className="shell top-layout">
+    <div className={cx('shell top-layout', revealed ? 'app-ready' : 'app-entering')}>
       <header className="topbar">
         <div className="topbar-left">
           <button type="button" className="brand compact" onClick={() => navigate('')}>
-            <span className="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="15" height="15">
-                <path d="M12 3 20 12 12 21 4 12z" fill="#fff" />
-              </svg>
-            </span>
+            <img className="brand-logo" src="./brand-logo.png" width={28} height={28} alt="" />
             <strong>Nexo Arena</strong>
           </button>
           <ClientStatus />
@@ -166,6 +189,38 @@ function Shell({ route }: { route: string[] }) {
             {icon(<path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4.5v5M10 14.5v5" />)}
             <span>Ajustes</span>
           </a>
+          {desktop && (
+            <div className="win-controls" aria-label="Controles de ventana">
+              <button type="button" className="win-btn" aria-label="Minimizar" title="Minimizar" onClick={() => void minimizeWindow()}>
+                <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true">
+                  <path d="M2 6h8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="win-btn"
+                aria-label={desktop.maximized ? 'Restaurar' : 'Maximizar'}
+                title={desktop.maximized ? 'Restaurar' : 'Maximizar'}
+                onClick={() => void toggleMaximizeWindow()}
+              >
+                {desktop.maximized ? (
+                  <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.1" aria-hidden="true">
+                    <rect x="2" y="3.5" width="6.5" height="6.5" rx="1" />
+                    <path d="M3.8 3.5V2.6A.6.6 0 0 1 4.4 2h5a.6.6 0 0 1 .6.6v5a.6.6 0 0 1-.6.6h-.9" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.1" aria-hidden="true">
+                    <rect x="2" y="2" width="8" height="8" rx="1" />
+                  </svg>
+                )}
+              </button>
+              <button type="button" className="win-btn close" aria-label="Cerrar" title={closeToTray ? 'Minimizar a la bandeja' : 'Cerrar'} onClick={() => void closeWindow()}>
+                <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
+                </svg>
+              </button>
+            </div>
+          )}
         </div>
       </header>
       <main className="main">
@@ -176,6 +231,7 @@ function Shell({ route }: { route: string[] }) {
       </main>
       <ChampDatalist />
       <ConfirmHost />
+      <UpdateBanner />
       {current !== 'vivo' && (inChampSelect || inGame) && (
         <div className={cx('floating-return', inChampSelect ? 'cs' : 'live')} role="status">
           <span className="floating-dot" aria-hidden="true" />

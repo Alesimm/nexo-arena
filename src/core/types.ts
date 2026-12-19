@@ -184,7 +184,7 @@ export interface CustomWheel {
   entries: WheelEntry[];
 }
 
-export const ACCENTS = ['violet', 'blue', 'teal', 'amber', 'rose'] as const;
+export const ACCENTS = ['signal', 'violet', 'blue', 'teal', 'amber', 'rose'] as const;
 export type Accent = (typeof ACCENTS)[number];
 
 export const OVERLAY_CORNERS = ['top-left', 'top-center', 'top-right', 'bottom-left', 'bottom-right'] as const;
@@ -221,6 +221,8 @@ export interface Settings {
   region: string;
   locale: string;
   accent: Accent;
+  /** Marca la versión del sistema visual para aplicar una sola vez el nuevo acento por defecto. */
+  visualStyle?: 'v2';
   density: 'comfortable' | 'compact';
   fontSize: 'sm' | 'md' | 'lg';
   /** Escala global de la ventana principal (0.8 – 1.15). */
@@ -230,6 +232,8 @@ export interface Settings {
   autoOpenLive: boolean;
   /** Minimizar a la bandeja del sistema al cerrar la ventana principal. */
   closeToTray: boolean;
+  /** Buscar actualizaciones automáticamente en GitHub Releases al abrir y periódicamente. */
+  autoCheckUpdates?: boolean;
   match: MatchDefaults;
   overlay: OverlaySettings;
 }
@@ -238,13 +242,15 @@ export const defaultSettings = (): Settings => ({
   groupName: 'Nuestra Grieta',
   region: 'LAS',
   locale: 'es_MX',
-  accent: 'violet',
+  accent: 'signal',
+  visualStyle: 'v2',
   density: 'compact',
   fontSize: 'sm',
   uiScale: 0.92,
   motion: true,
   autoOpenLive: true,
   closeToTray: true,
+  autoCheckUpdates: true,
   match: { teamSize: 5, balance: 'balanced', roleMode: 'preference', gameMode: GAME_MODES[0] },
   overlay: { enabled: false, augmentOverlay: true, hotkey: OVERLAY_HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1, showGold: true, showObjectives: true },
 });
@@ -252,7 +258,15 @@ export const defaultSettings = (): Settings => ({
 /** Completa unos ajustes guardados (quizá de una versión anterior) con los valores por defecto. */
 export function mergeSettings(saved: Partial<Settings> | undefined): Settings {
   const base = defaultSettings();
-  return { ...base, ...saved, match: { ...base.match, ...saved?.match }, overlay: { ...base.overlay, ...saved?.overlay } };
+  const upgradedAccent = saved && !saved.visualStyle && saved.accent === 'violet' ? 'signal' : (saved?.accent ?? base.accent);
+  return {
+    ...base,
+    ...saved,
+    accent: upgradedAccent,
+    visualStyle: 'v2',
+    match: { ...base.match, ...saved?.match },
+    overlay: { ...base.overlay, ...saved?.overlay },
+  };
 }
 
 export interface AppState {

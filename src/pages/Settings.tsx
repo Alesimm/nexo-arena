@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { PHASE_LABEL, saveRiotKey, setDemo, useBridge } from '../bridge/client';
 import { ACCENTS, GAME_MODES, OVERLAY_CORNERS, OVERLAY_HOTKEYS, REGIONS, type MatchDefaults, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { useChampions } from '../data/ddragon';
-import { previewAugmentOverlay, quitApp, setOverlayMode, useDesktop } from '../desktop';
+import { checkUpdates, downloadUpdate, installUpdate, previewAugmentOverlay, pushUpdateConfig, quitApp, setOverlayMode, useDesktop } from '../desktop';
 import { exportData, importData, loadDemoPlayers, resetAll, saveSettings, useApp } from '../store/store';
 import { ACCENT_COLORS } from '../theme';
 import { askConfirm, Btn, cx, Field, navigate, Segmented, Stat, Switch } from '../ui/kit';
@@ -14,6 +14,7 @@ const SECTIONS = [
   { id: 'overlay', label: 'Overlay', text: 'Panel dentro del juego' },
   { id: 'apariencia', label: 'Apariencia', text: 'Color, tamaño y animaciones' },
   { id: 'conexion', label: 'Conexión', text: 'Cliente de LoL y clave de Riot' },
+  { id: 'actualizaciones', label: 'Actualizaciones', text: 'Versión y mejoras automáticas' },
   { id: 'datos', label: 'Datos', text: 'Copias de seguridad' },
 ] as const;
 
@@ -451,7 +452,136 @@ function Data() {
   );
 }
 
-const VIEW: Record<SectionId, () => ReactNode> = { general: General, partidas: Matches, overlay: Overlay, apariencia: Appearance, conexion: Connection, datos: Data };
+function Updates() {
+  const { settings } = useApp();
+  const desktop = useDesktop();
+  const updates = desktop?.updates;
+  const [checkingLocal, setCheckingLocal] = useState(false);
+  const [downloadingLocal, setDownloadingLocal] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const checking = checkingLocal || updates?.status === 'checking';
+  const downloading = downloadingLocal || updates?.status === 'downloading';
+  const available = updates?.status === 'available' || downloading || updates?.status === 'ready';
+  const autoCheck = settings.autoCheckUpdates !== false;
+
+  const runCheck = async () => {
+    setCheckingLocal(true);
+    setFeedback(null);
+    const t0 = Date.now();
+    try {
+      await checkUpdates(true);
+      const elapsed = Date.now() - t0;
+      if (elapsed < 500) await new Promise((r) => setTimeout(r, 500 - elapsed));
+    } catch {
+      setFeedback('No se pudo conectar con el comprobador de actualizaciones.');
+    } finally {
+      setCheckingLocal(false);
+    }
+  };
+
+  const runDownload = async () => {
+    setDownloadingLocal(true);
+    setFeedback(null);
+    try {
+      await downloadUpdate();
+    } finally {
+      setTimeout(() => setDownloadingLocal(false), 800);
+    }
+  };
+
+  const statusLabel = !desktop
+    ? 'Solo escritorio'
+    : checking
+      ? 'Buscando…'
+      : updates?.status === 'available'
+        ? `Disponible v${updates.latestVersion}`
+        : updates?.status === 'downloading'
+          ? `Descargando (${updates.downloadProgress}%)`
+          : updates?.status === 'ready'
+            ? `Lista v${updates.latestVersion}`
+            : updates?.status === 'error'
+              ? 'Error al consultar'
+              : 'Actualizada';
+
+  return (
+    <>
+      {!desktop && <div className="notice warn">La búsqueda y descarga automática de actualizaciones funciona en la app de escritorio (.exe portable).</div>}
+      <div className="stat-row">
+        <Stat label="Versión instalada" value={`v${desktop?.version ?? '0.9.17'}`} sub="Nexo Arena (portable)" />
+        <Stat
+          label="Estado"
+          value={statusLabel}
+          sub={updates?.checkedAt ? `Última revisión: ${new Date(updates.checkedAt).toLocaleTimeString('es')}` : 'Sin comprobar aún en esta sesión'}
+        />
+        <Stat
+          label="Última en GitHub"
+          value={updates?.latestVersion ? `v${updates.latestVersion}` : '—'}
+          sub={updates?.publishedAt ? new Date(updates.publishedAt).toLocaleDateString('es') : 'Alesimm/nexo-arena'}
+        />
+      </div>
+
+      <Group title="Buscar actualizaciones" hint="Consulta automáticamente GitHub Releases al abrir la app y cada 30 minutos para avisarte cuando subamos una nueva versión.">
+        <Switch
+          label="Buscar actualizaciones automáticamente"
+          hint="Si hay una versión nueva, aparecerá una ventana desplegable discreta en la esquina superior derecha."
+          checked={autoCheck}
+          disabled={!desktop}
+          onChange={(on) => {
+            saveSettings({ autoCheckUpdates: on });
+            void pushUpdateConfig(on);
+          }}
+        />
+        <div className="row gap wrap center-y">
+          <Btn kind="primary" disabled={!desktop || checking || downloading} onClick={() => void runCheck()}>
+            {checking && <span className="btn-spin" aria-hidden="true" />}
+            {checking ? 'Buscando actualizaciones…' : 'Buscar actualizaciones ahora'}
+          </Btn>
+          {updates?.releaseUrl && (
+            <a className="btn ghost" href={updates.releaseUrl} target="_blank" rel="noreferrer">
+              Ver releases en GitHub ↗
+            </a>
+          )}
+        </div>
+        {feedback && <div className="notice warn">{feedback}</div>}
+        {updates?.error && <div className="notice warn">{updates.error}</div>}
+        {!available && !checking && updates?.message && !updates.error && <div className="notice ok">{updates.message}</div>}
+      </Group>
+
+      {available && updates && (
+        <Group title={`Nueva versión v${updates.latestVersion}`} hint={updates.releaseName ?? 'Lista para descargar desde GitHub Releases.'}>
+          {updates.releaseNotes ? <p className="pre muted" style={{ fontSize: 13 }}>{updates.releaseNotes}</p> : <p className="muted">Incluye mejoras y correcciones respecto a la versión instalada.</p>}
+          {downloading && (
+            <div className="update-progress">
+              <div className="update-progress-track">
+                <i style={{ width: `${updates.downloadProgress}%` }} />
+              </div>
+              <small>{updates.downloadProgress}%</small>
+            </div>
+          )}
+          <div className="row gap wrap center-y">
+            {updates.status === 'ready' ? (
+              <Btn kind="primary" onClick={() => void installUpdate()}>
+                Reiniciar y actualizar ahora
+              </Btn>
+            ) : downloading ? (
+              <Btn disabled>Descargando {updates.assetName ?? 'actualización'}…</Btn>
+            ) : (
+              <Btn kind="primary" onClick={() => void runDownload()}>
+                Actualizar a v{updates.latestVersion}
+              </Btn>
+            )}
+            {updates.assetSize > 0 && <small className="muted">{Math.round(updates.assetSize / (1024 * 1024))} MB · ejecutable portable</small>}
+          </div>
+          {updates.status === 'ready' && updates.downloadedPath && (
+            <p className="field-hint">Descargada en: <code>{updates.downloadedPath}</code></p>
+          )}
+        </Group>
+      )}
+    </>
+  );
+}
+
+const VIEW: Record<SectionId, () => ReactNode> = { general: General, partidas: Matches, overlay: Overlay, apariencia: Appearance, conexion: Connection, actualizaciones: Updates, datos: Data };
 
 export function SettingsPage({ section }: { section?: string }) {
   const current: SectionId = SECTIONS.some((s) => s.id === section) ? (section as SectionId) : 'general';
