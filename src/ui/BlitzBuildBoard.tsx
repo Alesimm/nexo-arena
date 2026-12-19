@@ -7,10 +7,22 @@ import { cx, tierBadge } from './kit';
 
 export { tierBadge };
 
+function fmtProAgo(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffMin = Math.max(1, Math.floor((Date.now() - ts) / 60_000));
+  if (diffMin < 60) return `hace ${diffMin} min`;
+  const diffH = Math.floor(diffMin / 60);
+  if (diffH < 24) return `hace ${diffH} h`;
+  const diffD = Math.floor(diffH / 24);
+  return `hace ${diffD} d`;
+}
+
 /**
  * Vista detallada de Builds:
- * - Izquierda: estilos de juego (meta real, alto elo, variante experimental y counters/runas).
- * - Derecha: iniciales, orden de compra, objetos completos, situacionales y matriz 1–18.
+ * - Izquierda: estilos de juego (meta real, alto elo, variante experimental), Pro / Alto Elo Builds y runas.
+ * - Derecha: iniciales, orden de compra con progresión, objetos completos, situacionales, aumentos ARAM y matriz 1–18.
  */
 export function BlitzBuildBoard({
   champ,
@@ -85,23 +97,24 @@ export function BlitzBuildBoard({
     if (opgg?.core?.ids.length) {
       const byId = meta.itemsById;
       const base = baseVariants[0].plan;
+      const onMap = (it: MetaItem | undefined): it is MetaItem => Boolean(it && it.maps[String(mapId)] !== false);
       const buildFromCore = (coreIds: number[], bootId: number | undefined, id: string, label: string, subtitle: string, wr?: number, games?: number) => {
-        const coreItems = coreIds.map((cid) => byId[cid]).filter((x): x is MetaItem => Boolean(x));
-        const bootItem = bootId ? byId[bootId] : base.boots?.item ?? null;
-        const startItems = opgg.starter?.ids.length ? opgg.starter.ids.map((cid) => byId[cid]).filter((x): x is MetaItem => Boolean(x)) : base.starting;
-        const extras = opgg.extraItems.map((cid) => byId[cid]).filter((x): x is MetaItem => Boolean(x));
+        const coreItems = coreIds.map((cid) => byId[cid]).filter(onMap);
+        const bootItem = bootId && onMap(byId[bootId]) ? byId[bootId] : base.boots?.item ?? null;
+        const startItems = opgg.starter?.ids.length ? opgg.starter.ids.map((cid) => byId[cid]).filter(onMap) : base.starting;
+        const extras = opgg.extraItems.map((cid) => byId[cid]).filter(onMap);
         const buildOrder: MetaItem[] = [];
         const pushComps = (it: MetaItem | undefined) => {
           if (!it) return;
           for (const cid of it.from.slice(0, 3)) {
             const c = byId[Number(cid)];
-            if (c) buildOrder.push(c);
+            if (onMap(c)) buildOrder.push(c);
           }
           buildOrder.push(it);
         };
         pushComps(coreItems[0]);
         if (bootItem) {
-          if (byId[1001]) buildOrder.push(byId[1001]);
+          if (onMap(byId[1001])) buildOrder.push(byId[1001]);
           buildOrder.push(bootItem);
         }
         pushComps(coreItems[1]);
@@ -113,9 +126,9 @@ export function BlitzBuildBoard({
           ...base.situational.map((s) => s.item),
         ].slice(0, 6);
         const situ = [
-          ...extras.map((item) => ({ item, reason: 'Popular en el parche actual' })),
+          ...extras.map((item) => ({ item, reason: mapId === 12 ? 'Recomendado en ARAM en el parche actual' : 'Popular en el parche actual' })),
           ...base.situational.filter((s) => !extras.some((e) => e.id === s.item.id)),
-        ].slice(0, 8);
+        ].slice(0, 12);
         let levels = base.abilityOrder.levels;
         if (opgg.skills?.order.length) {
           const padded = opgg.skills.order.slice(0, 18);
@@ -293,33 +306,39 @@ export function BlitzBuildBoard({
 
           {opgg?.proBuilds && opgg.proBuilds.length > 0 && (
             <div className="blitz-box">
-              <div className="blitz-sec-label">Pro / OTP Builds (Alto Elo)</div>
+              <div className="row between center-y">
+                <div className="blitz-sec-label">{mapId === 12 ? 'Referencia Alto Elo (Grieta)' : 'Pro / Alto Elo Builds'}</div>
+                <small className="muted" style={{ fontSize: 10.5 }}>{opgg.proBuilds.length} partidas</small>
+              </div>
               <div className="pro-builds">
-                {opgg.proBuilds.map((pro, idx) => (
-                  <button
-                    key={`${pro.name}-${idx}`}
-                    type="button"
-                    className={cx('pro-row', active?.id === `pro-${idx}` && 'on')}
-                    onClick={() => setVariantId(`pro-${idx}`)}
-                    title={`Ver build exacta de ${pro.name} (${pro.k}/${pro.d}/${pro.a})`}
-                  >
-                    <span className="pro-ava">
-                      {pro.profileImageUrl ? <img src={pro.profileImageUrl} width={28} height={28} alt="" loading="lazy" /> : <i />}
-                      <em>{pro.region}</em>
-                    </span>
-                    <span className="pro-info">
-                      <strong>{pro.name}</strong>
-                      <small>
-                        {pro.tier} {pro.lp} PL · <b className={pro.win ? 'v-win' : 'v-loss'}>{pro.k}/{pro.d}/{pro.a}</b>
-                      </small>
-                    </span>
-                    <span className="pro-items">
-                      {pro.items.slice(0, 2).map((id, i) => (
-                        <img key={`${id}-${i}`} src={img.item(version, id)} width={22} height={22} alt="" />
-                      ))}
-                    </span>
-                  </button>
-                ))}
+                {opgg.proBuilds.map((pro, idx) => {
+                  const ago = fmtProAgo(pro.createdAt);
+                  return (
+                    <button
+                      key={`${pro.name}-${idx}`}
+                      type="button"
+                      className={cx('pro-row', active?.id === `pro-${idx}` && 'on')}
+                      onClick={() => setVariantId(`pro-${idx}`)}
+                      title={`Ver build exacta de ${pro.name} (${pro.k}/${pro.d}/${pro.a} · ${pro.win ? 'Victoria' : 'Derrota'})`}
+                    >
+                      <span className="pro-ava">
+                        {pro.profileImageUrl ? <img src={pro.profileImageUrl} width={32} height={32} alt="" loading="lazy" /> : <i />}
+                        <em>{pro.region}</em>
+                      </span>
+                      <span className="pro-info">
+                        <strong>{pro.name}</strong>
+                        <small>
+                          {ago ? `${ago} · ` : ''}{pro.tier} {pro.lp} PL · <b className={pro.win ? 'v-win' : 'v-loss'}>{pro.k}/{pro.d}/{pro.a}</b>
+                        </small>
+                      </span>
+                      <span className="pro-items">
+                        {pro.items.slice(0, 2).map((id, i) => (
+                          <img key={`${id}-${i}`} src={img.item(version, id)} width={26} height={26} alt="" />
+                        ))}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -358,26 +377,30 @@ export function BlitzBuildBoard({
         </aside>
 
         <div className="blitz-right">
-          {plan.starting.length > 0 && (
-            <div className="blitz-row">
+          <div className="blitz-row">
+            <div className="row between center-y">
               <span className="blitz-sec-label">Objetos iniciales</span>
-              <div className="blitz-icons">
-                {plan.starting.map((it, i) => (
-                  <span key={`${it.id}-${i}`} className="blitz-icon" title={`${it.name} (${it.gold} oro)`}>
-                    <img src={img.item(version, it.id)} width={40} height={40} alt={it.name} />
-                  </span>
-                ))}
-              </div>
+              {mapId === 12 && <span className="scout-tag info">Filtrado para ARAM</span>}
             </div>
-          )}
+            <div className="blitz-icons">
+              {plan.starting.map((it, i) => (
+                <span key={`${it.id}-${i}`} className="blitz-icon" title={`${it.name} (${it.gold} oro)`}>
+                  <img src={img.item(version, it.id)} width={40} height={40} alt={it.name} />
+                </span>
+              ))}
+            </div>
+          </div>
 
           {plan.buildOrder.length > 0 && (
             <div className="blitz-row">
               <span className="blitz-sec-label">Orden de compra</span>
-              <div className="blitz-icons">
+              <div className="blitz-icons ordered">
                 {plan.buildOrder.map((it, i) => (
-                  <span key={`${it.id}-${i}`} className="blitz-icon" title={`${it.name} (${it.gold} oro)`}>
-                    <img src={img.item(version, it.id)} width={38} height={38} alt={it.name} />
+                  <span key={`${it.id}-${i}`} className="blitz-order-step">
+                    <span className="blitz-icon" title={`${it.name} (${it.gold} oro)`}>
+                      <img src={img.item(version, it.id)} width={38} height={38} alt={it.name} />
+                    </span>
+                    {i < plan.buildOrder.length - 1 && <span className="blitz-arrow" aria-hidden="true">›</span>}
                   </span>
                 ))}
               </div>
@@ -409,22 +432,52 @@ export function BlitzBuildBoard({
             </div>
           )}
 
-          <div className="blitz-row">
-            <span className="blitz-sec-label">Orden de habilidades</span>
-            <div className="blitz-abilities">
-              <div className="blitz-prio">
-                {plan.abilityOrder.priority.map((slot, i) => {
-                  const ab = abilityBySlot(slot);
+          {mapId === 12 && opgg?.augments && opgg.augments.length > 0 && (
+            <div className="blitz-row">
+              <span className="blitz-sec-label">Aumentos recomendados (ARAM Caos)</span>
+              <div className="aug-grid">
+                {opgg.augments.slice(0, 6).map((aug) => {
+                  const tb = tierBadge(aug.tier);
                   return (
-                    <span key={slot} className="row gap-s center-y">
-                      <span className={cx('ab-badge', slot.toLowerCase())} title={ab?.name ?? slot}>
-                        {ab ? <img src={ab.icon} width={34} height={34} alt={ab.name} /> : <b>{slot}</b>}
-                        <em>{slot}</em>
-                      </span>
-                      {i < 2 && <span className="muted">›</span>}
-                    </span>
+                    <div key={aug.id} className="aug-card" title={aug.desc}>
+                      <div className="row between center-y gap-s">
+                        <strong>{aug.name}</strong>
+                        <span className={cx('tier-pill', tb.cls)}>{tb.label}</span>
+                      </div>
+                      <small className="muted">{aug.desc}</small>
+                    </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          <div className="blitz-row">
+            <span className="blitz-sec-label">Orden de habilidades</span>
+            <div className="blitz-ab-layout">
+              <div className="blitz-ab-summary">
+                {opgg?.skills && opgg.skills.play > 0 && (
+                  <div className="row gap-s center-y">
+                    <span className={cx('wr-pill', opgg.skills.win / opgg.skills.play >= 0.5 ? 'good' : 'warn')} style={{ marginLeft: 0 }}>
+                      {Math.round((opgg.skills.win / opgg.skills.play) * 100)}% WR
+                    </span>
+                    <small className="muted">{opgg.skills.play.toLocaleString('es')} partidas</small>
+                  </div>
+                )}
+                <div className="blitz-prio">
+                  {plan.abilityOrder.priority.map((slot, i) => {
+                    const ab = abilityBySlot(slot);
+                    return (
+                      <span key={slot} className="row gap-s center-y">
+                        <span className={cx('ab-badge', slot.toLowerCase())} title={ab?.name ?? slot}>
+                          {ab ? <img src={ab.icon} width={36} height={36} alt={ab.name} /> : <b>{slot}</b>}
+                          <em>{slot}</em>
+                        </span>
+                        {i < 2 && <span className="muted">›</span>}
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
 
               {!compact && (

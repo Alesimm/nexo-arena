@@ -117,7 +117,45 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
   const desktop = useDesktop();
   const room = useRoom();
   const current = route[0] ?? '';
-  const { overlay, autoOpenLive, closeToTray, autoCheckUpdates } = app.settings;
+  const { overlay, autoOpenLive, closeToTray, autoCheckUpdates, uiScale } = app.settings;
+  const [zoomToast, setZoomToast] = useState<number | null>(null);
+  const zoomTimer = useRef<number | undefined>(undefined);
+
+  // Zoom global con Ctrl+/Ctrl-/Ctrl+0 y Ctrl+rueda del ratón sincronizado con Ajustes.
+  useEffect(() => {
+    const applyScale = (nextRaw: number) => {
+      const next = Math.round(Math.max(0.8, Math.min(1.25, nextRaw)) * 100) / 100;
+      saveSettings({ uiScale: next });
+      setZoomToast(Math.round(next * 100));
+      window.clearTimeout(zoomTimer.current);
+      zoomTimer.current = window.setTimeout(() => setZoomToast(null), 900);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        applyScale((uiScale ?? 0.96) + 0.04);
+      } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        applyScale((uiScale ?? 0.96) - 0.04);
+      } else if (e.key === '0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        applyScale(0.96);
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      applyScale((uiScale ?? 0.96) + (e.deltaY < 0 ? 0.04 : -0.04));
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('wheel', onWheel);
+      window.clearTimeout(zoomTimer.current);
+    };
+  }, [uiScale]);
 
   // La ventana principal es la que le dice a la app de escritorio cómo debe comportarse el overlay, bandeja y actualizaciones.
   const hasDesktop = Boolean(desktop);
@@ -239,6 +277,11 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
       <ChampDatalist />
       <ConfirmHost />
       <UpdateBanner />
+      {zoomToast != null && (
+        <div className="zoom-toast" role="status" aria-live="polite">
+          Escala {zoomToast}%
+        </div>
+      )}
       {current !== 'vivo' && (inChampSelect || inGame) && (
         <div className={cx('floating-return', inChampSelect ? 'cs' : 'live')} role="status">
           <span className="floating-dot" aria-hidden="true" />

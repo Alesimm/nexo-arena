@@ -14,7 +14,7 @@ export const ACCENT_COLORS: Record<Accent, { label: string; base: string; hover:
 export function applyTheme(settings: Pick<Settings, 'accent' | 'density' | 'fontSize' | 'uiScale' | 'motion'>): void {
   const root = document.documentElement;
   const c = ACCENT_COLORS[settings.accent] ?? ACCENT_COLORS.signal;
-  const safeScale = Math.max(0.88, Math.min(1.12, Number(settings.uiScale) || 0.96));
+  const safeScale = Math.max(0.8, Math.min(1.25, Number(settings.uiScale) || 0.96));
   root.style.setProperty('--accent', c.base);
   root.style.setProperty('--accent-hover', c.hover);
   root.style.setProperty('--accent-text', c.text);

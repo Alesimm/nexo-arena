@@ -262,8 +262,8 @@ function Appearance() {
             ]}
           />
         </Field>
-        <Field label={`Escala de la app · ${Math.round(Math.max(0.88, Math.min(1.12, settings.uiScale ?? 0.96)) * 100)} %`} hint="Ajusta la proporción de lectura sin recortar botones ni datos.">
-          <input type="range" min={0.88} max={1.12} step={0.02} value={Math.max(0.88, Math.min(1.12, settings.uiScale ?? 0.96))} onChange={(e) => saveSettings({ uiScale: Number(e.target.value) })} />
+        <Field label={`Escala de la app · ${Math.round(Math.max(0.8, Math.min(1.25, settings.uiScale ?? 0.96)) * 100)} %`} hint="También puedes usar Ctrl +, Ctrl −, Ctrl 0 o Ctrl + rueda del ratón.">
+          <input type="range" min={0.8} max={1.25} step={0.02} value={Math.max(0.8, Math.min(1.25, settings.uiScale ?? 0.96))} onChange={(e) => saveSettings({ uiScale: Number(e.target.value) })} />
         </Field>
       </div>
       <Switch label="Animaciones" hint="Transiciones, confeti de victoria y giros de ruleta." checked={settings.motion} onChange={(motion) => saveSettings({ motion })} />
