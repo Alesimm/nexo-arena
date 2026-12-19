@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { cx } from './kit';
 
 /**
- * Pantalla de bienvenida inspirada en la secuencia de AetherWall (~1.65 s):
- * 1) Halo cálido + icono emergiendo con anillo circular expansivo bermellón.
- * 2) Título «Nexo Arena» + subtítulo «Tu grieta, en vivo.» + barra de carga fina.
- * 3) Disolución suave directamente sobre la app ya lista debajo.
+ * Pantalla de bienvenida suave al iniciar (~2.3 s total con disolución sedosa):
+ * - Halo cálido y anillo expansivo bermellón.
+ * - Entrada tranquila del logo Cristal del Nexo, título y subtítulo.
+ * - Salida progresiva (`cubic-bezier(0.22, 1, 0.36, 1)`) hacia la app sin corte brusco.
  */
 export function SplashScreen({ enabled = true, onReveal }: { enabled?: boolean; onReveal?: () => void }) {
   const [phase, setPhase] = useState<'in' | 'out' | 'done'>(() => (enabled ? 'in' : 'done'));
@@ -19,8 +19,8 @@ export function SplashScreen({ enabled = true, onReveal }: { enabled?: boolean; 
     const tOut = window.setTimeout(() => {
       setPhase('out');
       onReveal?.();
-    }, 1150);
-    const tDone = window.setTimeout(() => setPhase('done'), 1680);
+    }, 1520);
+    const tDone = window.setTimeout(() => setPhase('done'), 2300);
     return () => {
       window.clearTimeout(tOut);
       window.clearTimeout(tDone);
