@@ -203,7 +203,7 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
         <div className="topbar-left">
           <button type="button" className="brand compact" onClick={() => navigate('')}>
             <img className="brand-logo" src="./brand-logo.png" width={28} height={28} alt="" />
-            <strong>Nexo Arena</strong>
+            <strong>VeyraLoL</strong>
           </button>
           <ClientStatus />
         </div>

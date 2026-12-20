@@ -91,7 +91,7 @@ export function SplashScreen({ enabled = true, onReveal }: { enabled?: boolean; 
           </div>
         </div>
         <div className="nexo-splash-copy">
-          <strong>Nexo Arena</strong>
+          <strong>VeyraLoL</strong>
           <small>Tu grieta, en vivo.</small>
         </div>
         <div className="nexo-splash-bar">

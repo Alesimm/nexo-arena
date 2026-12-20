@@ -129,7 +129,7 @@ async function checkForUpdates({ manual = false } = {}) {
     const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
       headers: {
         Accept: 'application/vnd.github+json',
-        'User-Agent': `NexoArena/${app.getVersion()}`,
+        'User-Agent': `VeyraLoL/${app.getVersion()}`,
       },
       signal: AbortSignal.timeout(12000),
     });
@@ -149,7 +149,7 @@ async function checkForUpdates({ manual = false } = {}) {
     const rawTag = String(data.tag_name ?? data.name ?? '').trim();
     const latest = rawTag.replace(/^v/i, '');
     const assets = Array.isArray(data.assets) ? data.assets : [];
-    const exeAsset = assets.find((a) => /NexoArena.*\.exe$/i.test(a.name ?? '')) ?? assets.find((a) => /\.exe$/i.test(a.name ?? '')) ?? null;
+    const exeAsset = assets.find((a) => /^(VeyraLoL|NexoArena).*\.exe$/i.test(a.name ?? '')) ?? assets.find((a) => /\.exe$/i.test(a.name ?? '')) ?? null;
     const isNewer = Boolean(latest && compareVersions(latest, app.getVersion()) > 0);
     const keepDismissed = !manual && updateState.dismissedVersion === latest;
     updateState = {
@@ -191,14 +191,14 @@ async function downloadUpdateAsset() {
     }
     return updateState;
   }
-  const safeName = path.basename(updateState.assetName || `NexoArena-${updateState.latestVersion || 'latest'}.exe`).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const safeName = path.basename(updateState.assetName || 'VeyraLoL.exe').replace(/[^a-zA-Z0-9._-]/g, '_');
   const targetDir = process.env.PORTABLE_EXECUTABLE_DIR && fs.existsSync(process.env.PORTABLE_EXECUTABLE_DIR) ? process.env.PORTABLE_EXECUTABLE_DIR : app.getPath('downloads');
   const targetPath = path.join(targetDir, safeName);
   const tmpPath = `${targetPath}.download`;
   updateState = { ...updateState, status: 'downloading', downloadProgress: 0, error: null, message: `Descargando ${safeName}…` };
   try {
     const res = await fetch(updateState.assetUrl, {
-      headers: { 'User-Agent': `NexoArena/${app.getVersion()}` },
+      headers: { 'User-Agent': `VeyraLoL/${app.getVersion()}` },
     });
     if (!res.ok || !res.body) throw new Error(`Error al descargar (HTTP ${res.status})`);
     const total = Number(res.headers.get('content-length') || updateState.assetSize || 0);
@@ -264,7 +264,7 @@ function cleanupOldPortableExes(keepPath = null) {
   } catch {
     /* ignore */
   }
-  const rx = /^NexoArena-(\d+\.\d+\.\d+)\.exe(\.download)?$/i;
+  const rx = /^(NexoArena|VeyraLoL)(-\d+\.\d+\.\d+)?\.exe(\.download)?$/i;
   for (const dir of dirs) {
     if (!fs.existsSync(dir)) continue;
     let entries = [];
@@ -279,9 +279,10 @@ function cleanupOldPortableExes(keepPath = null) {
       const full = path.resolve(dir, name);
       if (keepNorm && full.toLowerCase() === keepNorm) continue;
       // Si es un `.download` huérfano o una versión distinta a la actual, se elimina.
-      const isLeftoverDownload = Boolean(m[2]);
-      const isOldVersion = m[1].toLowerCase() !== curVer;
-      if (isLeftoverDownload || isOldVersion) {
+      const isLeftoverDownload = Boolean(m[3]);
+      const isOldNexo = m[1].toLowerCase() === 'nexoarena';
+      const isOldVersion = Boolean(m[2] && m[2].slice(1).toLowerCase() !== curVer);
+      if (isLeftoverDownload || isOldNexo || isOldVersion) {
         try {
           fs.unlinkSync(full);
         } catch {
@@ -317,14 +318,14 @@ Start-Sleep -Milliseconds 400
 Start-Process -FilePath $newExe
 foreach ($d in $dirs) {
   if (Test-Path $d) {
-    Get-ChildItem -LiteralPath $d -Filter 'NexoArena-*.exe*' -File -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(NexoArena|VeyraLoL)(-[0-9.]+)?\.exe(\.download)?$' } | ForEach-Object {
       if ($_.FullName.ToLower() -ne $newExe.ToLower()) {
         Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
       }
     }
   }
 }
-if ((Test-Path $oldExe) -and ($oldExe.ToLower() -ne $newExe.ToLower()) -and ($oldExe -match 'NexoArena.*\\.exe$')) {
+if ((Test-Path $oldExe) -and ($oldExe.ToLower() -ne $newExe.ToLower()) -and ($oldExe -match '(NexoArena|VeyraLoL).*\\.exe$')) {
   Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
 }
 `;
@@ -393,7 +394,7 @@ function updateTrayMenu() {
   const statusText = inGame ? 'LoL: En partida' : inChampSelect ? 'LoL: En selección de campeones' : 'LoL: Esperando en segundo plano';
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: 'Abrir Nexo Arena', click: () => showMainWindow() },
+      { label: 'Abrir VeyraLoL', click: () => showMainWindow() },
       { label: 'Ir a En vivo / Selección', click: () => showMainWindow('vivo') },
       { label: `Alternar overlay (${config.hotkey})`, click: () => triggerToggle(), enabled: config.enabled && inGame },
       { type: 'separator' },
@@ -433,7 +434,7 @@ function createTray() {
   if (tray) return;
   const icon = resolveTrayIcon().resize({ width: 16, height: 16, quality: 'best' });
   tray = new Tray(icon);
-  tray.setToolTip('Nexo Arena — En segundo plano');
+  tray.setToolTip('VeyraLoL — En segundo plano');
   tray.on('click', () => showMainWindow());
   tray.on('double-click', () => showMainWindow());
   updateTrayMenu();
@@ -448,7 +449,7 @@ function createWindow() {
     height: initH,
     minWidth: 960,
     minHeight: 620,
-    title: 'Nexo Arena',
+    title: 'VeyraLoL',
     icon: resolveAppIcon(),
     backgroundColor: '#0c0d0f',
     frame: false,
@@ -525,7 +526,7 @@ function getCompactWin() {
     hasShadow: false,
     focusable: false,
     alwaysOnTop: true,
-    title: 'Nexo Arena · Marcador',
+    title: 'VeyraLoL · Marcador',
     webPreferences: { ...WEB, backgroundThrottling: false },
   });
   compactWin.setIgnoreMouseEvents(true);
@@ -564,7 +565,7 @@ function getHudWin() {
     hasShadow: false,
     focusable: false,
     alwaysOnTop: true,
-    title: 'Nexo Arena · HUD',
+    title: 'VeyraLoL · HUD',
     webPreferences: { ...WEB, backgroundThrottling: false },
   });
   hudWin.setIgnoreMouseEvents(true);
@@ -621,7 +622,7 @@ function getAugWin() {
     hasShadow: false,
     focusable: false,
     alwaysOnTop: true,
-    title: 'Nexo Arena · Aumentos',
+    title: 'VeyraLoL · Aumentos',
     webPreferences: { ...WEB, backgroundThrottling: false },
   });
   augWin.setIgnoreMouseEvents(true);
@@ -823,7 +824,7 @@ function getPanelWin() {
     hasShadow: false,
     focusable: true,
     alwaysOnTop: true,
-    title: 'Nexo Arena · Panel',
+    title: 'VeyraLoL · Panel',
     webPreferences: { ...WEB, backgroundThrottling: false },
   });
   panelWin.setAlwaysOnTop(true, 'screen-saver');
@@ -1075,7 +1076,7 @@ while ($true) {
       $proc = ""
       if ($pidOut -gt 0) { $proc = (Get-Process -Id $pidOut -ErrorAction SilentlyContinue).ProcessName }
       $isLol = ($proc -eq "League of Legends") -or ($title -like "League of Legends (TM) Client*")
-      $isOverlay = ($title -eq "Nexo Arena · Panel") -or ($title -eq "Nexo Arena · Marcador") -or ($title -eq "Nexo Arena · HUD")
+      $isOverlay = ($title -eq "VeyraLoL · Panel") -or ($title -eq "VeyraLoL · Marcador") -or ($title -eq "VeyraLoL · HUD")
       if ($isLol) {
         $rc = New-Object NexoWin32+RECT
         if ([NexoWin32]::GetWindowRect($h, [ref]$rc)) {
@@ -1369,7 +1370,7 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     // Prioridad máxima: abrir la ventana principal de inmediato sin bloquear con PowerShell ni clearCache.
-    app.setAppUserModelId('com.alesimm.nexoarena');
+    app.setAppUserModelId('com.alesimm.veyralol');
     createWindow();
 
     // Tareas de fondo diferidas tras pintar el primer frame.

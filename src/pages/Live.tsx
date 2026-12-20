@@ -586,7 +586,7 @@ export function OverlayPage({ mode }: { mode: string }) {
           />
         ) : (
           <div className="ov-bar">
-            <span className="ov-clock">Nexo Arena</span>
+            <span className="ov-clock">VeyraLoL</span>
             <span className="ov-gold">Esperando partida · {hotkeyLabel(overlay.hotkey)}</span>
           </div>
         )}
@@ -617,7 +617,7 @@ export function OverlayPage({ mode }: { mode: string }) {
     <div className="ov-panel" style={{ zoom: overlay.scale }}>
       <header className="ov-head">
         <img className="brand-logo sm" src="./brand-logo.png" width={24} height={24} alt="" />
-        <strong>{view ? clock(view.live.gameTime) : 'Nexo Arena'}</strong>
+        <strong>{view ? clock(view.live.gameTime) : 'VeyraLoL'}</strong>
         <div className="segmented">
           <button type="button" className={cx(tab === 'scout' && 'on')} onClick={() => setTab('scout')}>
             Scouting 5v5

@@ -12,13 +12,13 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
     return { error };
   }
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('Nexo Arena UI error:', error, info.componentStack);
+    console.error('VeyraLoL UI error:', error, info.componentStack);
   }
   render() {
     if (!this.state.error) return this.props.children;
     return (
       <div style={{ padding: 32, maxWidth: 560, margin: '64px auto', color: '#f1f5f9', fontFamily: 'Inter, system-ui, sans-serif' }}>
-        <h2 style={{ margin: '0 0 8px' }}>Nexo Arena encontró un problema al dibujar la vista</h2>
+        <h2 style={{ margin: '0 0 8px' }}>VeyraLoL encontró un problema al dibujar la vista</h2>
         <p style={{ color: '#94a3b8', fontSize: 13, marginBottom: 16 }}>{this.state.error.message}</p>
         <div style={{ display: 'flex', gap: 10 }}>
           <button type="button" className="btn primary" onClick={() => ((window.location.hash = '#/'), this.setState({ error: null }))}>

@@ -73,7 +73,7 @@ function General() {
         </div>
       </Group>
       {desktop && (
-        <Group title="Segundo plano y bandeja del sistema" hint="Mantén Nexo Arena detectando partidas de LoL aunque cierres la ventana.">
+        <Group title="Segundo plano y bandeja del sistema" hint="Mantén VeyraLoL detectando partidas de LoL aunque cierres la ventana.">
           <Switch
             label="Minimizar a la bandeja del sistema al cerrar (X)"
             hint="Si está activo, al pulsar X la app queda en el área de notificación junto al reloj y puedes volver a abrirla con un clic."
@@ -82,7 +82,7 @@ function General() {
           />
           <div className="row gap wrap">
             <Btn kind="ghost" onClick={() => void quitApp()}>
-              Cerrar Nexo Arena por completo
+              Cerrar VeyraLoL por completo
             </Btn>
           </div>
         </Group>
@@ -478,7 +478,7 @@ function Updates() {
     <>
       {!desktop && <div className="notice warn">La búsqueda y descarga automática de actualizaciones funciona en la app de escritorio (.exe portable).</div>}
       <div className="stat-row">
-        <Stat label="Versión instalada" value={`v${desktop?.version ?? '0.9.21'}`} sub="Nexo Arena (escritorio)" />
+        <Stat label="Versión instalada" value={`v${desktop?.version ?? '0.9.25'}`} sub="VeyraLoL (escritorio)" />
         <Stat
           label="Estado"
           value={statusLabel}

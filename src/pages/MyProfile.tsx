@@ -197,7 +197,7 @@ export function MyProfilePage() {
   if (!bridge && !profile) {
     return (
       <Empty title="Disponible en la app de escritorio">
-        Abre Nexo Arena en el mismo PC donde juegas League of Legends para consultar tu perfil, rangos e historial automáticamente.
+        Abre VeyraLoL en el mismo PC donde juegas League of Legends para consultar tu perfil, rangos e historial automáticamente.
       </Empty>
     );
   }

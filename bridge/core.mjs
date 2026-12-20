@@ -622,7 +622,7 @@ async function opggMcpCall(name, args) {
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
-      params: { name, arguments: { ...args, lang: 'es_ES', client_app: 'NexoArena/0.9.11' } },
+      params: { name, arguments: { ...args, lang: 'es_ES', client_app: 'VeyraLoL/0.9.25' } },
     }),
   });
   if (!res.ok) return null;

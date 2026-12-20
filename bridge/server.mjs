@@ -42,5 +42,5 @@ http
     }
   })
   .listen(port, '127.0.0.1', () => {
-    console.log(`Nexo Arena lista en http://localhost:${port}`);
+    console.log(`VeyraLoL lista en http://localhost:${port}`);
   });
