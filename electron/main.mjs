@@ -1286,26 +1286,15 @@ if (!app.requestSingleInstanceLock()) {
     isQuitting = true;
   });
 
-  app.whenReady().then(async () => {
-    // La clave de API, el respaldo automático y demás datos viven en la carpeta de datos del usuario.
+  app.whenReady().then(() => {
     const userDir = app.getPath('userData');
-    // Solo limpia la caché HTTP cuando cambia la versión instalada (evita frenar cada arranque normal).
     const verFile = path.join(userDir, 'last-version.txt');
     const curVer = app.getVersion();
-    try {
-      const prevVer = fs.existsSync(verFile) ? fs.readFileSync(verFile, 'utf8').trim() : '';
-      if (prevVer !== curVer) {
-        await session.defaultSession.clearCache().catch(() => {});
-        fs.mkdirSync(userDir, { recursive: true });
-        fs.writeFileSync(verFile, curVer, 'utf8');
-      }
-    } catch {
-      /* si no puede escribir el marcador, continúa sin bloquear */
-    }
     const backupFile = path.join(userDir, 'app-state.json');
     const bridge = createBridge({ root: userDir });
     activeBridge = bridge;
     const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+    const staticCache = new Map();
 
     protocol.handle('app', async (request) => {
       const url = new URL(request.url);
@@ -1349,11 +1338,17 @@ if (!app.requestSingleInstanceLock()) {
         const out = await bridge.request({ method: request.method, pathname: url.pathname, searchParams: url.searchParams, body });
         return json(out.status, out.body);
       }
-      let file = path.normalize(path.join(dist, decodeURIComponent(url.pathname)));
-      const exists = file.startsWith(dist) && fs.existsSync(file) && !fs.statSync(file).isDirectory();
-      if (!exists) {
-        if (url.pathname.startsWith('/assets/')) return new Response('Not found', { status: 404 });
-        file = path.join(dist, 'index.html');
+      let file = staticCache.get(url.pathname);
+      if (!file) {
+        const candidate = path.normalize(path.join(dist, decodeURIComponent(url.pathname)));
+        const exists = candidate.startsWith(dist) && fs.existsSync(candidate) && !fs.statSync(candidate).isDirectory();
+        if (!exists) {
+          if (url.pathname.startsWith('/assets/')) return new Response('Not found', { status: 404 });
+          file = path.join(dist, 'index.html');
+        } else {
+          file = candidate;
+        }
+        staticCache.set(url.pathname, file);
       }
       const res = await net.fetch(pathToFileURL(file).toString());
       if (file.endsWith('index.html')) {
@@ -1364,8 +1359,6 @@ if (!app.requestSingleInstanceLock()) {
       return res;
     });
 
-    // Registra atajo + vigilante Win32 (foco de LoL + GetAsyncKeyState).
-    registerHotkey();
     app.on('will-quit', () => {
       stopWinWatcher();
       stopAugWatcher();
@@ -1374,6 +1367,27 @@ if (!app.requestSingleInstanceLock()) {
         updateTimer = null;
       }
     });
+
+    // Prioridad máxima: abrir la ventana principal de inmediato sin bloquear con PowerShell ni clearCache.
+    app.setAppUserModelId('com.alesimm.nexoarena');
+    createWindow();
+
+    // Tareas de fondo diferidas tras pintar el primer frame.
+    setTimeout(() => {
+      try {
+        const prevVer = fs.existsSync(verFile) ? fs.readFileSync(verFile, 'utf8').trim() : '';
+        if (prevVer !== curVer) {
+          void session.defaultSession.clearCache().catch(() => {});
+          fs.mkdirSync(userDir, { recursive: true });
+          fs.writeFileSync(verFile, curVer, 'utf8');
+        }
+      } catch {
+        /* continúa sin bloquear */
+      }
+      createTray();
+      registerHotkey();
+      scheduleUpdateChecks();
+    }, 350);
 
     setInterval(async () => {
       const state = (await bridge.request({ pathname: '/bridge/state' })).body;
@@ -1425,14 +1439,10 @@ if (!app.requestSingleInstanceLock()) {
       }
     }, 1500);
 
-    app.setAppUserModelId('com.alesimm.nexoarena');
-    createTray();
-    createWindow();
-    scheduleUpdateChecks();
     setTimeout(() => {
       cleanupOldPortableExes(getCurrentPortableExe());
       if (updateAutoCheck) void checkForUpdates({ manual: false });
-    }, 6000);
+    }, 5000);
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });

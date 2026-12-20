@@ -1,7 +1,7 @@
 {
   "name": "nexo-arena",
   "private": true,
-  "version": "0.9.23",
+  "version": "0.9.24",
   "description": "Plataforma privada de partidas personalizadas, torneos y marcador en vivo para League of Legends",
   "type": "module",
   "scripts": {
@@ -50,7 +50,8 @@
       "icon": "build/icon.png"
     },
     "portable": {
-      "artifactName": "NexoArena-${version}.exe"
+      "artifactName": "NexoArena-${version}.exe",
+      "unpackDirName": "nexo-arena-runtime"
     },
     "electronLanguages": [
       "es",
