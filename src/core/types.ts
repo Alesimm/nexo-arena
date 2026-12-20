@@ -207,6 +207,16 @@ export interface OverlaySettings {
   scale: number;
   showGold: boolean;
   showObjectives: boolean;
+  /** Timers públicos de mapa: Dragón, Larvas, Heraldo, Barón, Escurridizo y Curas de ARAM. */
+  showTimers?: boolean;
+  /** Indicador compacto de CS/min y oro actual (útil en Ranked). */
+  showCsGold?: boolean;
+  /** Recomendación de cuándo backear y oleada de cañón. */
+  showBackAdvice?: boolean;
+  /** Ruta de jungla sugerida al inicio de la partida. */
+  showJunglePath?: boolean;
+  /** Recordatorio de qué habilidad subir primero / R en niveles 6, 11, 16. */
+  showSkillHint?: boolean;
 }
 
 export interface MatchDefaults {
@@ -252,7 +262,22 @@ export const defaultSettings = (): Settings => ({
   closeToTray: true,
   autoCheckUpdates: true,
   match: { teamSize: 5, balance: 'balanced', roleMode: 'preference', gameMode: GAME_MODES[0] },
-  overlay: { enabled: false, augmentOverlay: true, hotkey: OVERLAY_HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1, showGold: true, showObjectives: true },
+  overlay: {
+    enabled: false,
+    augmentOverlay: true,
+    hotkey: OVERLAY_HOTKEYS[0],
+    autoShow: true,
+    corner: 'top-center',
+    opacity: 0.92,
+    scale: 1,
+    showGold: true,
+    showObjectives: true,
+    showTimers: true,
+    showCsGold: true,
+    showBackAdvice: true,
+    showJunglePath: true,
+    showSkillHint: true,
+  },
 });
 
 /** Completa unos ajustes guardados (quizá de una versión anterior) con los valores por defecto. */

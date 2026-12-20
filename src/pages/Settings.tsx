@@ -194,6 +194,11 @@ function Overlay() {
         </div>
         <Switch label="Diferencia de oro" hint="Estimada a partir de los objetos comprados por cada equipo." checked={o.showGold} onChange={(showGold) => set({ showGold })} />
         <Switch label="Objetivos" hint="Torres, dragones, barones y heraldos de cada lado." checked={o.showObjectives} onChange={(showObjectives) => set({ showObjectives })} />
+        <Switch label="Timers públicos (Dragón, Heraldo, Barón y Curas ARAM)" hint="Cuenta regresiva de apariciones estándar del mapa sin datos ocultos." checked={o.showTimers !== false} onChange={(showTimers) => set({ showTimers })} />
+        <Switch label="CS/min y oro disponible (Ranked)" hint="Muestra tu ritmo de súbditos por minuto y oro en mano." checked={o.showCsGold !== false} onChange={(showCsGold) => set({ showCsGold })} />
+        <Switch label="Recomendación de cuándo backear" hint="Avisa según tu oro acumulado y la próxima oleada de cañón." checked={o.showBackAdvice !== false} onChange={(showBackAdvice) => set({ showBackAdvice })} />
+        <Switch label="Ruta de jungla sugerida" hint="Muestra el orden inicial de campamentos según el campeón." checked={o.showJunglePath !== false} onChange={(showJunglePath) => set({ showJunglePath })} />
+        <Switch label="Habilidad prioritaria y aviso de R" hint="Recuerda qué habilidad subir y resalta niveles 6, 11 y 16." checked={o.showSkillHint !== false} onChange={(showSkillHint) => set({ showSkillHint })} />
       </Group>
 
       <Group title="Probar" hint="Comprueba cómo queda sin entrar a una partida.">
@@ -468,7 +473,7 @@ function Updates() {
     <>
       {!desktop && <div className="notice warn">La búsqueda y descarga automática de actualizaciones funciona en la app de escritorio (.exe portable).</div>}
       <div className="stat-row">
-        <Stat label="Versión instalada" value={`v${desktop?.version ?? '0.9.18'}`} sub="Nexo Arena (escritorio)" />
+        <Stat label="Versión instalada" value={`v${desktop?.version ?? '0.9.19'}`} sub="Nexo Arena (escritorio)" />
         <Stat
           label="Estado"
           value={statusLabel}

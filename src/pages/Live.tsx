@@ -12,6 +12,7 @@ import { Btn, cx, Empty, navigate, Panel, Segmented, Switch } from '../ui/kit';
 import { LiveBanner } from '../ui/LiveBanner';
 import { ChampSuggestions } from '../ui/ChampSuggestions';
 import { PorofessorCards } from '../ui/PorofessorCards';
+import { TacticalHud } from '../ui/TacticalHud';
 import { BlitzMatchCards, ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
 
 const hotkeyLabel = (accelerator: string) => accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
@@ -343,7 +344,7 @@ function OverlayAugments({ scale }: { scale: number }) {
 export function OverlayPage({ mode }: { mode: string }) {
   const app = useApp();
   const { bridge, view } = useLive();
-  const [tab, setTab] = useState<'scout' | 'match' | 'assist' | 'group'>('scout');
+  const [tab, setTab] = useState<'scout' | 'match' | 'timers' | 'assist' | 'group'>('scout');
   const [showOpts, setShowOpts] = useState(false);
   const [scouts, setScouts] = useState<Record<string, RiotAccountScout>>({});
   const [scouting, setScouting] = useState(false);
@@ -411,7 +412,13 @@ export function OverlayPage({ mode }: { mode: string }) {
     return (
       <div className={cx('ov-compact', overlay.corner.endsWith('left') && 'left', overlay.corner.endsWith('right') && 'right')} style={{ zoom: overlay.scale }}>
         {view ? (
-          <LiveBar view={view} showGold={overlay.showGold} showObjectives={overlay.showObjectives} />
+          <LiveBar
+            view={view}
+            showGold={overlay.showGold}
+            showObjectives={overlay.showObjectives}
+            showTimers={overlay.showTimers !== false}
+            showCsGold={overlay.showCsGold !== false}
+          />
         ) : (
           <div className="ov-bar">
             <span className="ov-clock">Nexo Arena</span>
@@ -452,6 +459,9 @@ export function OverlayPage({ mode }: { mode: string }) {
           </button>
           <button type="button" className={cx(tab === 'match' && 'on')} onClick={() => setTab('match')}>
             Marcador
+          </button>
+          <button type="button" className={cx(tab === 'timers' && 'on')} onClick={() => setTab('timers')}>
+            Guía / Timers
           </button>
           <button type="button" className={cx(tab === 'assist' && 'on')} onClick={() => setTab('assist')}>
             Build
@@ -506,12 +516,45 @@ export function OverlayPage({ mode }: { mode: string }) {
             <Btn small kind={overlay.showObjectives ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showObjectives: !overlay.showObjectives })}>
               Objetivos: {overlay.showObjectives ? 'Sí' : 'No'}
             </Btn>
+            <Btn small kind={overlay.showTimers !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showTimers: overlay.showTimers === false })}>
+              Timers: {overlay.showTimers !== false ? 'Sí' : 'No'}
+            </Btn>
+            <Btn small kind={overlay.showCsGold !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showCsGold: overlay.showCsGold === false })}>
+              CS/Oro: {overlay.showCsGold !== false ? 'Sí' : 'No'}
+            </Btn>
+            <Btn small kind={overlay.showBackAdvice !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showBackAdvice: overlay.showBackAdvice === false })}>
+              Back: {overlay.showBackAdvice !== false ? 'Sí' : 'No'}
+            </Btn>
+            <Btn small kind={overlay.showJunglePath !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showJunglePath: overlay.showJunglePath === false })}>
+              Jungla: {overlay.showJunglePath !== false ? 'Sí' : 'No'}
+            </Btn>
+            <Btn small kind={overlay.showSkillHint !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showSkillHint: overlay.showSkillHint === false })}>
+              Habilidad: {overlay.showSkillHint !== false ? 'Sí' : 'No'}
+            </Btn>
           </div>
         </div>
       )}
       <div className="ov-body">
         {tab === 'group' ? (
           <GroupTab />
+        ) : tab === 'timers' ? (
+          view ? (
+            <TacticalHud
+              live={view.live}
+              mapId={mapId}
+              role={focusRow?.p.position}
+              champ={focusRow?.champ}
+              currentCs={focusRow?.p.cs}
+              currentGold={view.live.active?.gold}
+              currentLevel={view.live.active?.level ?? focusRow?.p.level}
+              overlay={overlay}
+            />
+          ) : (
+            <div className="live-wait">
+              <h2>Guía táctica en espera</h2>
+              <p>Al entrar en partida verás aquí los timers de Dragón/Heraldo/Barón, curas de ARAM, CS/min, oro, timing de back, ruta de jungla y habilidad prioritaria.</p>
+            </div>
+          )
         ) : tab === 'assist' ? (
           focusRow?.champ ? (
             <BlitzBuildBoard

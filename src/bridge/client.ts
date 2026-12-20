@@ -451,6 +451,67 @@ export async function fetchLcuMe(): Promise<LcuMeProfile> {
   return body;
 }
 
+export interface LcuMatchDetailPlayer {
+  participantId: number;
+  teamId: 100 | 200;
+  riotId: string;
+  isMe: boolean;
+  championKey: string;
+  level: number;
+  role: string | null;
+  win: boolean;
+  k: number;
+  d: number;
+  a: number;
+  cs: number;
+  gold: number;
+  damage: number;
+  damageTaken: number;
+  heal: number;
+  vision: number;
+  wardsPlaced: number;
+  wardsKilled: number;
+  firstBlood: boolean;
+  multiKill: number;
+  spells: number[];
+  primaryRune: number | null;
+  secondaryStyle: number | null;
+  items: number[];
+  trinket: number;
+}
+
+export interface LcuMatchDetailTeam {
+  teamId: 100 | 200;
+  win: boolean;
+  kills: number;
+  deaths: number;
+  assists: number;
+  gold: number;
+  towers: number;
+  inhibs: number;
+  dragons: number;
+  barons: number;
+  heralds: number;
+  bans: string[];
+}
+
+export interface LcuMatchDetail {
+  id: string;
+  at: number;
+  durationSec: number;
+  queueId: number;
+  mode: string;
+  players: LcuMatchDetailPlayer[];
+  teams: { blue: LcuMatchDetailTeam; red: LcuMatchDetailTeam };
+}
+
+export async function fetchLcuMatchDetail(gameId: string): Promise<LcuMatchDetail> {
+  const res = await fetch(`/bridge/lcu/match?gameId=${encodeURIComponent(gameId)}`, { cache: 'no-store' });
+  const body = (await res.json().catch(() => null)) as (LcuMatchDetail & { error?: string }) | null;
+  if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo cargar el detalle de la partida.');
+  return body;
+}
+
 export interface ScoutChampStats {
   championKey: string;
   play: number;

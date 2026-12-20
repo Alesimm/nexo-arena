@@ -820,6 +820,83 @@ export function parseLcuMatchList(data, myPuuid = null) {
   return out;
 }
 
+/** Parsea el detalle completo de una partida (/lol-match-history/v1/games/{gameId}). */
+export function parseLcuMatchDetail(g, myPuuid = null) {
+  if (!g || !Array.isArray(g.participants)) return null;
+  const parts = g.participants;
+  const idents = Array.isArray(g.participantIdentities) ? g.participantIdentities : [];
+  const identByPid = new Map();
+  for (const it of idents) {
+    if (it?.participantId != null) identByPid.set(it.participantId, it.player ?? {});
+  }
+  const players = parts.map((p) => {
+    const s = p.stats ?? {};
+    const pl = identByPid.get(p.participantId) ?? {};
+    const gameName = pl.gameName ?? pl.summonerName ?? '';
+    const tagLine = pl.tagLine ?? '';
+    const riotId = gameName ? (tagLine ? `${gameName}#${tagLine}` : gameName) : 'Invocador';
+    const items = [s.item0, s.item1, s.item2, s.item3, s.item4, s.item5].map((id) => (typeof id === 'number' && id > 0 ? id : 0));
+    const trinket = typeof s.item6 === 'number' && s.item6 > 0 ? s.item6 : 0;
+    const puuid = p.puuid ?? pl.puuid ?? null;
+    return {
+      participantId: num(p.participantId) ?? 0,
+      teamId: p.teamId === 200 ? 200 : 100,
+      riotId,
+      isMe: Boolean(myPuuid && puuid === myPuuid),
+      championKey: p.championId != null ? String(p.championId) : '',
+      level: num(s.champLevel) ?? 1,
+      role: p.timeline?.lane ?? p.timeline?.role ?? null,
+      win: Boolean(s.win),
+      k: num(s.kills) ?? 0,
+      d: num(s.deaths) ?? 0,
+      a: num(s.assists) ?? 0,
+      cs: (num(s.totalMinionsKilled) ?? 0) + (num(s.neutralMinionsKilled) ?? 0),
+      gold: num(s.goldEarned) ?? 0,
+      damage: num(s.totalDamageDealtToChampions) ?? 0,
+      damageTaken: num(s.totalDamageTaken) ?? 0,
+      heal: num(s.totalHeal) ?? 0,
+      vision: num(s.visionScore) ?? 0,
+      wardsPlaced: num(s.wardsPlaced) ?? 0,
+      wardsKilled: num(s.wardsKilled) ?? 0,
+      firstBlood: Boolean(s.firstBloodKill),
+      multiKill: num(s.largestMultiKill) ?? 0,
+      spells: [num(p.spell1Id), num(p.spell2Id)].filter((x) => x && x > 0),
+      primaryRune: num(s.perk0) ?? null,
+      secondaryStyle: num(s.perkSubStyle) ?? null,
+      items,
+      trinket,
+    };
+  });
+  const teamArr = Array.isArray(g.teams) ? g.teams : [];
+  const summarize = (tid) => {
+    const t = teamArr.find((x) => x.teamId === tid) ?? {};
+    const ps = players.filter((x) => x.teamId === tid);
+    return {
+      teamId: tid,
+      win: t.win === 'Win' || ps.some((x) => x.win),
+      kills: ps.reduce((sum, x) => sum + x.k, 0),
+      deaths: ps.reduce((sum, x) => sum + x.d, 0),
+      assists: ps.reduce((sum, x) => sum + x.a, 0),
+      gold: ps.reduce((sum, x) => sum + x.gold, 0),
+      towers: num(t.towerKills) ?? 0,
+      inhibs: num(t.inhibitorKills) ?? 0,
+      dragons: num(t.dragonKills) ?? 0,
+      barons: num(t.baronKills) ?? 0,
+      heralds: num(t.riftHeraldKills) ?? 0,
+      bans: Array.isArray(t.bans) ? t.bans.map((b) => String(b?.championId ?? '')).filter((id) => id && id !== '-1') : [],
+    };
+  };
+  return {
+    id: String(g.gameId ?? ''),
+    at: num(g.gameCreation) ?? Date.now(),
+    durationSec: num(g.gameDuration) ?? 0,
+    queueId: num(g.queueId) ?? 0,
+    mode: typeof g.gameMode === 'string' ? g.gameMode : 'CLASSIC',
+    players,
+    teams: { blue: summarize(100), red: summarize(200) },
+  };
+}
+
 /** Bloque de fin de partida del cliente (/lol-end-of-game/v1/eog-stats-block). */
 export function parseEog(block) {
   if (!block || !Array.isArray(block.teams) || block.teams.length < 2) return null;
@@ -1672,6 +1749,26 @@ export function createBridge({ root = process.cwd(), local = realLocal, opgg = o
           matches,
         },
       };
+    }
+    if (pathname === '/bridge/lcu/match') {
+      const gameId = (searchParams.get('gameId') ?? '').trim();
+      if (!/^\d{4,20}$/.test(gameId)) return { status: 400, body: { error: 'ID de partida inválido.' } };
+      const cKey = `match:${gameId}`;
+      const hit = buildCache.get(cKey);
+      if (hit && Date.now() - hit.at < 30 * 60_000) return { status: 200, body: hit.data };
+      const [meRes, gameRes] = await Promise.all([
+        local.lcu('/lol-summoner/v1/current-summoner').catch(() => ({ status: 0, json: null })),
+        local.lcu(`/lol-match-history/v1/games/${gameId}`),
+      ]);
+      if (gameRes.status !== 200 || !gameRes.json) {
+        return { status: 404, body: { error: 'Abre el cliente de League of Legends para cargar el detalle completo de esta partida.' } };
+      }
+      const puuid = meRes.status === 200 ? (meRes.json?.puuid ?? null) : null;
+      const detail = parseLcuMatchDetail(gameRes.json, puuid);
+      if (!detail) return { status: 404, body: { error: 'No se pudo leer el detalle de la partida.' } };
+      if (buildCache.size >= 180) buildCache.delete(buildCache.keys().next().value);
+      buildCache.set(cKey, { at: Date.now(), data: detail });
+      return { status: 200, body: detail };
     }
     if (pathname === '/bridge/riot/scout' && method === 'POST') {
       const key = readEnvKey(root);

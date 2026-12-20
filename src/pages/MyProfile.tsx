@@ -5,6 +5,7 @@ import { img, useChampions } from '../data/ddragon';
 import { SPELL_BY_KEY } from '../data/meta';
 import { savePlayer, useApp } from '../store/store';
 import { ChampIcon, WinBar } from '../ui/bits';
+import { MatchDetailModal } from '../ui/MatchDetailModal';
 import { Btn, cx, Empty, Panel, pct, Segmented } from '../ui/kit';
 
 const TIER_ES: Record<string, string> = {
@@ -133,6 +134,7 @@ export function MyProfilePage() {
   const [filter, setFilter] = useState<FilterMode>('all');
   const [subTab, setSubTab] = useState<SubTab>('overview');
   const [linkedMsg, setLinkedMsg] = useState<string | null>(null);
+  const [selectedMatch, setSelectedMatch] = useState<LcuMatchItem | null>(null);
 
   const load = () => {
     setLoading(true);
@@ -404,7 +406,15 @@ export function MyProfilePage() {
                   const badges = matchBadges(m);
                   const spells = (m.spells ?? []).map((id) => SPELL_BY_KEY[id]).filter(Boolean);
                   return (
-                    <article key={m.id} className={cx('bp-match', m.win ? 'win' : 'loss')}>
+                    <article
+                      key={m.id}
+                      className={cx('bp-match clickable', m.win ? 'win' : 'loss')}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedMatch(m)}
+                      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setSelectedMatch(m))}
+                      title="Ver detalles completos de los 10 jugadores"
+                    >
                       <div className="bp-match-top">
                         <div className="bp-match-champ">
                           {ch && version ? <img src={img.square(version, ch.id)} width={50} height={50} alt={ch.name} /> : <i />}
@@ -417,6 +427,7 @@ export function MyProfilePage() {
                             </span>
                             <span>· {fmtDur(m.durationSec)}</span>
                             <span>· {fmtAgo(m.at)}</span>
+                            <span className="bp-match-cta">Ver detalles →</span>
                           </div>
                           <div className="bp-match-metrics">
                             <div>
@@ -537,6 +548,14 @@ export function MyProfilePage() {
         </Panel>
       )}
 
+      {selectedMatch && (
+        <MatchDetailModal
+          match={selectedMatch}
+          queueLabel={QUEUE_NAME[selectedMatch.queueId] ?? selectedMatch.mode}
+          champs={champs}
+          onClose={() => setSelectedMatch(null)}
+        />
+      )}
     </div>
   );
 }

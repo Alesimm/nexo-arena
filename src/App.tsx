@@ -207,7 +207,15 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
           </button>
           <ClientStatus />
         </div>
-        <nav className="topnav" aria-label="Secciones">
+        <nav
+          className="topnav"
+          aria-label="Secciones"
+          onWheel={(e) => {
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) {
+              e.currentTarget.scrollLeft += e.deltaY * 0.7;
+            }
+          }}
+        >
           {NAV_ITEMS.map((n) => (
             <a key={n.path} href={`#/${n.path}`} className={cx(current === n.path && 'on')} aria-current={current === n.path ? 'page' : undefined}>
               {n.icon}

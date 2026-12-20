@@ -1,0 +1,228 @@
+import { useEffect, useState } from 'react';
+import { fetchLcuMatchDetail, type LcuMatchDetail, type LcuMatchItem } from '../bridge/client';
+import { img, type ChampData } from '../data/ddragon';
+import { SPELL_BY_KEY } from '../data/meta';
+import { Btn, cx } from './kit';
+
+function fmtDur(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function MatchDetailModal({
+  match,
+  queueLabel,
+  champs,
+  onClose,
+}: {
+  match: LcuMatchItem;
+  queueLabel: string;
+  champs: ChampData | null;
+  onClose: () => void;
+}) {
+  const [detail, setDetail] = useState<LcuMatchDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const version = champs?.version ?? null;
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    fetchLcuMatchDetail(match.id)
+      .then((d) => alive && setDetail(d))
+      .catch((e: Error) => alive && setError(e.message))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [match.id]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const maxDmg = detail ? Math.max(1, ...detail.players.map((p) => p.damage)) : 1;
+  const mins = Math.max(1, (detail?.durationSec || match.durationSec) / 60);
+
+  const renderTeam = (teamId: 100 | 200) => {
+    if (!detail) return null;
+    const isBlue = teamId === 100;
+    const t = isBlue ? detail.teams.blue : detail.teams.red;
+    const rows = detail.players.filter((p) => p.teamId === teamId);
+    return (
+      <section className="mdet-team">
+        <header className={cx('mdet-team-head', isBlue ? 'blue' : 'red')}>
+          <div className="row gap-s center-y">
+            <strong>{isBlue ? 'Equipo azul' : 'Equipo rojo'}</strong>
+            <span className={cx('scout-tag', t.win ? 'good' : 'warn')}>{t.win ? 'Victoria' : 'Derrota'}</span>
+          </div>
+          <div className="row gap wrap center-y muted" style={{ fontSize: 12 }}>
+            <span>
+              <strong style={{ color: 'var(--text)' }}>{t.kills}</strong> / {t.deaths} / {t.assists}
+            </span>
+            <span>{(t.gold / 1000).toFixed(1)}k oro</span>
+            <span>{t.towers} torres</span>
+            {t.dragons > 0 && <span>{t.dragons} dragones</span>}
+            {t.barons > 0 && <span>{t.barons} barones</span>}
+            {t.heralds > 0 && <span>{t.heralds} heraldos</span>}
+          </div>
+        </header>
+        <div className="mdet-row head">
+          <span>Jugador</span>
+          <span>KDA</span>
+          <span>Daño</span>
+          <span>CS / m</span>
+          <span>Visión</span>
+          <span>Objetos</span>
+        </div>
+        {rows.map((p) => {
+          const ch = champs?.byKey[p.championKey];
+          const kda = (p.k + p.a) / Math.max(1, p.d);
+          const dmgPct = Math.max(4, Math.round((p.damage / maxDmg) * 100));
+          const spells = p.spells.map((id) => SPELL_BY_KEY[id]).filter(Boolean);
+          return (
+            <div key={p.participantId} className={cx('mdet-row', p.isMe && 'me')}>
+              <div className="row gap-s center-y" style={{ minWidth: 0 }}>
+                {ch && version ? (
+                  <img src={img.square(version, ch.id)} width={34} height={34} alt={ch.name} style={{ borderRadius: 7, flex: 'none' }} />
+                ) : (
+                  <span style={{ width: 34, height: 34, borderRadius: 7, background: 'var(--surface-3)', flex: 'none' }} />
+                )}
+                {spells.length > 0 && version && (
+                  <div className="bp-spells">
+                    {spells.slice(0, 2).map((sp) => (
+                      <img key={sp.id} src={img.spell(version, sp.id)} width={16} height={16} alt={sp.name} title={sp.name} />
+                    ))}
+                  </div>
+                )}
+                <div style={{ minWidth: 0 }}>
+                  <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {p.riotId} {p.isMe && <em className="tag" style={{ fontSize: 10, padding: '1px 5px' }}>Tú</em>}
+                  </strong>
+                  <small className="muted">
+                    {ch?.name ?? p.championKey} · Nv. {p.level}
+                  </small>
+                </div>
+              </div>
+              <div>
+                <strong className={kda >= 3 ? 'v-win' : undefined}>
+                  {p.k}/{p.d}/{p.a}
+                </strong>
+                <small className="muted" style={{ display: 'block' }}>
+                  {kda.toFixed(1)} KDA
+                </small>
+              </div>
+              <div>
+                <span>{p.damage.toLocaleString('es')}</span>
+                <div className={cx('mdet-dmg-bar', !isBlue && 'red')}>
+                  <i style={{ width: `${dmgPct}%` }} />
+                </div>
+              </div>
+              <div>
+                <strong>{p.cs}</strong>
+                <small className="muted" style={{ display: 'block' }}>
+                  {(p.cs / mins).toFixed(1)}/m
+                </small>
+              </div>
+              <div>
+                <strong>{p.vision}</strong>
+                <small className="muted" style={{ display: 'block' }}>
+                  {p.wardsPlaced}/{p.wardsKilled} w
+                </small>
+              </div>
+              <div className="mdet-items">
+                {p.items.map((id, i) =>
+                  id && version ? (
+                    <img key={`${id}-${i}`} src={img.item(version, id)} width={22} height={22} alt="" loading="lazy" />
+                  ) : (
+                    <i key={`e-${i}`} />
+                  ),
+                )}
+                {p.trinket > 0 && version && (
+                  <img src={img.item(version, p.trinket)} width={20} height={20} alt="" style={{ borderRadius: '50%' }} loading="lazy" />
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </section>
+    );
+  };
+
+  return (
+    <div className="mdet-backdrop" role="dialog" aria-modal="true" aria-label="Detalles de la partida" onClick={onClose}>
+      <div className="mdet-dialog" onClick={(e) => e.stopPropagation()}>
+        <header className="mdet-head">
+          <div className="row gap-s center-y wrap">
+            <strong className={match.win ? 'v-win' : 'v-loss'} style={{ fontSize: 16 }}>
+              {match.win ? 'Victoria' : 'Derrota'}
+            </strong>
+            <span className="queue-pill">{queueLabel}</span>
+            <span className="muted">· {fmtDur(match.durationSec)}</span>
+            <span className="muted">· {new Date(match.at).toLocaleString('es')}</span>
+          </div>
+          <Btn small onClick={onClose}>
+            Cerrar ✕
+          </Btn>
+        </header>
+
+        <div className="mdet-body">
+          {loading && (
+            <div className="loading-panel compact" role="status">
+              <span className="btn-spin" aria-hidden="true" />
+              <span>Cargando los 10 jugadores, daño, visión y objetivos de la partida…</span>
+            </div>
+          )}
+
+          {!loading && error && (
+            <div className="col gap">
+              <div className="notice warn">{error}</div>
+              <section className="bp-card">
+                <div className="blitz-sec-label">Resumen guardado de tu actuación</div>
+                <div className="bp-match-metrics">
+                  <div>
+                    <strong>
+                      {match.k} / {match.d} / {match.a}
+                    </strong>
+                    <small>KDA</small>
+                  </div>
+                  <div>
+                    <strong>{match.damage.toLocaleString('es')}</strong>
+                    <small>Daño a campeones</small>
+                  </div>
+                  <div>
+                    <strong>{match.gold.toLocaleString('es')}</strong>
+                    <small>Oro obtenido</small>
+                  </div>
+                  <div>
+                    <strong>
+                      {match.cs} CS ({(match.cs / Math.max(1, match.durationSec / 60)).toFixed(1)}/m)
+                    </strong>
+                    <small>Súbditos</small>
+                  </div>
+                  <div>
+                    <strong>{match.vision ?? 0}</strong>
+                    <small>Puntuación de visión</small>
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {!loading && detail && (
+            <>
+              {renderTeam(100)}
+              {renderTeam(200)}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

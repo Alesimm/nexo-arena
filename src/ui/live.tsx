@@ -3,6 +3,7 @@ import { matchPlayer, useBridge, type BridgeState, type ChampSelectState, type L
 import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, recommendMetaChampions, teamComposition } from '../core/builds';
 import { clock, csPerMin, fmtGold, goldLead, killShare, LANE_ROLE, lanePairs, winChance, type LanePair } from '../core/live';
 import { scoutPlayer, type ScoutTag } from '../core/scouting';
+import { computeMapTimers, fmtTimer } from '../core/timers';
 import { computeStats } from '../core/stats';
 import type { Player } from '../core/types';
 import { champFromLive, img, useChampions, type Champ } from '../data/ddragon';
@@ -482,7 +483,19 @@ export function ObjectiveFeed({ live, myTeam = 100, hasMe = false }: { live: Liv
  * Mini marcador del overlay: alineado con el lado real del mapa en el que juegas.
  * Izquierda = Lado Azul (ORDER / abajo-izquierda del mapa). Derecha = Lado Rojo (CHAOS / arriba-derecha).
  */
-export function LiveBar({ view, showGold, showObjectives }: { view: LiveView; showGold: boolean; showObjectives: boolean }) {
+export function LiveBar({
+  view,
+  showGold,
+  showObjectives,
+  showTimers = true,
+  showCsGold = true,
+}: {
+  view: LiveView;
+  showGold: boolean;
+  showObjectives: boolean;
+  showTimers?: boolean;
+  showCsGold?: boolean;
+}) {
   const { live, mapLeft, mapRight, mySide } = view;
   const hasMe = Boolean(view.me);
   const { diff } = goldLead(mapLeft.gold, mapRight.gold);
@@ -490,6 +503,16 @@ export function LiveBar({ view, showGold, showObjectives }: { view: LiveView; sh
   const rightMine = hasMe && mySide === 'right';
   const even = Math.abs(diff) < 100;
   const myLead = hasMe ? (mySide === 'left' ? diff : -diff) : diff;
+  const mapId = live.gameMode === 'ARAM' ? 12 : 11;
+  const nextTimer = showTimers
+    ? computeMapTimers({
+        gameTime: live.gameTime,
+        mapId,
+        dragonsTaken: live.teams.blue.dragons.length + live.teams.red.dragons.length,
+        baronsTaken: live.teams.blue.barons + live.teams.red.barons,
+      }).find((t) => t.remainingSec > 0 || t.status === 'ready')
+    : null;
+  const myCsRate = showCsGold && view.me ? csPerMin(view.me.p.cs, live.gameTime) : null;
   return (
     <div className="ov-bar ov-seg-bar">
       <span className="ov-seg ov-seg-clock">
@@ -499,7 +522,7 @@ export function LiveBar({ view, showGold, showObjectives }: { view: LiveView; sh
         {leftMine && <em className="ov-me-tag">TÚ</em>}
         {showObjectives && <Objectives team={mapLeft} dense />}
       </span>
-      <span className="ov-seg ov-score">
+      <span className={cx('ov-seg ov-score')}>
         <b className={cx('blue', leftMine && 'mine')}>{mapLeft.kills}</b>
         <i>–</i>
         <b className={cx('red', rightMine && 'mine')}>{mapRight.kills}</b>
@@ -512,6 +535,18 @@ export function LiveBar({ view, showGold, showObjectives }: { view: LiveView; sh
         <span className="ov-seg ov-gold" title="Diferencia de oro en objetos">
           <i className={even ? undefined : myLead > 0 ? 'blue' : 'red'} aria-hidden="true" />
           {even ? 'Oro =' : `${myLead > 0 ? '+' : '-'}${fmtGold(Math.abs(myLead))} ${hasMe ? (myLead > 0 ? 'tú' : 'rival') : diff > 0 ? 'izq' : 'der'}`}
+        </span>
+      )}
+      {nextTimer && (
+        <span className="ov-seg" title={nextTimer.detail}>
+          <span className={cx('ov-bar-timer', nextTimer.status === 'ready' ? 'ready' : nextTimer.status === 'soon' ? 'soon' : '')}>
+            {nextTimer.label.replace('Primer ', '')} {nextTimer.remainingSec > 0 ? fmtTimer(nextTimer.remainingSec) : 'YA'}
+          </span>
+        </span>
+      )}
+      {myCsRate != null && (
+        <span className="ov-seg" title="Tu ritmo de súbditos por minuto">
+          <span className="ov-bar-timer">{myCsRate.toFixed(1)} CS/m</span>
         </span>
       )}
     </div>
