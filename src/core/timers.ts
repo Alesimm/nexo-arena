@@ -34,6 +34,19 @@ export interface SkillHint {
   urgentR: boolean;
 }
 
+/**
+ * Determina el mapa real (`12` = ARAM / ARAM Caos / Abismo; `11` = Grieta / Ranked / Normal).
+ * Evita mostrar timers de Dragón/Jungla/CS en ARAM Caos o curas de ARAM en Ranked.
+ */
+export function detectMapId(gameMode?: string | null, queueName?: string | null): 11 | 12 {
+  const gm = String(gameMode ?? '').toUpperCase();
+  const qn = String(queueName ?? '').toUpperCase();
+  if (gm === 'ARAM' || gm === 'KIWI' || gm === 'CHERRY' || qn.includes('ARAM') || qn.includes('CAOS') || qn.includes('ABISMO') || qn.includes('ARENA')) {
+    return 12;
+  }
+  return 11;
+}
+
 /** Calcula segundos hasta la próxima oleada de cañón en Grieta (cada 90 s desde ~2:05). */
 export function nextCannonWaveSec(gameTime: number): number | null {
   if (gameTime < 0) return null;

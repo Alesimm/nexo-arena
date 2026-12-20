@@ -67,7 +67,7 @@ let panelPos = null;
 let panelSize = null;
 let compactPos = null;
 let compactMoving = false;
-let config = { enabled: false, augmentOverlay: true, showSkillGlow: true, showMinimapTimers: true, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
+let config = { enabled: false, augmentOverlay: true, showSkillGlow: true, showMinimapTimers: true, showCsGold: true, showBackAdvice: true, showJunglePath: true, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
 
 // ───────────── Comprobador y descargador de actualizaciones (GitHub Releases) ─────────────
 const GITHUB_REPO = 'Alesimm/nexo-arena';
@@ -243,12 +243,101 @@ async function downloadUpdateAsset() {
   return updateState;
 }
 
+function getCurrentPortableExe() {
+  const envExe = process.env.PORTABLE_EXECUTABLE_FILE;
+  if (envExe && fs.existsSync(envExe)) return path.resolve(envExe);
+  return path.resolve(app.getPath('exe'));
+}
+
+/**
+ * Elimina versiones anteriores de `NexoArena-X.Y.Z.exe` y archivos `.download` residuales
+ * en las carpetas habituales para que nunca se acumulen ejecutables viejos.
+ */
+function cleanupOldPortableExes(keepPath = null) {
+  const keepNorm = keepPath ? path.resolve(keepPath).toLowerCase() : null;
+  const curVer = app.getVersion().toLowerCase();
+  const dirs = new Set();
+  if (process.env.PORTABLE_EXECUTABLE_DIR) dirs.add(path.resolve(process.env.PORTABLE_EXECUTABLE_DIR));
+  if (keepPath) dirs.add(path.dirname(path.resolve(keepPath)));
+  try {
+    dirs.add(path.resolve(app.getPath('downloads')));
+  } catch {
+    /* ignore */
+  }
+  const rx = /^NexoArena-(\d+\.\d+\.\d+)\.exe(\.download)?$/i;
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      const m = name.match(rx);
+      if (!m) continue;
+      const full = path.resolve(dir, name);
+      if (keepNorm && full.toLowerCase() === keepNorm) continue;
+      // Si es un `.download` huérfano o una versión distinta a la actual, se elimina.
+      const isLeftoverDownload = Boolean(m[2]);
+      const isOldVersion = m[1].toLowerCase() !== curVer;
+      if (isLeftoverDownload || isOldVersion) {
+        try {
+          fs.unlinkSync(full);
+        } catch {
+          /* puede seguir en uso un instante; se limpiará en el próximo arranque */
+        }
+      }
+    }
+  }
+}
+
 function installDownloadedUpdate() {
   const exe = updateState.downloadedPath;
   if (!exe || !fs.existsSync(exe)) return false;
   try {
-    const child = spawn(exe, [], { detached: true, stdio: 'ignore' });
-    child.unref();
+    const newExe = path.resolve(exe);
+    const oldExe = getCurrentPortableExe();
+    const sameFile = oldExe.toLowerCase() === newExe.toLowerCase();
+    const dlDir = path.dirname(newExe);
+    const oldDir = path.dirname(oldExe);
+
+    if (process.platform === 'win32' && !sameFile) {
+      const esc = (s) => s.replace(/'/g, "''");
+      const psScript = `
+$pidToWait = ${process.pid}
+$newExe = '${esc(newExe)}'
+$oldExe = '${esc(oldExe)}'
+$dirs = @('${esc(dlDir)}', '${esc(oldDir)}') | Select-Object -Unique
+for ($i = 0; $i -lt 40; $i++) {
+  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 250
+}
+Start-Sleep -Milliseconds 400
+Start-Process -FilePath $newExe
+foreach ($d in $dirs) {
+  if (Test-Path $d) {
+    Get-ChildItem -LiteralPath $d -Filter 'NexoArena-*.exe*' -File -ErrorAction SilentlyContinue | ForEach-Object {
+      if ($_.FullName.ToLower() -ne $newExe.ToLower()) {
+        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+}
+if ((Test-Path $oldExe) -and ($oldExe.ToLower() -ne $newExe.ToLower()) -and ($oldExe -match 'NexoArena.*\\.exe$')) {
+  Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
+}
+`;
+      const helper = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', Buffer.from(psScript, 'utf16le').toString('base64')],
+        { detached: true, windowsHide: true, stdio: 'ignore' },
+      );
+      helper.unref();
+    } else {
+      const child = spawn(newExe, [], { detached: true, stdio: 'ignore' });
+      child.unref();
+    }
     isQuitting = true;
     setTimeout(() => app.quit(), 250);
     return true;
@@ -497,7 +586,8 @@ function hideHudOverlay() {
 }
 
 function syncHudOverlay() {
-  const wantHud = config.enabled && (config.showSkillGlow || config.showMinimapTimers) && (hudPreview || (inGame && lolFocused));
+  const anyHud = config.showSkillGlow || config.showMinimapTimers || config.showCsGold || config.showBackAdvice || config.showJunglePath;
+  const wantHud = config.enabled && anyHud && (hudPreview || (inGame && lolFocused));
   if (!wantHud) {
     hideHudOverlay();
     return;
@@ -1067,6 +1157,9 @@ function applyConfig(body) {
     augmentOverlay: body?.augmentOverlay !== false,
     showSkillGlow: body?.showSkillGlow !== false,
     showMinimapTimers: body?.showMinimapTimers !== false,
+    showCsGold: body?.showCsGold !== false,
+    showBackAdvice: body?.showBackAdvice !== false,
+    showJunglePath: body?.showJunglePath !== false,
     hotkey: HOTKEYS.includes(body?.hotkey) ? body.hotkey : config.hotkey,
     autoShow: body?.autoShow !== false,
     corner: CORNERS.includes(body?.corner) ? body.corner : config.corner,
@@ -1337,6 +1430,7 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     scheduleUpdateChecks();
     setTimeout(() => {
+      cleanupOldPortableExes(getCurrentPortableExe());
       if (updateAutoCheck) void checkForUpdates({ manual: false });
     }, 6000);
     app.on('activate', () => {

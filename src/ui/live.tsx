@@ -3,7 +3,7 @@ import { matchPlayer, useBridge, type BridgeState, type ChampSelectState, type L
 import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, recommendMetaChampions, teamComposition } from '../core/builds';
 import { clock, csPerMin, fmtGold, goldLead, killShare, LANE_ROLE, lanePairs, winChance, type LanePair } from '../core/live';
 import { scoutPlayer, type ScoutTag } from '../core/scouting';
-import { computeMapTimers, fmtTimer } from '../core/timers';
+import { computeMapTimers, detectMapId, fmtTimer } from '../core/timers';
 import { computeStats } from '../core/stats';
 import type { Player } from '../core/types';
 import { champFromLive, img, useChampions, type Champ } from '../data/ddragon';
@@ -117,13 +117,15 @@ const GLYPH = {
   herald: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 5a4 4 0 1 1 0 8 4 4 0 0 1 0-8z',
 };
 
-function Objectives({ team, dense }: { team: TeamTotals; dense?: boolean }) {
-  const items: [keyof typeof GLYPH, string, number][] = [
-    ['tower', 'Torres', team.towers],
-    ['dragon', 'Dragones', team.dragons.length],
-    ['baron', 'Barones', team.barons],
-    ['herald', 'Heraldos', team.heralds],
-  ];
+function Objectives({ team, dense, isAram = false }: { team: TeamTotals; dense?: boolean; isAram?: boolean }) {
+  const items: [keyof typeof GLYPH, string, number][] = isAram
+    ? [['tower', 'Torres', team.towers]]
+    : [
+        ['tower', 'Torres', team.towers],
+        ['dragon', 'Dragones', team.dragons.length],
+        ['baron', 'Barones', team.barons],
+        ['herald', 'Heraldos', team.heralds],
+      ];
   return (
     <span className="lb-objs">
       {items
@@ -503,16 +505,18 @@ export function LiveBar({
   const rightMine = hasMe && mySide === 'right';
   const even = Math.abs(diff) < 100;
   const myLead = hasMe ? (mySide === 'left' ? diff : -diff) : diff;
-  const mapId = live.gameMode === 'ARAM' ? 12 : 11;
+  const mapId = detectMapId(live.gameMode, useBridge()?.lcu.queueName);
+  const isAram = mapId === 12;
   const nextTimer = showTimers
     ? computeMapTimers({
         gameTime: live.gameTime,
         mapId,
-        dragonsTaken: live.teams.blue.dragons.length + live.teams.red.dragons.length,
-        baronsTaken: live.teams.blue.barons + live.teams.red.barons,
+        dragonsTaken: isAram ? 0 : live.teams.blue.dragons.length + live.teams.red.dragons.length,
+        baronsTaken: isAram ? 0 : live.teams.blue.barons + live.teams.red.barons,
       }).find((t) => t.remainingSec > 0 || t.status === 'ready')
     : null;
-  const myCsRate = showCsGold && view.me ? csPerMin(view.me.p.cs, live.gameTime) : null;
+  // CS/min solo aplica en Grieta (Ranked / Normal), nunca en ARAM.
+  const myCsRate = !isAram && showCsGold && view.me ? csPerMin(view.me.p.cs, live.gameTime) : null;
   return (
     <div className="ov-bar ov-seg-bar">
       <span className="ov-seg ov-seg-clock">
@@ -520,7 +524,7 @@ export function LiveBar({
       </span>
       <span className={cx('ov-seg ov-side left', leftMine && 'mine')} title={leftMine ? 'Tu equipo (lado izquierdo)' : 'Lado izquierdo (azul)'}>
         {leftMine && <em className="ov-me-tag">TÚ</em>}
-        {showObjectives && <Objectives team={mapLeft} dense />}
+        {showObjectives && <Objectives team={mapLeft} dense isAram={isAram} />}
       </span>
       <span className={cx('ov-seg ov-score')}>
         <b className={cx('blue', leftMine && 'mine')}>{mapLeft.kills}</b>
@@ -528,7 +532,7 @@ export function LiveBar({
         <b className={cx('red', rightMine && 'mine')}>{mapRight.kills}</b>
       </span>
       <span className={cx('ov-seg ov-side right', rightMine && 'mine')} title={rightMine ? 'Tu equipo (lado derecho)' : 'Lado derecho (rojo)'}>
-        {showObjectives && <Objectives team={mapRight} dense />}
+        {showObjectives && <Objectives team={mapRight} dense isAram={isAram} />}
         {rightMine && <em className="ov-me-tag">TÚ</em>}
       </span>
       {showGold && (

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchOpggBuild, PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
-import { classifyMatchWorth, clock } from '../core/live';
+import { classifyMatchWorth, clock, csPerMin } from '../core/live';
 import { computeStats } from '../core/stats';
-import { computeMapTimers, computeNextSkillKey, fmtTimer, type SkillKey } from '../core/timers';
+import { computeBackAdvice, computeJunglePath, computeMapTimers, computeNextSkillKey, detectMapId, fmtTimer, type SkillKey } from '../core/timers';
 import { OVERLAY_CORNERS, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
 import { focusMainWindow, previewHudOverlay, pushOverlayConfig, refreshDesktopState, resetOverlayPos, setCompactMove, setOverlayMode, useDesktop } from '../desktop';
@@ -13,7 +13,6 @@ import { Btn, cx, Empty, navigate, Panel, Segmented, Switch } from '../ui/kit';
 import { LiveBanner } from '../ui/LiveBanner';
 import { ChampSuggestions } from '../ui/ChampSuggestions';
 import { PorofessorCards } from '../ui/PorofessorCards';
-import { TacticalHud } from '../ui/TacticalHud';
 import { BlitzMatchCards, ChampSelectBoard, LiveBar, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
 
 const hotkeyLabel = (accelerator: string) => accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
@@ -311,8 +310,8 @@ const CORNER_ICON: Record<OverlayCorner, string> = {
 };
 
 const OVERLAY_TAB_KEY = 'nexo-arena/overlay-tab-v1';
-type OverlayTab = 'scout' | 'match' | 'timers' | 'assist' | 'group';
-const VALID_OV_TABS: OverlayTab[] = ['scout', 'match', 'timers', 'assist', 'group'];
+type OverlayTab = 'scout' | 'match' | 'assist' | 'group';
+const VALID_OV_TABS: OverlayTab[] = ['scout', 'match', 'assist', 'group'];
 
 function readSavedOverlayTab(): OverlayTab {
   try {
@@ -372,7 +371,7 @@ const HUD_SKILL_KEYS: SkillKey[] = ['Q', 'W', 'E', 'R'];
 
 function OverlayHud({ overlay }: { overlay: OverlaySettings }) {
   const desktop = useDesktop();
-  const { view } = useLive();
+  const { bridge, view } = useLive();
   const [skillOrder, setSkillOrder] = useState<string[] | null>(null);
   const [skillPriority, setSkillPriority] = useState<('Q' | 'W' | 'E')[]>(['Q', 'W', 'E']);
 
@@ -386,8 +385,10 @@ function OverlayHud({ overlay }: { overlay: OverlaySettings }) {
   const allRows = view ? view.pairs.flatMap((p) => [p.blue, p.red]).filter((r): r is NonNullable<typeof r> => Boolean(r)) : [];
   const focusRow = view?.me ?? allRows[0];
   const champ = focusRow?.champ;
-  const mapId = view?.live.gameMode === 'ARAM' ? 12 : 11;
-  const role = focusRow?.p.position ?? 'MID';
+  const mapId = detectMapId(view?.live.gameMode, bridge?.lcu.queueName);
+  const isAram = mapId === 12;
+  const role = (focusRow?.p.position ?? 'MID').toUpperCase();
+  const isJungle = !isAram && role === 'JUNGLE';
   const buildKey = champ ? `${champ.id}:${role}:${mapId}` : null;
 
   useEffect(() => {
@@ -397,8 +398,8 @@ function OverlayHud({ overlay }: { overlay: OverlaySettings }) {
       return;
     }
     let alive = true;
-    const modeParam = mapId === 12 ? 'ARAM' : 'RANKED';
-    void fetchOpggBuild(champ.id, role || 'MID', modeParam)
+    const modeParam = isAram ? 'ARAM' : 'RANKED';
+    void fetchOpggBuild(champ.id, isAram ? 'ALL' : role || 'MID', modeParam)
       .then((res) => {
         if (!alive || !res?.skills) return;
         const ord = Array.isArray(res.skills.order) ? res.skills.order : [];
@@ -410,22 +411,29 @@ function OverlayHud({ overlay }: { overlay: OverlaySettings }) {
     return () => {
       alive = false;
     };
-  }, [buildKey, champ, mapId, role]);
+  }, [buildKey, champ, isAram, role]);
 
   const showSkill = overlay.showSkillGlow !== false || isPreview;
   const showMinimap = overlay.showMinimapTimers !== false || isPreview;
-  if (!showSkill && !showMinimap) return null;
+  const showCs = !isAram && (overlay.showCsGold !== false || isPreview);
+  const showBack = overlay.showBackAdvice !== false || isPreview;
+  const showJungle = !isAram && overlay.showJunglePath !== false && isJungle;
+  if (!showSkill && !showMinimap && !showCs && !showBack && !showJungle) return null;
 
   const gameTime = view?.live.gameTime ?? 265;
   const level = view?.live.active?.level ?? focusRow?.p.level ?? (isPreview ? 6 : 1);
+  const gold = view?.live.active?.gold ?? (isPreview ? 1450 : 0);
   const nextSkill = computeNextSkillKey(level, skillOrder, skillPriority);
   const timers = computeMapTimers({
     gameTime,
     mapId,
-    dragonsTaken: view ? view.live.teams.blue.dragons.length + view.live.teams.red.dragons.length : 0,
-    baronsTaken: view ? view.live.teams.blue.barons + view.live.teams.red.barons : 0,
-    heraldsTaken: view ? view.live.teams.blue.heralds + view.live.teams.red.heralds : 0,
-  }).slice(0, mapId === 12 ? 1 : 4);
+    dragonsTaken: !isAram && view ? view.live.teams.blue.dragons.length + view.live.teams.red.dragons.length : 0,
+    baronsTaken: !isAram && view ? view.live.teams.blue.barons + view.live.teams.red.barons : 0,
+    heraldsTaken: !isAram && view ? view.live.teams.blue.heralds + view.live.teams.red.heralds : 0,
+  }).slice(0, isAram ? 1 : 4);
+  const csRate = showCs ? csPerMin(focusRow?.p.cs ?? (isPreview ? 34 : 0), gameTime) : null;
+  const back = showBack ? computeBackAdvice({ gameTime, gold, mapId, role }) : null;
+  const junglePlan = showJungle && gameTime < 240 ? computeJunglePath(champ?.tags ?? []) : null;
 
   return (
     <div className="ov-hud-layer">
@@ -449,18 +457,36 @@ function OverlayHud({ overlay }: { overlay: OverlaySettings }) {
         </div>
       )}
 
-      {showMinimap && (
+      {(showMinimap || showCs || back || junglePlan) && (
         <div className="ov-minimap-timers" style={{ transform: `scale(${overlay.scale})`, transformOrigin: 'bottom right' }}>
           <div className="ov-mm-head">
-            <span>{mapId === 12 ? 'ARAM · Curas' : 'Objetivos'}</span>
+            <span>{isAram ? 'ARAM · Curas' : 'Grieta · Objetivos'}</span>
             {isPreview && <small>Vista previa</small>}
           </div>
-          {timers.map((t) => (
-            <div key={t.id} className={cx('ov-mm-chip', t.status)}>
-              <span className="ov-mm-label">{t.label}</span>
-              <b className="ov-mm-time">{t.remainingSec <= 1 ? 'LISTO' : fmtTimer(t.remainingSec)}</b>
+          {showMinimap &&
+            timers.map((t) => (
+              <div key={t.id} className={cx('ov-mm-chip', t.status)}>
+                <span className="ov-mm-label">{t.label}</span>
+                <b className="ov-mm-time">{t.remainingSec <= 1 ? 'LISTO' : fmtTimer(t.remainingSec)}</b>
+              </div>
+            ))}
+          {csRate != null && (
+            <div className="ov-mm-stat">
+              <span>{csRate.toFixed(1)} CS/m</span>
+              <b>{Math.round(gold)} oro</b>
             </div>
-          ))}
+          )}
+          {back && (
+            <div className={cx('ov-mm-advice', back.tone)} title={back.detail}>
+              {back.headline}
+            </div>
+          )}
+          {junglePlan && (
+            <div className="ov-mm-jungle" title={junglePlan.note}>
+              <b>{junglePlan.title}</b>
+              <small>{junglePlan.steps.slice(0, 4).join(' › ')}</small>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -575,7 +601,7 @@ export function OverlayPage({ mode }: { mode: string }) {
   const myTeamId = focusRow?.p.team ?? 100;
   const allyChamps = allRows.filter((r) => r.p.team === myTeamId && r.champ).map((r) => r.champ as Champ);
   const enemyChamps = allRows.filter((r) => r.p.team !== myTeamId && r.champ).map((r) => r.champ as Champ);
-  const mapId = view?.live.gameMode === 'ARAM' ? 12 : 11;
+  const mapId = detectMapId(view?.live.gameMode, bridge?.lcu.queueName);
   const scoutInput = allRows.filter((r) => r.p.riotId).map((r) => ({ riotId: r.p.riotId, championKey: r.champ?.key }));
 
   const runOverlayScout = () => {
@@ -598,9 +624,6 @@ export function OverlayPage({ mode }: { mode: string }) {
           </button>
           <button type="button" className={cx(tab === 'match' && 'on')} onClick={() => setTab('match')}>
             Marcador
-          </button>
-          <button type="button" className={cx(tab === 'timers' && 'on')} onClick={() => setTab('timers')}>
-            Guía / Timers
           </button>
           <button type="button" className={cx(tab === 'assist' && 'on')} onClick={() => setTab('assist')}>
             Build
@@ -685,24 +708,6 @@ export function OverlayPage({ mode }: { mode: string }) {
       <div className="ov-body">
         {tab === 'group' ? (
           <GroupTab />
-        ) : tab === 'timers' ? (
-          view ? (
-            <TacticalHud
-              live={view.live}
-              mapId={mapId}
-              role={focusRow?.p.position}
-              champ={focusRow?.champ}
-              currentCs={focusRow?.p.cs}
-              currentGold={view.live.active?.gold}
-              currentLevel={view.live.active?.level ?? focusRow?.p.level}
-              overlay={overlay}
-            />
-          ) : (
-            <div className="live-wait">
-              <h2>Guía táctica en espera</h2>
-              <p>Al entrar en partida verás aquí los timers de Dragón/Heraldo/Barón, curas de ARAM, CS/min, oro, timing de back, ruta de jungla y habilidad prioritaria.</p>
-            </div>
-          )
         ) : tab === 'assist' ? (
           focusRow?.champ ? (
             <BlitzBuildBoard

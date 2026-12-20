@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeBackAdvice, computeJunglePath, computeMapTimers, computeNextSkillKey, computeSkillHint, fmtTimer, nextCannonWaveSec } from '../src/core/timers';
+import { computeBackAdvice, computeJunglePath, computeMapTimers, computeNextSkillKey, computeSkillHint, detectMapId, fmtTimer, nextCannonWaveSec } from '../src/core/timers';
 
 describe('timers y guía táctica del overlay', () => {
   it('calcula timers públicos en Grieta (Escurridizo, Dragón, Larvas, Heraldo, Atakhan, Barón)', () => {
@@ -52,5 +52,11 @@ describe('timers y guía táctica del overlay', () => {
     expect(computeNextSkillKey(6, ['Q', 'W', 'E', 'Q', 'Q', 'W']).urgentR).toBe(true);
     expect(computeNextSkillKey(3, ['Q', 'W', 'E', 'Q', 'Q']).key).toBe('E');
     expect(computeNextSkillKey(4, null, ['W', 'Q', 'E']).key).toBe('W');
+
+    expect(detectMapId('ARAM', '')).toBe(12);
+    expect(detectMapId('KIWI', 'ARAM Caos')).toBe(12);
+    expect(detectMapId('CLASSIC', 'ARAM')).toBe(12);
+    expect(detectMapId('CLASSIC', 'Clasificatoria Solo/Dúo')).toBe(11);
+    expect(detectMapId('CLASSIC', 'Normal Reclutamiento')).toBe(11);
   });
 });
