@@ -291,27 +291,59 @@ function editSimilarity(a, b) {
   return 1 - dp[n] / Math.max(m, n);
 }
 
+const AUG_STOPWORDS = new Set(['the', 'and', 'for', 'with', 'your', 'you', 'that', 'this', 'from', 'into', 'when', 'after', 'all', 'are', 'per', 'los', 'las', 'con', 'por', 'para', 'que', 'una', 'uno', 'del', 'tus', 'sus', 'tras', 'cada', 'mas']);
+const augTokens = (s) =>
+  new Set(
+    normAug(s)
+      .split(' ')
+      .filter((w) => w.length >= 4 && !AUG_STOPWORDS.has(w)),
+  );
+
+function descOverlapScore(lineText, descText) {
+  const lt = augTokens(lineText);
+  if (lt.size < 3) return 0;
+  const dt = augTokens(descText);
+  if (dt.size < 3) return 0;
+  let hit = 0;
+  for (const w of lt) if (dt.has(w)) hit++;
+  const ratio = hit / lt.size;
+  return hit >= 3 && ratio >= 0.6 ? Math.min(0.82, 0.55 + ratio * 0.25) : 0;
+}
+
+const RARITY_LABEL = { 1: 'Plata', 2: 'Oro', 3: 'Prismático' };
+
+function estimateUnrankedAugment(rarity = 2) {
+  if (rarity === 3) return { tier: 2, tierLabel: 'A', score: 78, verdict: 'Est. · Prismático' };
+  if (rarity === 2) return { tier: 3, tierLabel: 'B', score: 66, verdict: 'Est. · Oro' };
+  return { tier: 3, tierLabel: 'B', score: 58, verdict: 'Est. · Plata' };
+}
+
 /**
  * Parsea aumentos de ARAM Caos (Mayhem) / Arena de OP.GG MCP (lol_list_aram_augments)
+ * incluyendo filas con nombre/descripción `null` (para completarlas luego con CommunityDragon),
  * calibrando las calificaciones D..S según el percentil real del campeón y filtrando valores
  * atípicos con popularidad 0 (p. ej. 170.0 pts con 0 partidas).
  */
-export function parseOpggAramAugments(text, limit = 120) {
+export function parseOpggAramAugments(text, limit = 250) {
   if (typeof text !== 'string' || !text.includes('LolListAramAugments(')) return [];
   const body = text.slice(text.indexOf('LolListAramAugments('));
-  const raw = [...body.matchAll(/Augment\((\d+),"([^"]+)","((?:\\.|[^"\\])*)",(\d+),([0-9.]+),([0-9.]+)\)/g)].map((m) => {
+  const rx = /Augment\((\d+),(?:"((?:\\.|[^"\\])*)"|null),(?:"((?:\\.|[^"\\])*)"|null),(\d+),([0-9.]+),([0-9.]+)\)/g;
+  const raw = [...body.matchAll(rx)].map((m) => {
     const performance = Number(m[5]) || 0;
     const popular = Number(m[6]) || 0;
     const lowSample = popular <= 0.005;
+    const opggTier = Number(m[4]) || 5;
     // Sin muestra real (popular <= 0.005) evitamos que un 170.0 artificial domine la lista.
     const composite = lowSample
       ? Math.min(performance, 55) * 0.6
       : performance + Math.min(9, Math.sqrt(popular) * 14);
+    const cleanDesc = (m[3] ?? '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\\"/g, '"').replace(/\s+/g, ' ').trim();
     return {
       id: Number(m[1]),
-      name: m[2],
-      desc: m[3].replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\\"/g, '"').replace(/\s+/g, ' ').trim(),
-      rarity: Number(m[4]) || 1,
+      name: m[2] ?? '',
+      desc: cleanDesc,
+      opggTier,
+      rarity: opggTier <= 3 ? 3 : opggTier === 4 ? 2 : 1,
       performance,
       popular,
       lowSample,
@@ -327,18 +359,20 @@ export function parseOpggAramAugments(text, limit = 120) {
     .map((a) => {
       let tier = 5;
       let score = 42;
+      let estimated = false;
       const rank = rankById.get(a.id);
       if (rank != null && totalValid > 0) {
         const pctRank = totalValid === 1 ? 0 : rank / Math.max(1, totalValid - 1);
         tier = pctRank <= 0.16 ? 1 : pctRank <= 0.4 ? 2 : pctRank <= 0.7 ? 3 : pctRank <= 0.9 ? 4 : 5;
         score = Math.round(98 - pctRank * 48);
       } else if (a.performance > 0) {
-        // Sin muestra real: máximo B si tuvo muy alto puntaje o C estándar.
-        tier = a.performance >= 75 && totalValid < 4 ? 3 : 4;
+        estimated = true;
+        tier = a.performance >= 80 && a.popular > 0 ? 3 : 4;
         score = Math.min(68, Math.round(45 + Math.min(a.performance, 100) * 0.2));
       } else {
-        tier = 5;
-        score = 35;
+        estimated = true;
+        tier = 4;
+        score = 45;
       }
       return {
         id: a.id,
@@ -349,6 +383,7 @@ export function parseOpggAramAugments(text, limit = 120) {
         tierLabel: TIER_LETTER[tier] ?? 'C',
         score,
         lowSample: a.lowSample,
+        estimated,
         performance: a.performance,
         popular: a.popular,
       };
@@ -359,8 +394,8 @@ export function parseOpggAramAugments(text, limit = 120) {
 
 /**
  * Empareja líneas OCR de la ventana de LoL contra la lista bilingüe de aumentos del campeón activo.
- * Devuelve las tarjetas detectadas ordenadas izquierda → centro → derecha solo cuando al menos 2
- * tarjetas reales coinciden en la misma banda horizontal (evita falsos positivos con chat/HUD).
+ * Usa coincidencia por título (ES/EN) y respaldo por palabras clave de la descripción (cuando el
+ * título queda parcialmente recortado o ilegible), validando alineación horizontal.
  */
 export function matchOnScreenAugments(ocrLines, augments) {
   if (!Array.isArray(ocrLines) || !ocrLines.length || !Array.isArray(augments) || !augments.length) return null;
@@ -368,6 +403,8 @@ export function matchOnScreenAugments(ocrLines, augments) {
     aug: a,
     es: normAug(a.name),
     en: normAug(a.nameEn ?? a.name),
+    descEs: a.desc ?? '',
+    descEn: a.descEn ?? '',
   }));
 
   const hits = [];
@@ -382,8 +419,14 @@ export function matchOnScreenAugments(ocrLines, augments) {
     for (const entry of indexed) {
       const sEs = entry.es.length >= 4 ? editSimilarity(text, entry.es) : 0;
       const sEn = entry.en.length >= 4 ? editSimilarity(text, entry.en) : 0;
-      const sim = Math.max(sEs, sEn);
-      if (sim >= 0.72 && (!best || sim > best.sim)) {
+      let sim = Math.max(sEs, sEn);
+      if (sim < 0.72) {
+        const dEs = entry.descEs ? descOverlapScore(text, entry.descEs) : 0;
+        const dEn = entry.descEn ? descOverlapScore(text, entry.descEn) : 0;
+        const dSim = Math.max(dEs, dEn);
+        if (dSim > sim) sim = dSim;
+      }
+      if (sim >= 0.68 && (!best || sim > best.sim)) {
         best = { aug: entry.aug, sim };
       }
     }
@@ -401,20 +444,21 @@ export function matchOnScreenAugments(ocrLines, augments) {
   if (bySlot.size < 2) return null;
 
   const chosen = [...bySlot.entries()].sort((a, b) => a[0] - b[0]).map(([slot, h]) => ({ slot, ...h }));
-  // Verifica alineación horizontal (los títulos de las 3 cartas comparten altura similar).
+  // Verifica alineación horizontal (los títulos o descripciones de las 3 cartas comparten banda similar).
   const ys = chosen.map((c) => c.cy).sort((a, b) => a - b);
   const spread = ys[ys.length - 1] - ys[0];
-  if (spread > 0.14) return null;
+  if (spread > 0.16) return null;
 
-  // Evita falsos positivos repetidos del mismo aumento si el OCR leyó la descripción.
-  const uniqueNames = new Set(chosen.map((c) => normAug(c.aug.nameEn || c.aug.name)));
+  // Evita falsos positivos repetidos del mismo aumento si el OCR leyó varias líneas de la misma carta.
+  const uniqueNames = new Set(chosen.map((c) => normAug(c.aug.nameEn || c.aug.name || String(c.aug.id))));
   if (uniqueNames.size < chosen.length) return null;
 
   const topScore = Math.max(...chosen.map((c) => c.aug.score ?? 0));
   const sortedScores = chosen.map((c) => c.aug.score ?? 0).sort((a, b) => b - a);
-  const hasRealWinner = chosen.some((c) => !c.aug.lowSample) && sortedScores[0] > (sortedScores[1] ?? -1);
+  const hasRealWinner = chosen.some((c) => !c.aug.lowSample && !c.aug.estimated) && sortedScores[0] > (sortedScores[1] ?? -1);
   const verdictFor = (aug) => {
-    if (aug.lowSample || !aug.performance) return 'Sin muestra';
+    if (aug.verdict) return aug.verdict;
+    if (aug.lowSample || aug.estimated) return `Est. · ${RARITY_LABEL[aug.rarity] ?? 'Oro'}`;
     if (aug.tier === 1) return 'Imprescindible';
     if (aug.tier === 2) return 'Muy buena';
     if (aug.tier === 3) return 'Sólida';
@@ -431,13 +475,14 @@ export function matchOnScreenAugments(ocrLines, augments) {
       name: c.aug.name,
       nameEn: c.aug.nameEn ?? c.aug.name,
       tier: c.aug.tier,
-      tierLabel: c.aug.lowSample && !c.aug.performance ? 'N/D' : (c.aug.tierLabel ?? TIER_LETTER[c.aug.tier] ?? 'C'),
+      tierLabel: c.aug.tierLabel ?? TIER_LETTER[c.aug.tier] ?? 'B',
       score: c.aug.score ?? 0,
       performance: Math.round((c.aug.performance ?? 0) * 10) / 10,
       popular: Math.round((c.aug.popular ?? 0) * 1000) / 10,
       verdict: verdictFor(c.aug),
       lowSample: Boolean(c.aug.lowSample),
-      bestPick: hasRealWinner ? (c.aug.score ?? 0) === topScore : (c.aug.score ?? 0) === topScore && chosen.length >= 2 && !c.aug.lowSample,
+      estimated: Boolean(c.aug.estimated),
+      bestPick: hasRealWinner ? (c.aug.score ?? 0) === topScore : sortedScores[0] > (sortedScores[1] ?? -1) && (c.aug.score ?? 0) === topScore,
     })),
   };
 }
@@ -492,9 +537,20 @@ async function fetchOpggAugmentsBilingual(championKey) {
   const [esText, enText, catalog] = await Promise.all([callLang('es_ES'), callLang('en_US'), fetchCDragonAugmentCatalog()]);
   const esList = parseOpggAramAugments(esText, 250);
   const enList = parseOpggAramAugments(enText, 250);
-  const enById = new Map(enList.map((a) => [a.id, a.name]));
+  const enById = new Map(enList.map((a) => [a.id, a]));
+  const catById = new Map(catalog.map((c) => [c.id, c]));
   const base = esList.length ? esList : enList;
-  const merged = base.map((a) => ({ ...a, nameEn: enById.get(a.id) ?? a.name }));
+  const merged = base.map((a) => {
+    const en = enById.get(a.id);
+    const cat = catById.get(a.id);
+    return {
+      ...a,
+      name: a.name || cat?.name || en?.name || '',
+      nameEn: en?.name || cat?.nameEn || a.name || cat?.name || '',
+      descEn: en?.desc || '',
+      rarity: cat?.rarity ?? a.rarity,
+    };
+  });
 
   const seenId = new Set(merged.map((a) => a.id));
   const byNorm = new Map();
@@ -507,18 +563,22 @@ async function fetchOpggAugmentsBilingual(championKey) {
     if (seenId.has(c.id)) continue;
     const statsRef = byNorm.get(normAug(c.nameEn)) ?? byNorm.get(normAug(c.name));
     if (statsRef) {
-      merged.push({ ...statsRef, id: c.id, name: c.name || statsRef.name, nameEn: c.nameEn || statsRef.nameEn });
+      merged.push({ ...statsRef, id: c.id, name: c.name || statsRef.name, nameEn: c.nameEn || statsRef.nameEn, rarity: c.rarity });
     } else {
+      const est = estimateUnrankedAugment(c.rarity);
       merged.push({
         id: c.id,
         name: c.name,
         nameEn: c.nameEn,
         desc: '',
+        descEn: '',
         rarity: c.rarity,
-        tier: 4,
-        tierLabel: 'N/D',
-        score: 0,
+        tier: est.tier,
+        tierLabel: est.tierLabel,
+        score: est.score,
+        verdict: est.verdict,
         lowSample: true,
+        estimated: true,
         performance: 0,
         popular: 0,
       });

@@ -217,6 +217,10 @@ export interface OverlaySettings {
   showJunglePath?: boolean;
   /** Recordatorio de qué habilidad subir primero / R en niveles 6, 11, 16. */
   showSkillHint?: boolean;
+  /** Dibuja un brillo click-through sobre la ranura Q/W/E/R recomendada dentro del juego. */
+  showSkillGlow?: boolean;
+  /** Dibuja temporizadores click-through (Curas de ARAM / Dragón / Heraldo / Barón) sobre la zona del minimapa. */
+  showMinimapTimers?: boolean;
 }
 
 export interface MatchDefaults {

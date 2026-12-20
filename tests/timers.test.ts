@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeBackAdvice, computeJunglePath, computeMapTimers, computeSkillHint, fmtTimer, nextCannonWaveSec } from '../src/core/timers';
+import { computeBackAdvice, computeJunglePath, computeMapTimers, computeNextSkillKey, computeSkillHint, fmtTimer, nextCannonWaveSec } from '../src/core/timers';
 
 describe('timers y guía táctica del overlay', () => {
   it('calcula timers públicos en Grieta (Escurridizo, Dragón, Larvas, Heraldo, Atakhan, Barón)', () => {
@@ -47,5 +47,10 @@ describe('timers y guía táctica del overlay', () => {
 
     expect(computeSkillHint(6, ['Q', 'W', 'E']).urgentR).toBe(true);
     expect(computeSkillHint(4, ['Q', 'W', 'E']).headline).toContain('Q');
+
+    expect(computeNextSkillKey(6, ['Q', 'W', 'E', 'Q', 'Q', 'W']).key).toBe('R');
+    expect(computeNextSkillKey(6, ['Q', 'W', 'E', 'Q', 'Q', 'W']).urgentR).toBe(true);
+    expect(computeNextSkillKey(3, ['Q', 'W', 'E', 'Q', 'Q']).key).toBe('E');
+    expect(computeNextSkillKey(4, null, ['W', 'Q', 'E']).key).toBe('W');
   });
 });

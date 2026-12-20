@@ -199,6 +199,36 @@ export function computeJunglePath(tags: string[] = []): JunglePathPlan {
   };
 }
 
+export type SkillKey = 'Q' | 'W' | 'E' | 'R';
+
+export interface NextSkillRecommendation {
+  key: SkillKey;
+  urgentR: boolean;
+  reason: string;
+}
+
+/**
+ * Determina exactamente qué tecla (Q/W/E/R) conviene subir en el nivel actual.
+ * Prioriza el orden exacto de la build (1–18) cuando está disponible, con respaldo en la
+ * prioridad general y siempre avisando R en los niveles 6, 11 y 16.
+ */
+export function computeNextSkillKey(
+  level: number | null | undefined,
+  order?: string[] | null,
+  priority: ('Q' | 'W' | 'E')[] = ['Q', 'W', 'E'],
+): NextSkillRecommendation {
+  const lv = Math.max(1, Math.min(18, Math.floor(level ?? 1)));
+  if (lv === 6 || lv === 11 || lv === 16) {
+    return { key: 'R', urgentR: true, reason: `Definitiva · Niv. ${lv}` };
+  }
+  const fromOrder = order?.[lv - 1]?.toUpperCase();
+  if (fromOrder === 'Q' || fromOrder === 'W' || fromOrder === 'E' || fromOrder === 'R') {
+    return { key: fromOrder, urgentR: fromOrder === 'R', reason: `Orden meta · Niv. ${lv}` };
+  }
+  const fallback = lv <= 9 ? priority[0] : lv <= 13 ? priority[1] : priority[2];
+  return { key: fallback ?? 'Q', urgentR: false, reason: `Prioridad ${priority.join(' › ')}` };
+}
+
 /** Recordatorio de qué habilidad subir según nivel actual y prioridad del campeón. */
 export function computeSkillHint(level: number | null | undefined, priority: ('Q' | 'W' | 'E')[] = ['Q', 'W', 'E']): SkillHint {
   const lv = Math.max(1, level ?? 1);

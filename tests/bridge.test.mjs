@@ -536,5 +536,22 @@ describe('builds reales OP.GG MCP', () => {
     expect(ocrMatch?.cards).toHaveLength(3);
     expect(ocrMatch?.cards[0]).toMatchObject({ tierLabel: 'S', bestPick: true });
     expect(matchOnScreenAugments([{ cx: 0.25, cy: 0.41, text: 'Hand of Baron' }], withEn)).toBeNull();
+
+    // Filas con nombre/desc null en OP.GG se conservan para enlazarlas con CommunityDragon
+    const withNulls = parseOpggAramAugments(
+      'LolListAramAugments("en_US",53,Data([Augment(1032,null,null,5,94.88,0.01),Augment(1028,"Erosion","Damaging enemies adds a stacking Armor and Magic Resist shred",3,75.1,0.22),Augment(1026,"Don\'t Blink","Gain bonus damage per Move Speed you have more than enemies",3,72.0,0.18)]))',
+      20,
+    );
+    expect(withNulls.find((a) => a.id === 1032)).toBeDefined();
+    // Emparejamiento por fragmentos de descripción cuando el título queda recortado
+    const descMatch = matchOnScreenAugments(
+      [
+        { cx: 0.25, cy: 0.36, text: 'Damaging enemies adds stacking Armor and Magic Resist shred' },
+        { cx: 0.75, cy: 0.37, text: 'Gain bonus damage per Move Speed more than enemies' },
+      ],
+      withNulls.map((a) => ({ ...a, nameEn: a.name, descEn: a.desc })),
+    );
+    expect(descMatch).not.toBeNull();
+    expect(descMatch?.cards).toHaveLength(2);
   });
 });

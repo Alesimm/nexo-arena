@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
+import { fetchOpggBuild, PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
 import { classifyMatchWorth, clock } from '../core/live';
 import { computeStats } from '../core/stats';
+import { computeMapTimers, computeNextSkillKey, fmtTimer, type SkillKey } from '../core/timers';
 import { OVERLAY_CORNERS, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
-import { focusMainWindow, pushOverlayConfig, refreshDesktopState, resetOverlayPos, setCompactMove, setOverlayMode, useDesktop } from '../desktop';
+import { focusMainWindow, previewHudOverlay, pushOverlayConfig, refreshDesktopState, resetOverlayPos, setCompactMove, setOverlayMode, useDesktop } from '../desktop';
 import { saveSettings, useApp } from '../store/store';
 import { Avatar, playerName, WinBar } from '../ui/bits';
 import { BlitzBuildBoard } from '../ui/BlitzBuildBoard';
@@ -342,24 +343,24 @@ function OverlayAugments({ scale }: { scale: number }) {
   return (
     <div className="ov-aug-strip" style={{ zoom: scale }}>
       {augs.cards.map((c) => {
-        const extra = c as typeof c & { verdict?: string; performance?: number; score?: number; lowSample?: boolean };
-        const tierTxt = extra.tierLabel === 'N/D' ? 'Sin datos' : `Tier ${extra.tierLabel}`;
+        const extra = c as typeof c & { verdict?: string; performance?: number; score?: number; lowSample?: boolean; estimated?: boolean };
+        const tierTxt = extra.estimated ? `Tier ${extra.tierLabel} · Est.` : `Tier ${extra.tierLabel}`;
         const verdictTxt = extra.verdict || (extra.score ? `${extra.score} pts` : '');
         return (
           <div
             key={`${c.slot}-${c.id}`}
-            className={cx('ov-aug-pill compact', AUG_TIER_COLOR[extra.tierLabel] ?? 'tier-c', c.bestPick && 'best')}
+            className={cx('ov-aug-pill compact', AUG_TIER_COLOR[extra.tierLabel] ?? 'tier-c', c.bestPick && 'best', extra.estimated && 'est')}
             style={{ left: `${c.cx * 100}%` }}
           >
             {ver && augs.championId && <img src={img.square(ver, augs.championId)} width={18} height={18} alt="" />}
             <span className="ov-aug-copy">
               <b>{tierTxt}</b>
               <small>
-                {extra.performance ? `${extra.performance.toFixed(0)} pts · ` : ''}
+                {!extra.estimated && extra.performance ? `${extra.performance.toFixed(0)} pts · ` : ''}
                 {verdictTxt || augs.championName || ''}
               </small>
             </span>
-            {c.bestPick && extra.tierLabel !== 'N/D' && <em className="ov-aug-best">MEJOR</em>}
+            {c.bestPick && <em className="ov-aug-best">MEJOR</em>}
           </div>
         );
       })}
@@ -367,8 +368,108 @@ function OverlayAugments({ scale }: { scale: number }) {
   );
 }
 
+const HUD_SKILL_KEYS: SkillKey[] = ['Q', 'W', 'E', 'R'];
+
+function OverlayHud({ overlay }: { overlay: OverlaySettings }) {
+  const desktop = useDesktop();
+  const { view } = useLive();
+  const [skillOrder, setSkillOrder] = useState<string[] | null>(null);
+  const [skillPriority, setSkillPriority] = useState<('Q' | 'W' | 'E')[]>(['Q', 'W', 'E']);
+
+  useEffect(() => {
+    void refreshDesktopState();
+    const id = window.setInterval(() => void refreshDesktopState(), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const isPreview = Boolean(desktop?.hudPreview) && !view;
+  const allRows = view ? view.pairs.flatMap((p) => [p.blue, p.red]).filter((r): r is NonNullable<typeof r> => Boolean(r)) : [];
+  const focusRow = view?.me ?? allRows[0];
+  const champ = focusRow?.champ;
+  const mapId = view?.live.gameMode === 'ARAM' ? 12 : 11;
+  const role = focusRow?.p.position ?? 'MID';
+  const buildKey = champ ? `${champ.id}:${role}:${mapId}` : null;
+
+  useEffect(() => {
+    if (!champ || !buildKey) {
+      setSkillOrder(null);
+      setSkillPriority(['Q', 'W', 'E']);
+      return;
+    }
+    let alive = true;
+    const modeParam = mapId === 12 ? 'ARAM' : 'RANKED';
+    void fetchOpggBuild(champ.id, role || 'MID', modeParam)
+      .then((res) => {
+        if (!alive || !res?.skills) return;
+        const ord = Array.isArray(res.skills.order) ? res.skills.order : [];
+        setSkillOrder(ord.length ? ord : null);
+        const pri = Array.isArray(res.skills.priority) ? res.skills.priority : [];
+        if (pri.length >= 3) setSkillPriority([pri[0], pri[1], pri[2]]);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [buildKey, champ, mapId, role]);
+
+  const showSkill = overlay.showSkillGlow !== false || isPreview;
+  const showMinimap = overlay.showMinimapTimers !== false || isPreview;
+  if (!showSkill && !showMinimap) return null;
+
+  const gameTime = view?.live.gameTime ?? 265;
+  const level = view?.live.active?.level ?? focusRow?.p.level ?? (isPreview ? 6 : 1);
+  const nextSkill = computeNextSkillKey(level, skillOrder, skillPriority);
+  const timers = computeMapTimers({
+    gameTime,
+    mapId,
+    dragonsTaken: view ? view.live.teams.blue.dragons.length + view.live.teams.red.dragons.length : 0,
+    baronsTaken: view ? view.live.teams.blue.barons + view.live.teams.red.barons : 0,
+    heraldsTaken: view ? view.live.teams.blue.heralds + view.live.teams.red.heralds : 0,
+  }).slice(0, mapId === 12 ? 1 : 4);
+
+  return (
+    <div className="ov-hud-layer">
+      {showSkill && (
+        <div className="ov-skill-guide" style={{ transform: `translateX(-50%) scale(${overlay.scale})` }}>
+          <div className={cx('ov-skill-callout', nextSkill.urgentR && 'urgent')}>
+            <strong>{nextSkill.urgentR ? `¡Sube ${nextSkill.key}!` : `Sube ${nextSkill.key}`}</strong>
+            <span>{isPreview ? 'Vista previa HUD · Niv. 6' : nextSkill.reason}</span>
+          </div>
+          <div className="ov-skill-slots">
+            {HUD_SKILL_KEYS.map((k) => {
+              const active = k === nextSkill.key;
+              return (
+                <div key={k} className={cx('ov-skill-slot', active && 'glow', active && nextSkill.urgentR && 'urgent')}>
+                  <span>{k}</span>
+                  {active && <i aria-hidden="true">▲</i>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {showMinimap && (
+        <div className="ov-minimap-timers" style={{ transform: `scale(${overlay.scale})`, transformOrigin: 'bottom right' }}>
+          <div className="ov-mm-head">
+            <span>{mapId === 12 ? 'ARAM · Curas' : 'Objetivos'}</span>
+            {isPreview && <small>Vista previa</small>}
+          </div>
+          {timers.map((t) => (
+            <div key={t.id} className={cx('ov-mm-chip', t.status)}>
+              <span className="ov-mm-label">{t.label}</span>
+              <b className="ov-mm-time">{t.remainingSec <= 1 ? 'LISTO' : fmtTimer(t.remainingSec)}</b>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function OverlayPage({ mode }: { mode: string }) {
   const app = useApp();
+  const desktop = useDesktop();
   const { bridge, view } = useLive();
   const [tab, setTabState] = useState<OverlayTab>(() => readSavedOverlayTab());
   const setTab = (next: OverlayTab) => {
@@ -427,6 +528,10 @@ export function OverlayPage({ mode }: { mode: string }) {
 
   if (mode === 'augments') {
     return <OverlayAugments scale={overlay.scale} />;
+  }
+
+  if (mode === 'hud') {
+    return <OverlayHud overlay={overlay} />;
   }
 
   if (mode === 'compact-move') {
@@ -564,6 +669,15 @@ export function OverlayPage({ mode }: { mode: string }) {
             </Btn>
             <Btn small kind={overlay.showSkillHint !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showSkillHint: overlay.showSkillHint === false })}>
               Habilidad: {overlay.showSkillHint !== false ? 'Sí' : 'No'}
+            </Btn>
+            <Btn small kind={overlay.showSkillGlow !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showSkillGlow: overlay.showSkillGlow === false })}>
+              Brillo Q/W/E/R: {overlay.showSkillGlow !== false ? 'Sí' : 'No'}
+            </Btn>
+            <Btn small kind={overlay.showMinimapTimers !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showMinimapTimers: overlay.showMinimapTimers === false })}>
+              Minimapa: {overlay.showMinimapTimers !== false ? 'Sí' : 'No'}
+            </Btn>
+            <Btn small kind="ghost" onClick={() => void previewHudOverlay(!desktop?.hudPreview)}>
+              {desktop?.hudPreview ? 'Ocultar HUD' : 'Probar HUD'}
             </Btn>
           </div>
         </div>

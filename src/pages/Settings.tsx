@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { PHASE_LABEL, setDemo, useBridge } from '../bridge/client';
 import { ACCENTS, GAME_MODES, OVERLAY_CORNERS, OVERLAY_HOTKEYS, REGIONS, type MatchDefaults, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { useChampions } from '../data/ddragon';
-import { checkUpdates, downloadUpdate, installUpdate, previewAugmentOverlay, pushUpdateConfig, quitApp, setOverlayMode, useDesktop } from '../desktop';
+import { checkUpdates, downloadUpdate, installUpdate, previewAugmentOverlay, previewHudOverlay, pushUpdateConfig, quitApp, setOverlayMode, useDesktop } from '../desktop';
 import { exportData, importData, loadDemoPlayers, resetAll, saveSettings, useApp } from '../store/store';
 import { ACCENT_COLORS } from '../theme';
 import { askConfirm, Btn, cx, Field, navigate, Segmented, Stat, Switch } from '../ui/kit';
@@ -199,6 +199,8 @@ function Overlay() {
         <Switch label="Recomendación de cuándo backear" hint="Avisa según tu oro acumulado y la próxima oleada de cañón." checked={o.showBackAdvice !== false} onChange={(showBackAdvice) => set({ showBackAdvice })} />
         <Switch label="Ruta de jungla sugerida" hint="Muestra el orden inicial de campamentos según el campeón." checked={o.showJunglePath !== false} onChange={(showJunglePath) => set({ showJunglePath })} />
         <Switch label="Habilidad prioritaria y aviso de R" hint="Recuerda qué habilidad subir y resalta niveles 6, 11 y 16." checked={o.showSkillHint !== false} onChange={(showSkillHint) => set({ showSkillHint })} />
+        <Switch label="Brillo en habilidades dentro del juego (Q/W/E/R)" hint="Dibuja un brillo transparente sobre la ranura de habilidad recomendada en cada nivel." checked={o.showSkillGlow !== false} onChange={(showSkillGlow) => set({ showSkillGlow })} />
+        <Switch label="Timers sobre el minimapa (Curas / Dragón / Jungla)" hint="Muestra cuentas regresivas públicas sobre la zona del minimapa sin bloquear clics." checked={o.showMinimapTimers !== false} onChange={(showMinimapTimers) => set({ showMinimapTimers })} />
       </Group>
 
       <Group title="Probar" hint="Comprueba cómo queda sin entrar a una partida.">
@@ -214,6 +216,9 @@ function Overlay() {
           </Btn>
           <Btn kind="ghost" disabled={!desktop} onClick={() => void previewAugmentOverlay(!desktop?.augments)}>
             {desktop?.augments ? 'Ocultar prueba de aumentos' : 'Probar etiquetas D–S de aumentos'}
+          </Btn>
+          <Btn kind="ghost" disabled={!desktop} onClick={() => void previewHudOverlay(!desktop?.hudPreview)}>
+            {desktop?.hudPreview ? 'Ocultar prueba de HUD' : 'Probar HUD (habilidad y minimapa)'}
           </Btn>
         </div>
       </Group>

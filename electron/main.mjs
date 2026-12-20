@@ -36,6 +36,7 @@ let win = null;
 let compactWin = null;
 let panelWin = null;
 let augWin = null;
+let hudWin = null;
 let tray = null;
 let isQuitting = false;
 let closeToTray = true;
@@ -59,13 +60,14 @@ let isAugmentMode = false;
 let detectedAugments = null;
 let augMissCount = 0;
 let augPreview = false;
+let hudPreview = false;
 const augRectFile = path.join(os.tmpdir(), `nexo-aug-rect-${process.pid}.txt`);
 let lastAugRectText = null;
 let panelPos = null;
 let panelSize = null;
 let compactPos = null;
 let compactMoving = false;
-let config = { enabled: false, augmentOverlay: true, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
+let config = { enabled: false, augmentOverlay: true, showSkillGlow: true, showMinimapTimers: true, hotkey: HOTKEYS[0], autoShow: true, corner: 'top-center', opacity: 0.92, scale: 1 };
 
 // ───────────── Comprobador y descargador de actualizaciones (GitHub Releases) ─────────────
 const GITHUB_REPO = 'Alesimm/nexo-arena';
@@ -397,6 +399,7 @@ function createWindow() {
     if (alive(compactWin)) compactWin.destroy();
     if (alive(panelWin)) panelWin.destroy();
     if (alive(augWin)) augWin.destroy();
+    if (alive(hudWin)) hudWin.destroy();
     if (tray) {
       tray.destroy();
       tray = null;
@@ -452,6 +455,62 @@ function getCompactWin() {
     if (mode === 'compact') mode = 'hidden';
   });
   return compactWin;
+}
+
+function getHudWin() {
+  if (alive(hudWin)) return hudWin;
+  hudWin = new BrowserWindow({
+    width: 1280,
+    height: 720,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    focusable: false,
+    alwaysOnTop: true,
+    title: 'Nexo Arena · HUD',
+    webPreferences: { ...WEB, backgroundThrottling: false },
+  });
+  hudWin.setIgnoreMouseEvents(true);
+  hudWin.setAlwaysOnTop(true, 'screen-saver');
+  hudWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  hudWin.on('page-title-updated', (e) => e.preventDefault());
+  guard(hudWin);
+  hudWin.on('closed', () => {
+    hudWin = null;
+  });
+  return hudWin;
+}
+
+function hideHudOverlay() {
+  if (alive(hudWin)) {
+    hudWin.hide();
+    route(hudWin, '#/overlay/idle');
+  }
+}
+
+function syncHudOverlay() {
+  const wantHud = config.enabled && (config.showSkillGlow || config.showMinimapTimers) && (hudPreview || (inGame && lolFocused));
+  if (!wantHud) {
+    hideHudOverlay();
+    return;
+  }
+  const b = overlayBounds();
+  const w = getHudWin();
+  w.setResizable(true);
+  w.setBounds({ x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) });
+  w.setResizable(false);
+  w.setIgnoreMouseEvents(true);
+  w.setAlwaysOnTop(true, 'screen-saver');
+  route(w, '#/overlay/hud');
+  if (!w.isVisible()) w.showInactive();
 }
 
 function getAugWin() {
@@ -926,7 +985,7 @@ while ($true) {
       $proc = ""
       if ($pidOut -gt 0) { $proc = (Get-Process -Id $pidOut -ErrorAction SilentlyContinue).ProcessName }
       $isLol = ($proc -eq "League of Legends") -or ($title -like "League of Legends (TM) Client*")
-      $isOverlay = ($title -eq "Nexo Arena · Panel") -or ($title -eq "Nexo Arena · Marcador")
+      $isOverlay = ($title -eq "Nexo Arena · Panel") -or ($title -eq "Nexo Arena · Marcador") -or ($title -eq "Nexo Arena · HUD")
       if ($isLol) {
         $rc = New-Object NexoWin32+RECT
         if ([NexoWin32]::GetWindowRect($h, [ref]$rc)) {
@@ -970,6 +1029,7 @@ while ($true) {
           try {
             lolRect = screen.screenToDipRect(null, lolPhysicalRect);
             if (mode === 'compact' && alive(compactWin)) placeCompact(compactWin);
+            if (alive(hudWin) && hudWin.isVisible()) syncHudOverlay();
           } catch {
             /* usa pantalla principal */
           }
@@ -986,8 +1046,12 @@ while ($true) {
         if (!next) {
           setMode('hidden');
           if (!augPreview) hideAugOverlay();
+          if (!hudPreview) hideHudOverlay();
         } else if (mode !== 'panel') {
           setMode('auto');
+          syncHudOverlay();
+        } else {
+          syncHudOverlay();
         }
       }
     }
@@ -1001,6 +1065,8 @@ function applyConfig(body) {
   const next = {
     enabled: body?.enabled !== false,
     augmentOverlay: body?.augmentOverlay !== false,
+    showSkillGlow: body?.showSkillGlow !== false,
+    showMinimapTimers: body?.showMinimapTimers !== false,
     hotkey: HOTKEYS.includes(body?.hotkey) ? body.hotkey : config.hotkey,
     autoShow: body?.autoShow !== false,
     corner: CORNERS.includes(body?.corner) ? body.corner : config.corner,
@@ -1015,12 +1081,16 @@ function applyConfig(body) {
   if (rebind) registerHotkey();
   if (!config.enabled) {
     setMode('hidden');
+    hideHudOverlay();
     if (alive(compactWin)) compactWin.destroy();
     if (alive(panelWin)) panelWin.destroy();
+    if (alive(hudWin)) hudWin.destroy();
   } else if (mode === 'panel') {
     setMode('panel');
+    syncHudOverlay();
   } else {
     setMode('auto');
+    syncHudOverlay();
   }
 }
 
@@ -1029,6 +1099,7 @@ const desktopState = () => ({
   maximized: Boolean(alive(win) && win.isMaximized()),
   overlay: { mode },
   augments: detectedAugments,
+  hudPreview,
   updates: { ...updateState, autoCheck: updateAutoCheck },
   hotkeyOk: shortcutOk || (process.platform === 'win32' && Boolean(watcher) && config.enabled),
   shortcutOk,
@@ -1049,6 +1120,21 @@ function desktopRequest(pathname, body) {
     scheduleUpdateChecks();
   } else if (pathname === '/desktop/updates/install') {
     installDownloadedUpdate();
+  } else if (pathname === '/desktop/hud/preview') {
+    hudPreview = Boolean(body?.on);
+    if (hudPreview) {
+      const b = overlayBounds();
+      const w = getHudWin();
+      w.setResizable(true);
+      w.setBounds({ x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) });
+      w.setResizable(false);
+      w.setIgnoreMouseEvents(true);
+      w.setAlwaysOnTop(true, 'screen-saver');
+      route(w, '#/overlay/hud');
+      if (!w.isVisible()) w.showInactive();
+    } else {
+      syncHudOverlay();
+    }
   } else if (pathname === '/desktop/augments/preview') {
     augPreview = Boolean(body?.on);
     if (augPreview) {
@@ -1237,8 +1323,12 @@ if (!app.requestSingleInstanceLock()) {
         lolRect = null;
         lolPhysicalRect = null;
         setMode('hidden');
+        if (!hudPreview) hideHudOverlay();
       } else if (mode !== 'panel') {
         setMode('auto');
+        syncHudOverlay();
+      } else {
+        syncHudOverlay();
       }
     }, 1500);
 

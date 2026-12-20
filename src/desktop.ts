@@ -51,6 +51,8 @@ export interface DesktopState {
   overlay: { mode: OverlayMode };
   /** Cartas de aumentos detectadas en pantalla (solo en ARAM Caos / Arena cuando aparecen). */
   augments?: DetectedAugmentsState | null;
+  /** true cuando la vista previa del HUD click-through (habilidad y minimapa) está activa. */
+  hudPreview?: boolean;
   /** Estado del comprobador de actualizaciones en GitHub Releases. */
   updates?: UpdateState | null;
   /** true si el atajo está activo (por Electron o por respaldo Win32). */
@@ -65,7 +67,7 @@ export interface DesktopState {
   lastHotkeyAt?: number | null;
 }
 
-export type OverlayMode = 'hidden' | 'compact' | 'panel' | 'augments';
+export type OverlayMode = 'hidden' | 'compact' | 'panel' | 'augments' | 'hud';
 
 // undefined = todavía no se ha preguntado; null = no es la app de escritorio.
 let desk: DesktopState | null | undefined;
@@ -109,6 +111,7 @@ export const resetOverlayPos = () => call('overlay/reset-pos', {}).then(set);
 export const focusMainWindow = (route?: string) => call('focus', { route: route ?? null });
 export const refreshDesktopState = () => call('state').then(set);
 export const previewAugmentOverlay = (on: boolean) => call('augments/preview', { on }).then(set);
+export const previewHudOverlay = (on: boolean) => call('hud/preview', { on }).then(set);
 export const minimizeWindow = () => call('window/minimize', {}).then(set);
 export const toggleMaximizeWindow = () => call('window/maximize', {}).then(set);
 export const closeWindow = () => call('window/close', {}).then(set);
