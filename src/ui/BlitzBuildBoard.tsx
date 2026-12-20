@@ -204,7 +204,36 @@ export function BlitzBuildBoard({
         );
       }
     }
-    return [...list, ...baseVariants];
+    const hasLiveCore = Boolean(opgg?.core?.ids.length);
+    const seenCoreKeys = new Set<string>();
+    const coreKeyOf = (v: BuildVariant) =>
+      v.plan.core
+        .map((c) => c.item.id)
+        .filter((id) => id > 0)
+        .slice(0, 3)
+        .sort((a, b) => a - b)
+        .join(',');
+
+    const out: (BuildVariant & { wr?: number; games?: number })[] = [];
+    for (const v of list) {
+      if (v.id.startsWith('pro-')) {
+        out.push(v);
+        continue;
+      }
+      const k = coreKeyOf(v);
+      if (k && seenCoreKeys.has(k)) continue;
+      if (k) seenCoreKeys.add(k);
+      out.push(v);
+    }
+    for (const v of baseVariants) {
+      // Si ya tenemos el meta real del parche, no repetimos el fallback heurístico «Meta».
+      if (hasLiveCore && v.id === 'meta') continue;
+      const k = coreKeyOf(v);
+      if (k && seenCoreKeys.has(k)) continue;
+      if (k) seenCoreKeys.add(k);
+      out.push(v);
+    }
+    return out;
   }, [meta, baseVariants, opgg, queueName, mapId]);
 
   const active = variants.find((v) => v.id === variantId) ?? variants[0] ?? null;

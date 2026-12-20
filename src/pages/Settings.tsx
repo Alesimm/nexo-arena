@@ -473,7 +473,7 @@ function Updates() {
     <>
       {!desktop && <div className="notice warn">La búsqueda y descarga automática de actualizaciones funciona en la app de escritorio (.exe portable).</div>}
       <div className="stat-row">
-        <Stat label="Versión instalada" value={`v${desktop?.version ?? '0.9.20'}`} sub="Nexo Arena (escritorio)" />
+        <Stat label="Versión instalada" value={`v${desktop?.version ?? '0.9.21'}`} sub="Nexo Arena (escritorio)" />
         <Stat
           label="Estado"
           value={statusLabel}

@@ -411,6 +411,16 @@ export function matchOnScreenAugments(ocrLines, augments) {
   if (uniqueNames.size < chosen.length) return null;
 
   const topScore = Math.max(...chosen.map((c) => c.aug.score ?? 0));
+  const sortedScores = chosen.map((c) => c.aug.score ?? 0).sort((a, b) => b - a);
+  const hasRealWinner = chosen.some((c) => !c.aug.lowSample) && sortedScores[0] > (sortedScores[1] ?? -1);
+  const verdictFor = (aug) => {
+    if (aug.lowSample || !aug.performance) return 'Sin muestra';
+    if (aug.tier === 1) return 'Imprescindible';
+    if (aug.tier === 2) return 'Muy buena';
+    if (aug.tier === 3) return 'Sólida';
+    if (aug.tier === 4) return 'Situacional';
+    return 'Evitar';
+  };
   return {
     avgCy: chosen.reduce((s, c) => s + c.cy, 0) / chosen.length,
     cards: chosen.map((c) => ({
@@ -421,10 +431,13 @@ export function matchOnScreenAugments(ocrLines, augments) {
       name: c.aug.name,
       nameEn: c.aug.nameEn ?? c.aug.name,
       tier: c.aug.tier,
-      tierLabel: c.aug.tierLabel ?? TIER_LETTER[c.aug.tier] ?? 'B',
-      score: c.aug.score ?? 50,
+      tierLabel: c.aug.lowSample && !c.aug.performance ? 'N/D' : (c.aug.tierLabel ?? TIER_LETTER[c.aug.tier] ?? 'C'),
+      score: c.aug.score ?? 0,
+      performance: Math.round((c.aug.performance ?? 0) * 10) / 10,
+      popular: Math.round((c.aug.popular ?? 0) * 1000) / 10,
+      verdict: verdictFor(c.aug),
       lowSample: Boolean(c.aug.lowSample),
-      bestPick: (c.aug.score ?? 0) === topScore && chosen.length >= 2,
+      bestPick: hasRealWinner ? (c.aug.score ?? 0) === topScore : (c.aug.score ?? 0) === topScore && chosen.length >= 2 && !c.aug.lowSample,
     })),
   };
 }
@@ -469,7 +482,7 @@ async function fetchOpggAugmentsBilingual(championKey) {
         jsonrpc: '2.0',
         id: 1,
         method: 'tools/call',
-        params: { name: 'lol_list_aram_augments', arguments: { champion_id: id, lang, client_app: 'NexoArena/0.9.17' } },
+        params: { name: 'lol_list_aram_augments', arguments: { champion_id: id, lang } },
       }),
     })
       .then((r) => (r.ok ? r.json() : null))
@@ -496,17 +509,15 @@ async function fetchOpggAugmentsBilingual(championKey) {
     if (statsRef) {
       merged.push({ ...statsRef, id: c.id, name: c.name || statsRef.name, nameEn: c.nameEn || statsRef.nameEn });
     } else {
-      const baseScore = c.rarity === 3 ? 68 : c.rarity === 2 ? 58 : 49;
-      const tier = c.rarity === 3 ? 2 : 3;
       merged.push({
         id: c.id,
         name: c.name,
         nameEn: c.nameEn,
         desc: '',
         rarity: c.rarity,
-        tier,
-        tierLabel: TIER_LETTER[tier] ?? 'B',
-        score: baseScore,
+        tier: 4,
+        tierLabel: 'N/D',
+        score: 0,
         lowSample: true,
         performance: 0,
         popular: 0,

@@ -1,7 +1,7 @@
 {
   "name": "nexo-arena",
   "private": true,
-  "version": "0.9.20",
+  "version": "0.9.21",
   "description": "Plataforma privada de partidas personalizadas, torneos y marcador en vivo para League of Legends",
   "type": "module",
   "scripts": {

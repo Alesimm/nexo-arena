@@ -309,7 +309,21 @@ const CORNER_ICON: Record<OverlayCorner, string> = {
   'bottom-right': '↘',
 };
 
-const AUG_TIER_COLOR: Record<string, string> = { S: 'tier-s', A: 'tier-a', B: 'tier-b', C: 'tier-c', D: 'tier-d' };
+const OVERLAY_TAB_KEY = 'nexo-arena/overlay-tab-v1';
+type OverlayTab = 'scout' | 'match' | 'timers' | 'assist' | 'group';
+const VALID_OV_TABS: OverlayTab[] = ['scout', 'match', 'timers', 'assist', 'group'];
+
+function readSavedOverlayTab(): OverlayTab {
+  try {
+    const raw = localStorage.getItem(OVERLAY_TAB_KEY) as OverlayTab | null;
+    if (raw && VALID_OV_TABS.includes(raw)) return raw;
+  } catch {
+    /* ignorar */
+  }
+  return 'scout';
+}
+
+const AUG_TIER_COLOR: Record<string, string> = { S: 'tier-s', A: 'tier-a', B: 'tier-b', C: 'tier-c', D: 'tier-d', 'N/D': 'tier-c' };
 
 function OverlayAugments({ scale }: { scale: number }) {
   const desktop = useDesktop();
@@ -327,16 +341,28 @@ function OverlayAugments({ scale }: { scale: number }) {
 
   return (
     <div className="ov-aug-strip" style={{ zoom: scale }}>
-      {augs.cards.map((c) => (
-        <div key={`${c.slot}-${c.id}`} className={cx('ov-aug-pill', AUG_TIER_COLOR[c.tierLabel] ?? 'tier-b', c.bestPick && 'best')} style={{ left: `${c.cx * 100}%` }}>
-          {ver && augs.championId && <img src={img.square(ver, augs.championId)} width={22} height={22} alt="" />}
-          <span className="ov-aug-copy">
-            <small>{augs.championName || 'Aumento'}</small>
-            <b>Tier {c.tierLabel}</b>
-          </span>
-          {c.bestPick && c.tier <= 3 && <em className="ov-aug-best">MEJOR</em>}
-        </div>
-      ))}
+      {augs.cards.map((c) => {
+        const extra = c as typeof c & { verdict?: string; performance?: number; score?: number; lowSample?: boolean };
+        const tierTxt = extra.tierLabel === 'N/D' ? 'Sin datos' : `Tier ${extra.tierLabel}`;
+        const verdictTxt = extra.verdict || (extra.score ? `${extra.score} pts` : '');
+        return (
+          <div
+            key={`${c.slot}-${c.id}`}
+            className={cx('ov-aug-pill compact', AUG_TIER_COLOR[extra.tierLabel] ?? 'tier-c', c.bestPick && 'best')}
+            style={{ left: `${c.cx * 100}%` }}
+          >
+            {ver && augs.championId && <img src={img.square(ver, augs.championId)} width={18} height={18} alt="" />}
+            <span className="ov-aug-copy">
+              <b>{tierTxt}</b>
+              <small>
+                {extra.performance ? `${extra.performance.toFixed(0)} pts · ` : ''}
+                {verdictTxt || augs.championName || ''}
+              </small>
+            </span>
+            {c.bestPick && extra.tierLabel !== 'N/D' && <em className="ov-aug-best">MEJOR</em>}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -344,7 +370,15 @@ function OverlayAugments({ scale }: { scale: number }) {
 export function OverlayPage({ mode }: { mode: string }) {
   const app = useApp();
   const { bridge, view } = useLive();
-  const [tab, setTab] = useState<'scout' | 'match' | 'timers' | 'assist' | 'group'>('scout');
+  const [tab, setTabState] = useState<OverlayTab>(() => readSavedOverlayTab());
+  const setTab = (next: OverlayTab) => {
+    setTabState(next);
+    try {
+      localStorage.setItem(OVERLAY_TAB_KEY, next);
+    } catch {
+      /* ignorar */
+    }
+  };
   const [showOpts, setShowOpts] = useState(false);
   const [scouts, setScouts] = useState<Record<string, RiotAccountScout>>({});
   const [scouting, setScouting] = useState(false);
