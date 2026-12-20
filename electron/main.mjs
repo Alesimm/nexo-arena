@@ -192,8 +192,10 @@ async function downloadUpdateAsset() {
     return updateState;
   }
   const safeName = path.basename(updateState.assetName || 'VeyraLoL.exe').replace(/[^a-zA-Z0-9._-]/g, '_');
-  const targetDir = process.env.PORTABLE_EXECUTABLE_DIR && fs.existsSync(process.env.PORTABLE_EXECUTABLE_DIR) ? process.env.PORTABLE_EXECUTABLE_DIR : app.getPath('downloads');
-  const targetPath = path.join(targetDir, safeName);
+  // Descarga en userData\updates para nunca chocar ni bloquear el VeyraLoL.exe en ejecución (evita EPERM en Windows).
+  const stagingDir = path.join(app.getPath('userData'), 'updates');
+  fs.mkdirSync(stagingDir, { recursive: true });
+  const targetPath = path.join(stagingDir, safeName);
   const tmpPath = `${targetPath}.download`;
   updateState = { ...updateState, status: 'downloading', downloadProgress: 0, error: null, message: `Descargando ${safeName}…` };
   try {
@@ -264,6 +266,11 @@ function cleanupOldPortableExes(keepPath = null) {
   } catch {
     /* ignore */
   }
+  try {
+    dirs.add(path.resolve(path.join(app.getPath('userData'), 'updates')));
+  } catch {
+    /* ignore */
+  }
   const rx = /^(NexoArena|VeyraLoL)(-\d+\.\d+\.\d+)?\.exe(\.download)?$/i;
   for (const dir of dirs) {
     if (!fs.existsSync(dir)) continue;
@@ -297,36 +304,54 @@ function installDownloadedUpdate() {
   const exe = updateState.downloadedPath;
   if (!exe || !fs.existsSync(exe)) return false;
   try {
-    const newExe = path.resolve(exe);
+    const stagedExe = path.resolve(exe);
     const oldExe = getCurrentPortableExe();
-    const sameFile = oldExe.toLowerCase() === newExe.toLowerCase();
-    const dlDir = path.dirname(newExe);
     const oldDir = path.dirname(oldExe);
+    const finalExe = path.join(oldDir, 'VeyraLoL.exe');
+    const dlDir = path.dirname(stagedExe);
 
-    if (process.platform === 'win32' && !sameFile) {
+    if (process.platform === 'win32') {
       const esc = (s) => s.replace(/'/g, "''");
       const psScript = `
 $pidToWait = ${process.pid}
-$newExe = '${esc(newExe)}'
+$stagedExe = '${esc(stagedExe)}'
 $oldExe = '${esc(oldExe)}'
-$dirs = @('${esc(dlDir)}', '${esc(oldDir)}') | Select-Object -Unique
-for ($i = 0; $i -lt 40; $i++) {
+$finalExe = '${esc(finalExe)}'
+$oldDir = '${esc(oldDir)}'
+$dlDir = '${esc(dlDir)}'
+for ($i = 0; $i -lt 60; $i++) {
   if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }
   Start-Sleep -Milliseconds 250
 }
 Start-Sleep -Milliseconds 400
-Start-Process -FilePath $newExe
-foreach ($d in $dirs) {
+$copied = $false
+for ($try = 0; $try -lt 12; $try++) {
+  try {
+    Copy-Item -LiteralPath $stagedExe -Destination $finalExe -Force -ErrorAction Stop
+    $copied = $true
+    break
+  } catch {
+    Start-Sleep -Milliseconds 400
+  }
+}
+if ($copied) {
+  Start-Process -FilePath $finalExe
+  Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue
+  if (($oldExe.ToLower() -ne $finalExe.ToLower()) -and (Test-Path $oldExe)) {
+    Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
+  }
+} else {
+  Start-Process -FilePath $stagedExe
+}
+foreach ($d in @($oldDir, $dlDir) | Select-Object -Unique) {
   if (Test-Path $d) {
     Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(NexoArena|VeyraLoL)(-[0-9.]+)?\.exe(\.download)?$' } | ForEach-Object {
-      if ($_.FullName.ToLower() -ne $newExe.ToLower()) {
+      $keep = if ($copied) { $finalExe } else { $stagedExe }
+      if ($_.FullName.ToLower() -ne $keep.ToLower()) {
         Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
       }
     }
   }
-}
-if ((Test-Path $oldExe) -and ($oldExe.ToLower() -ne $newExe.ToLower()) -and ($oldExe -match '(NexoArena|VeyraLoL).*\\.exe$')) {
-  Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
 }
 `;
       const helper = spawn(
@@ -336,7 +361,7 @@ if ((Test-Path $oldExe) -and ($oldExe.ToLower() -ne $newExe.ToLower()) -and ($ol
       );
       helper.unref();
     } else {
-      const child = spawn(newExe, [], { detached: true, stdio: 'ignore' });
+      const child = spawn(stagedExe, [], { detached: true, stdio: 'ignore' });
       child.unref();
     }
     isQuitting = true;
