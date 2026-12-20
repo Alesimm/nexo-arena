@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { fetchLcuMatchDetail, type LcuMatchDetail, type LcuMatchItem } from '../bridge/client';
 import { img, type ChampData } from '../data/ddragon';
 import { SPELL_BY_KEY } from '../data/meta';
-import { Btn, cx } from './kit';
+import { Btn, cx, Segmented } from './kit';
 
 function fmtDur(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -24,6 +25,7 @@ export function MatchDetailModal({
   const [detail, setDetail] = useState<LcuMatchDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<'scoreboard' | 'econ'>('scoreboard');
   const version = champs?.version ?? null;
 
   useEffect(() => {
@@ -40,14 +42,22 @@ export function MatchDetailModal({
   }, [match.id]);
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [onClose]);
 
   const maxDmg = detail ? Math.max(1, ...detail.players.map((p) => p.damage)) : 1;
+  const maxTaken = detail ? Math.max(1, ...detail.players.map((p) => p.damageTaken)) : 1;
+  const maxHeal = detail ? Math.max(1, ...detail.players.map((p) => p.heal)) : 1;
+  const maxGold = detail ? Math.max(1, ...detail.players.map((p) => p.gold)) : 1;
   const mins = Math.max(1, (detail?.durationSec || match.durationSec) / 60);
 
   const renderTeam = (teamId: 100 | 200) => {
@@ -73,89 +83,143 @@ export function MatchDetailModal({
             {t.heralds > 0 && <span>{t.heralds} heraldos</span>}
           </div>
         </header>
-        <div className="mdet-row head">
-          <span>Jugador</span>
-          <span>KDA</span>
-          <span>Daño</span>
-          <span>CS / m</span>
-          <span>Visión</span>
-          <span>Objetos</span>
-        </div>
-        {rows.map((p) => {
-          const ch = champs?.byKey[p.championKey];
-          const kda = (p.k + p.a) / Math.max(1, p.d);
-          const dmgPct = Math.max(4, Math.round((p.damage / maxDmg) * 100));
-          const spells = p.spells.map((id) => SPELL_BY_KEY[id]).filter(Boolean);
-          return (
-            <div key={p.participantId} className={cx('mdet-row', p.isMe && 'me')}>
-              <div className="row gap-s center-y" style={{ minWidth: 0 }}>
-                {ch && version ? (
-                  <img src={img.square(version, ch.id)} width={34} height={34} alt={ch.name} style={{ borderRadius: 7, flex: 'none' }} />
-                ) : (
-                  <span style={{ width: 34, height: 34, borderRadius: 7, background: 'var(--surface-3)', flex: 'none' }} />
-                )}
-                {spells.length > 0 && version && (
-                  <div className="bp-spells">
-                    {spells.slice(0, 2).map((sp) => (
-                      <img key={sp.id} src={img.spell(version, sp.id)} width={16} height={16} alt={sp.name} title={sp.name} />
-                    ))}
-                  </div>
-                )}
-                <div style={{ minWidth: 0 }}>
-                  <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {p.riotId} {p.isMe && <em className="tag" style={{ fontSize: 10, padding: '1px 5px' }}>Tú</em>}
-                  </strong>
-                  <small className="muted">
-                    {ch?.name ?? p.championKey} · Nv. {p.level}
-                  </small>
-                </div>
-              </div>
-              <div>
-                <strong className={kda >= 3 ? 'v-win' : undefined}>
-                  {p.k}/{p.d}/{p.a}
-                </strong>
-                <small className="muted" style={{ display: 'block' }}>
-                  {kda.toFixed(1)} KDA
-                </small>
-              </div>
-              <div>
-                <span>{p.damage.toLocaleString('es')}</span>
-                <div className={cx('mdet-dmg-bar', !isBlue && 'red')}>
-                  <i style={{ width: `${dmgPct}%` }} />
-                </div>
-              </div>
-              <div>
-                <strong>{p.cs}</strong>
-                <small className="muted" style={{ display: 'block' }}>
-                  {(p.cs / mins).toFixed(1)}/m
-                </small>
-              </div>
-              <div>
-                <strong>{p.vision}</strong>
-                <small className="muted" style={{ display: 'block' }}>
-                  {p.wardsPlaced}/{p.wardsKilled} w
-                </small>
-              </div>
-              <div className="mdet-items">
-                {p.items.map((id, i) =>
-                  id && version ? (
-                    <img key={`${id}-${i}`} src={img.item(version, id)} width={22} height={22} alt="" loading="lazy" />
-                  ) : (
-                    <i key={`e-${i}`} />
-                  ),
-                )}
-                {p.trinket > 0 && version && (
-                  <img src={img.item(version, p.trinket)} width={20} height={20} alt="" style={{ borderRadius: '50%' }} loading="lazy" />
-                )}
-              </div>
+
+        {tab === 'scoreboard' ? (
+          <>
+            <div className="mdet-row head">
+              <span>Jugador</span>
+              <span>KDA</span>
+              <span>Daño</span>
+              <span>CS / m</span>
+              <span>Visión</span>
+              <span>Objetos</span>
             </div>
-          );
-        })}
+            {rows.map((p) => {
+              const ch = champs?.byKey[p.championKey];
+              const kda = (p.k + p.a) / Math.max(1, p.d);
+              const dmgPct = Math.max(4, Math.round((p.damage / maxDmg) * 100));
+              const spells = p.spells.map((id) => SPELL_BY_KEY[id]).filter(Boolean);
+              return (
+                <div key={p.participantId} className={cx('mdet-row', p.isMe && 'me')}>
+                  <div className="row gap-s center-y" style={{ minWidth: 0 }}>
+                    {ch && version ? (
+                      <img src={img.square(version, ch.id)} width={34} height={34} alt={ch.name} style={{ borderRadius: 7, flex: 'none' }} />
+                    ) : (
+                      <span style={{ width: 34, height: 34, borderRadius: 7, background: 'var(--surface-3)', flex: 'none' }} />
+                    )}
+                    {spells.length > 0 && version && (
+                      <div className="bp-spells">
+                        {spells.slice(0, 2).map((sp) => (
+                          <img key={sp.id} src={img.spell(version, sp.id)} width={16} height={16} alt={sp.name} title={sp.name} />
+                        ))}
+                      </div>
+                    )}
+                    <div style={{ minWidth: 0 }}>
+                      <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {p.riotId} {p.isMe && <em className="tag" style={{ fontSize: 10, padding: '1px 5px' }}>Tú</em>}
+                      </strong>
+                      <small className="muted">
+                        {ch?.name ?? p.championKey} · Nv. {p.level}
+                      </small>
+                    </div>
+                  </div>
+                  <div>
+                    <strong className={kda >= 3 ? 'v-win' : undefined}>
+                      {p.k}/{p.d}/{p.a}
+                    </strong>
+                    <small className="muted" style={{ display: 'block' }}>
+                      {kda.toFixed(1)} KDA
+                    </small>
+                  </div>
+                  <div>
+                    <span>{p.damage.toLocaleString('es')}</span>
+                    <div className={cx('mdet-dmg-bar', !isBlue && 'red')}>
+                      <i style={{ width: `${dmgPct}%` }} />
+                    </div>
+                  </div>
+                  <div>
+                    <strong>{p.cs}</strong>
+                    <small className="muted" style={{ display: 'block' }}>
+                      {(p.cs / mins).toFixed(1)}/m
+                    </small>
+                  </div>
+                  <div>
+                    <strong>{p.vision}</strong>
+                    <small className="muted" style={{ display: 'block' }}>
+                      {p.wardsPlaced}/{p.wardsKilled} w
+                    </small>
+                  </div>
+                  <div className="mdet-items">
+                    {p.items.map((id, i) =>
+                      id && version ? (
+                        <img key={`${id}-${i}`} src={img.item(version, id)} width={22} height={22} alt="" loading="lazy" />
+                      ) : (
+                        <i key={`e-${i}`} />
+                      ),
+                    )}
+                    {p.trinket > 0 && version && (
+                      <img src={img.item(version, p.trinket)} width={20} height={20} alt="" style={{ borderRadius: '50%' }} loading="lazy" />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </>
+        ) : (
+          <>
+            <div className="mdet-row econ head">
+              <span>Jugador</span>
+              <span>Daño infligido</span>
+              <span>Daño recibido</span>
+              <span>Curación</span>
+              <span>Oro ganado</span>
+            </div>
+            {rows.map((p) => {
+              const ch = champs?.byKey[p.championKey];
+              return (
+                <div key={p.participantId} className={cx('mdet-row econ', p.isMe && 'me')}>
+                  <div className="row gap-s center-y" style={{ minWidth: 0 }}>
+                    {ch && version && <img src={img.square(version, ch.id)} width={28} height={28} alt={ch.name} style={{ borderRadius: 6, flex: 'none' }} />}
+                    <div style={{ minWidth: 0 }}>
+                      <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.riotId}</strong>
+                      <small className="muted">{ch?.name ?? p.championKey}</small>
+                    </div>
+                  </div>
+                  <div>
+                    <span>{p.damage.toLocaleString('es')}</span>
+                    <div className={cx('mdet-dmg-bar', !isBlue && 'red')}>
+                      <i style={{ width: `${Math.max(4, Math.round((p.damage / maxDmg) * 100))}%` }} />
+                    </div>
+                  </div>
+                  <div>
+                    <span>{p.damageTaken.toLocaleString('es')}</span>
+                    <div className="mdet-dmg-bar">
+                      <i style={{ width: `${Math.max(4, Math.round((p.damageTaken / maxTaken) * 100))}%` }} />
+                    </div>
+                  </div>
+                  <div>
+                    <span>{p.heal.toLocaleString('es')}</span>
+                    <div className="mdet-dmg-bar heal">
+                      <i style={{ width: `${Math.max(4, Math.round((p.heal / maxHeal) * 100))}%` }} />
+                    </div>
+                  </div>
+                  <div>
+                    <span>{p.gold.toLocaleString('es')}</span>
+                    <div className="mdet-dmg-bar gold">
+                      <i style={{ width: `${Math.max(4, Math.round((p.gold / maxGold) * 100))}%` }} />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </>
+        )}
       </section>
     );
   };
 
-  return (
+  const mySpells = (match.spells ?? []).map((id) => SPELL_BY_KEY[id]).filter(Boolean);
+  const content = (
     <div className="mdet-backdrop" role="dialog" aria-modal="true" aria-label="Detalles de la partida" onClick={onClose}>
       <div className="mdet-dialog" onClick={(e) => e.stopPropagation()}>
         <header className="mdet-head">
@@ -167,16 +231,28 @@ export function MatchDetailModal({
             <span className="muted">· {fmtDur(match.durationSec)}</span>
             <span className="muted">· {new Date(match.at).toLocaleString('es')}</span>
           </div>
-          <Btn small onClick={onClose}>
-            Cerrar ✕
-          </Btn>
+          <div className="row gap-s center-y wrap">
+            {detail && (
+              <Segmented
+                value={tab}
+                onChange={setTab}
+                options={[
+                  { value: 'scoreboard', label: 'Marcador 5v5' },
+                  { value: 'econ', label: 'Daño y Economía' },
+                ]}
+              />
+            )}
+            <Btn small onClick={onClose}>
+              Cerrar ✕
+            </Btn>
+          </div>
         </header>
 
         <div className="mdet-body">
           {loading && (
             <div className="loading-panel compact" role="status">
               <span className="btn-spin" aria-hidden="true" />
-              <span>Cargando los 10 jugadores, daño, visión y objetivos de la partida…</span>
+              <span>Cargando los 10 jugadores, daño, curación, visión y objetivos de la partida…</span>
             </div>
           )}
 
@@ -185,6 +261,24 @@ export function MatchDetailModal({
               <div className="notice warn">{error}</div>
               <section className="bp-card">
                 <div className="blitz-sec-label">Resumen guardado de tu actuación</div>
+                <div className="row gap wrap center-y">
+                  {mySpells.length > 0 && version && (
+                    <div className="row gap-s">
+                      {mySpells.slice(0, 2).map((sp) => (
+                        <img key={sp.id} src={img.spell(version, sp.id)} width={26} height={26} alt={sp.name} style={{ borderRadius: 6 }} />
+                      ))}
+                    </div>
+                  )}
+                  <div className="mdet-items">
+                    {match.items.slice(0, 7).map((id, i) =>
+                      id && version ? (
+                        <img key={`${id}-${i}`} src={img.item(version, id)} width={28} height={28} alt="" />
+                      ) : (
+                        <i key={`e-${i}`} style={{ width: 28, height: 28 }} />
+                      ),
+                    )}
+                  </div>
+                </div>
                 <div className="bp-match-metrics">
                   <div>
                     <strong>
@@ -195,6 +289,10 @@ export function MatchDetailModal({
                   <div>
                     <strong>{match.damage.toLocaleString('es')}</strong>
                     <small>Daño a campeones</small>
+                  </div>
+                  <div>
+                    <strong>{Math.round(match.damage / Math.max(1, match.durationSec / 60)).toLocaleString('es')}</strong>
+                    <small>DPM</small>
                   </div>
                   <div>
                     <strong>{match.gold.toLocaleString('es')}</strong>
@@ -225,4 +323,6 @@ export function MatchDetailModal({
       </div>
     </div>
   );
+
+  return createPortal(content, document.body);
 }

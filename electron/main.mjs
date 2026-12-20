@@ -349,11 +349,14 @@ function createTray() {
 }
 
 function createWindow() {
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
+  const initW = Math.max(1180, Math.min(1440, workArea.width - 24));
+  const initH = Math.max(700, Math.min(900, workArea.height - 24));
   win = new BrowserWindow({
-    width: 1360,
-    height: 860,
-    minWidth: 900,
-    minHeight: 600,
+    width: initW,
+    height: initH,
+    minWidth: 960,
+    minHeight: 620,
     title: 'Nexo Arena',
     icon: resolveAppIcon(),
     backgroundColor: '#0c0d0f',
