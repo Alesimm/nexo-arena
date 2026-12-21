@@ -1621,3 +1621,32 @@ html[data-font='lg'] body { font-size: calc(15.5px * var(--ui-scale, 0.96)); }
 }
 /* Las animaciones se controlan desde Ajustes → Apariencia (`html[data-motion='off']`) para que
    Windows con «reducir animaciones» no congele el splash, el spinner ni las transiciones. */
+
+/* ── Tracker propio (Paso 6) ── */
+.trk-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.trk-session { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 14px; margin: 14px 0; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
+.trk-form { display: flex; gap: 4px; align-items: center; }
+.trk-form i { font-style: normal; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; font-size: 11px; font-weight: 800; }
+.trk-form i.win { background: rgba(52, 211, 153, .16); color: #34d399; border: 1px solid rgba(52, 211, 153, .35); }
+.trk-form i.loss { background: rgba(248, 113, 113, .16); color: #f87171; border: 1px solid rgba(248, 113, 113, .35); }
+.trk-chart-wrap { display: flex; flex-direction: column; gap: 6px; }
+.trk-chart { width: 100%; height: auto; max-height: 220px; display: block; }
+.trk-chart-legend { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); padding: 0 8px; }
+.trk-chart-empty { padding: 36px 16px; text-align: center; }
+.trk-list { display: flex; flex-direction: column; gap: 10px; }
+.trk-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.trk-champ-img { border-radius: 6px; border: 1px solid var(--border-strong); flex: none; }
+.trk-champ-fallback { width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; font-size: 10px; font-weight: 700; background: var(--surface-2); border: 1px solid var(--border); }
+.trk-bar-col { width: 120px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; flex: none; }
+.trk-bar { width: 100%; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, .07); overflow: hidden; }
+.trk-bar i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.trk-bar i.good { background: #34d399; }
+.trk-bar i.bad { background: #f87171; }
+.trk-wr { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.trk-wr.good { color: #34d399; }
+.trk-wr.bad { color: #f87171; }
+.trk-sep { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
+.trk-res { display: inline-flex; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+.trk-res.win { background: rgba(52, 211, 153, .14); color: #34d399; }
+.trk-res.loss { background: rgba(248, 113, 113, .14); color: #f87171; }
+.block { display: block; }
