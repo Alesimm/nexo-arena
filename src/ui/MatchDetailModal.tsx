@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { fetchLcuMatchDetail, type LcuMatchDetail, type LcuMatchItem } from '../bridge/client';
 import { img, type ChampData } from '../data/ddragon';
@@ -16,23 +16,30 @@ export function MatchDetailModal({
   queueLabel,
   champs,
   onClose,
+  loadDetail,
+  focusLabel = 'Tú',
 }: {
   match: LcuMatchItem;
   queueLabel: string;
   champs: ChampData | null;
   onClose: () => void;
+  loadDetail?: () => Promise<LcuMatchDetail>;
+  focusLabel?: string;
 }) {
   const [detail, setDetail] = useState<LcuMatchDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<'scoreboard' | 'econ'>('scoreboard');
   const version = champs?.version ?? null;
+  const loadRef = useRef(loadDetail);
+  loadRef.current = loadDetail;
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setError(null);
-    fetchLcuMatchDetail(match.id)
+    const fetcher = loadRef.current ?? (() => fetchLcuMatchDetail(match.id));
+    fetcher()
       .then((d) => alive && setDetail(d))
       .catch((e: Error) => alive && setError(e.message))
       .finally(() => alive && setLoading(false));
@@ -116,7 +123,7 @@ export function MatchDetailModal({
                     )}
                     <div style={{ minWidth: 0 }}>
                       <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {p.riotId} {p.isMe && <em className="tag" style={{ fontSize: 10, padding: '1px 5px' }}>Tú</em>}
+                        {p.riotId} {p.isMe && <em className="tag" style={{ fontSize: 10, padding: '1px 5px' }}>{focusLabel}</em>}
                       </strong>
                       <small className="muted">
                         {ch?.name ?? p.championKey} · Nv. {p.level}

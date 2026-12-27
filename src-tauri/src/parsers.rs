@@ -1503,6 +1503,279 @@ pub fn match_on_screen_augments(ocr_lines: &[OcrLine], augments: &[Value]) -> Op
     Some(json!({ "avgCy": avg_cy, "cards": cards }))
 }
 
+fn game_type_to_queue_id(gt: &str) -> u64 {
+    match gt.to_uppercase().as_str() {
+        "SOLORANKED" => 420,
+        "FLEXRANKED" => 440,
+        "ARAM" | "ARAM_MAYHEM" | "KIWI" => 450,
+        "NORMAL" | "QUICKPLAY" => 400,
+        "ARENA" | "CHERRY" => 1700,
+        "URF" | "ARURF" => 900,
+        _ => 400,
+    }
+}
+
+fn iso_to_epoch_ms(iso: &str) -> u64 {
+    // Parse basic ISO-8601 "YYYY-MM-DDTHH:MM:SS(+HH:MM|-HH:MM|Z)" into Unix ms without extra crates.
+    let s = iso.trim();
+    if s.len() < 19 {
+        return 0;
+    }
+    let y = s[0..4].parse::<i64>().unwrap_or(1970);
+    let mo = s[5..7].parse::<u32>().unwrap_or(1);
+    let d = s[8..10].parse::<u32>().unwrap_or(1);
+    let h = s[11..13].parse::<i64>().unwrap_or(0);
+    let mi = s[14..16].parse::<i64>().unwrap_or(0);
+    let se = s[17..19].parse::<i64>().unwrap_or(0);
+
+    // Howard Hinnant civil-from-days inverse
+    let y_adj = y - if mo <= 2 { 1 } else { 0 };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = (y_adj - era * 400) as u64;
+    let m_adj = if mo > 2 { mo - 3 } else { mo + 9 } as u64;
+    let doy = (153 * m_adj + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    let mut secs = days * 86_400 + h * 3_600 + mi * 60 + se;
+
+    let rest = &s[19..];
+    if let Some(pos) = rest.find(['+', '-']) {
+        let sign = if &rest[pos..pos + 1] == "+" { 1i64 } else { -1i64 };
+        let tz = &rest[pos + 1..];
+        if tz.len() >= 5 {
+            let tzh = tz[0..2].parse::<i64>().unwrap_or(0);
+            let tzm = tz[3..5].parse::<i64>().unwrap_or(0);
+            secs -= sign * (tzh * 3_600 + tzm * 60);
+        }
+    }
+    (secs.max(0) as u64) * 1000
+}
+
+pub fn parse_opgg_summoner_matches(text: &str) -> Vec<Value> {
+    let Some(idx) = text.find("LolListSummonerMatches(") else {
+        return vec![];
+    };
+    let body = &text[idx..];
+    let rx = Regex::new(
+        r#"GameHistory\("([^"]+)","([^"]+)","([^"]*)","([^"]*)",(\d+),(?:AverageTierInfo\((?:"([^"]*)"|null),(\d+|null)\)|null),\[Participant\(Summoner\("([^"]*)","([^"]*)"\),(\d+),"(BLUE|RED)","([^"]*)",\[([0-9,\s]*)\],(?:Rune\((\d+|null),(\d+|null)\)|null),\[([0-9,\s]*)\],Stats\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),"(WIN|LOSE|UNKNOWN)",([0-9.]+|null),(\d+|null)\)"#,
+    )
+    .unwrap();
+
+    rx.captures_iter(body)
+        .map(|c| {
+            let id = &c[1];
+            let created_at = &c[2];
+            let game_map = &c[3];
+            let game_type = &c[4];
+            let dur = c[5].parse::<u64>().unwrap_or(0);
+            let avg_tier = c.get(6).map(|m| m.as_str()).filter(|s| !s.is_empty());
+            let avg_div = c.get(7).and_then(|m| m.as_str().parse::<u64>().ok()).map(|n| match n {
+                1 => "I",
+                2 => "II",
+                3 => "III",
+                4 => "IV",
+                _ => "",
+            });
+            let champ_id = c[10].parse::<u64>().unwrap_or(0);
+            let team = &c[11];
+            let position = &c[12];
+            let items: Vec<u64> = parse_csv_nums(&c[13]);
+            let primary_rune = c.get(14).and_then(|m| m.as_str().parse::<u64>().ok());
+            let secondary_style = c.get(15).and_then(|m| m.as_str().parse::<u64>().ok());
+            let spells: Vec<u64> = parse_csv_nums(&c[16]);
+            let level = c[17].parse::<u64>().unwrap_or(1);
+            let dmg_taken = c[18].parse::<u64>().unwrap_or(0);
+            let dmg_dealt = c[19].parse::<u64>().unwrap_or(0);
+            let wards = c[20].parse::<u64>().unwrap_or(0);
+            let k = c[21].parse::<u64>().unwrap_or(0);
+            let d = c[22].parse::<u64>().unwrap_or(0);
+            let a = c[23].parse::<u64>().unwrap_or(0);
+            let multi_kill = c[24].parse::<u64>().unwrap_or(0);
+            let cs = c[25].parse::<u64>().unwrap_or(0) + c[26].parse::<u64>().unwrap_or(0);
+            let gold = c[27].parse::<u64>().unwrap_or(0);
+            let heal = c[28].parse::<u64>().unwrap_or(0);
+            let win = &c[29] == "WIN";
+            let op_score = c[30].parse::<f64>().ok();
+            let op_rank = c[31].parse::<u64>().ok();
+            let queue_id = game_type_to_queue_id(game_type);
+            let mode = if game_map.to_uppercase().contains("HOWLING") || game_type.to_uppercase().contains("ARAM") {
+                "ARAM"
+            } else {
+                "CLASSIC"
+            };
+            json!({
+                "id": id,
+                "createdAt": created_at,
+                "at": iso_to_epoch_ms(created_at),
+                "durationSec": dur,
+                "queueId": queue_id,
+                "gameType": game_type,
+                "mode": mode,
+                "avgTier": avg_tier,
+                "avgRank": avg_div,
+                "championKey": champ_id.to_string(),
+                "team": if team == "RED" { 200 } else { 100 },
+                "position": position,
+                "win": win,
+                "k": k,
+                "d": d,
+                "a": a,
+                "cs": cs,
+                "gold": gold,
+                "damage": dmg_dealt,
+                "damageTaken": dmg_taken,
+                "heal": heal,
+                "level": level,
+                "vision": wards,
+                "multiKill": multi_kill,
+                "spells": spells,
+                "primaryRune": primary_rune,
+                "secondaryStyle": secondary_style,
+                "items": items,
+                "opScore": op_score,
+                "opScoreRank": op_rank,
+            })
+        })
+        .collect()
+}
+
+pub fn parse_opgg_game_detail(text: &str, game_id: &str) -> Option<Value> {
+    let idx = text.find("LolGetSummonerGameDetail(")?;
+    let body = &text[idx..];
+    let head_rx = Regex::new(r#"GameDetail\("([^"]+)","([^"]*)","([^"]*)",(\d+),\["#).unwrap();
+    let head = head_rx.captures(body)?;
+    let created_at = &head[1];
+    let game_map = &head[2];
+    let game_type = &head[3];
+    let dur = head[4].parse::<u64>().unwrap_or(0);
+
+    let team_rx = Regex::new(r#"Team\("(BLUE|RED)",GameStat\((true|false),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\),\[([0-9,\s]*)\],\["#).unwrap();
+    let part_rx = Regex::new(
+        r#"Participant\((true|false),Summoner\("([^"]*)","([^"]*)"\),(\d+),"[^"]*","(BLUE|RED)","([^"]*)",\[([0-9,\s]*)\],\[([0-9,\s]*)\],Stats\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),"(WIN|LOSE|UNKNOWN)",([0-9.]+|null),(\d+|null)\)\)"#,
+    )
+    .unwrap();
+
+    let mut players = Vec::new();
+    for (pi, c) in part_rx.captures_iter(body).enumerate() {
+        let is_me = &c[1] == "true";
+        let gn = &c[2];
+        let tl = &c[3];
+        let rid = riot_id_of(Some(gn), Some(tl));
+        let champ_key = &c[4];
+        let tid = if &c[5] == "RED" { 200u64 } else { 100u64 };
+        let role = &c[6];
+        let raw_items = parse_csv_nums(&c[7]);
+        let mut items = vec![0u64; 6];
+        let mut trinket = 0u64;
+        for (i, &it) in raw_items.iter().enumerate() {
+            if i < 6 {
+                items[i] = it;
+            } else {
+                trinket = it;
+            }
+        }
+        let spells = parse_csv_nums(&c[8]);
+        let level = c[9].parse::<u64>().unwrap_or(1);
+        let dmg_taken = c[10].parse::<u64>().unwrap_or(0);
+        let dmg = c[11].parse::<u64>().unwrap_or(0);
+        let pink = c[12].parse::<u64>().unwrap_or(0);
+        let wards = c[13].parse::<u64>().unwrap_or(0);
+        let k = c[14].parse::<u64>().unwrap_or(0);
+        let d = c[15].parse::<u64>().unwrap_or(0);
+        let a = c[16].parse::<u64>().unwrap_or(0);
+        let multi = c[17].parse::<u64>().unwrap_or(0);
+        let cs = c[19].parse::<u64>().unwrap_or(0) + c[20].parse::<u64>().unwrap_or(0);
+        let gold = c[21].parse::<u64>().unwrap_or(0);
+        let heal = c[22].parse::<u64>().unwrap_or(0);
+        let win = &c[23] == "WIN";
+        let op_score = c[24].parse::<f64>().ok();
+        let op_rank = c[25].parse::<u64>().ok();
+
+        players.push(json!({
+            "participantId": (pi + 1) as u64,
+            "teamId": tid,
+            "riotId": rid,
+            "isMe": is_me,
+            "championKey": champ_key,
+            "level": level,
+            "role": role,
+            "win": win,
+            "k": k,
+            "d": d,
+            "a": a,
+            "cs": cs,
+            "gold": gold,
+            "damage": dmg,
+            "damageTaken": dmg_taken,
+            "heal": heal,
+            "vision": wards,
+            "wardsPlaced": wards,
+            "wardsKilled": pink,
+            "firstBlood": false,
+            "multiKill": multi,
+            "spells": spells,
+            "primaryRune": Value::Null,
+            "secondaryStyle": Value::Null,
+            "items": items,
+            "trinket": trinket,
+            "opScore": op_score,
+            "opScoreRank": op_rank,
+        }));
+    }
+
+    let make_team = |key: &str, tid: u64| -> Value {
+        let cap = team_rx.captures_iter(body).find(|c| &c[1] == key);
+        let ps: Vec<&Value> = players.iter().filter(|p| p["teamId"].as_u64() == Some(tid)).collect();
+        if let Some(c) = cap {
+            let bans: Vec<String> = parse_csv_nums(&c[10]).into_iter().map(|n| n.to_string()).collect();
+            json!({
+                "teamId": tid,
+                "win": &c[2] == "true",
+                "kills": c[3].parse::<u64>().unwrap_or(0),
+                "deaths": ps.iter().map(|p| p["d"].as_u64().unwrap_or(0)).sum::<u64>(),
+                "assists": ps.iter().map(|p| p["a"].as_u64().unwrap_or(0)).sum::<u64>(),
+                "gold": c[9].parse::<u64>().unwrap_or(0),
+                "towers": c[8].parse::<u64>().unwrap_or(0),
+                "inhibs": c[4].parse::<u64>().unwrap_or(0),
+                "dragons": c[6].parse::<u64>().unwrap_or(0),
+                "barons": c[7].parse::<u64>().unwrap_or(0),
+                "heralds": c[5].parse::<u64>().unwrap_or(0),
+                "bans": bans,
+            })
+        } else {
+            json!({
+                "teamId": tid,
+                "win": ps.iter().any(|p| p["win"].as_bool().unwrap_or(false)),
+                "kills": ps.iter().map(|p| p["k"].as_u64().unwrap_or(0)).sum::<u64>(),
+                "deaths": ps.iter().map(|p| p["d"].as_u64().unwrap_or(0)).sum::<u64>(),
+                "assists": ps.iter().map(|p| p["a"].as_u64().unwrap_or(0)).sum::<u64>(),
+                "gold": ps.iter().map(|p| p["gold"].as_u64().unwrap_or(0)).sum::<u64>(),
+                "towers": 0, "inhibs": 0, "dragons": 0, "barons": 0, "heralds": 0, "bans": [],
+            })
+        }
+    };
+
+    let queue_id = game_type_to_queue_id(game_type);
+    let mode = if game_map.to_uppercase().contains("HOWLING") || game_type.to_uppercase().contains("ARAM") {
+        "ARAM"
+    } else {
+        "CLASSIC"
+    };
+
+    Some(json!({
+        "id": game_id,
+        "at": iso_to_epoch_ms(created_at),
+        "durationSec": dur,
+        "queueId": queue_id,
+        "mode": mode,
+        "players": players,
+        "teams": {
+            "blue": make_team("BLUE", 100),
+            "red": make_team("RED", 200),
+        },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1589,5 +1862,17 @@ mod tests {
         let prof = parse_opgg_summoner_profile(r#"LolGetSummonerProfile(Summoner("https://img.png",210,[LeagueStat("SOLORANKED",TierInfo("DIAMOND",1,75),448,371,true)]),[ChampionStat(777,63,31,32,400,250,350,14301)])"#, Some("777")).expect("prof");
         assert_eq!(prof["solo"]["tier"], json!("DIAMOND"));
         assert_eq!(prof["champStats"]["play"], json!(63));
+
+        let m_txt = r#"LolListSummonerMatches(Data([GameHistory("abc=","2026-12-27T07:16:24+09:00","SUMMONERS_RIFT","FLEXRANKED",1165,AverageTierInfo("MASTER",1),[Participant(Summoner("Hugo","Maria"),222,"BLUE","ADC",[1086,3032,3144],Rune(8008,8300),[21,4],Stats(10,15993,9845,3,2,11,6,1,104,0,6948,1002,"LOSE",3.11,9))])]))"#;
+        let ms = parse_opgg_summoner_matches(m_txt);
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0]["championKey"], json!("222"));
+        assert_eq!(ms[0]["queueId"], json!(440));
+        assert_eq!(ms[0]["opScore"], json!(3.11));
+
+        let d_txt = r#"LolGetSummonerGameDetail(Data(GameDetail("2026-12-27T07:16:24+09:00","SUMMONERS_RIFT","FLEXRANKED",1165,[Team("BLUE",GameStat(false,15,0,0,0,0,1,35310),[54,60],[Participant(true,Summoner("Hugo","Maria"),222,"Jinx","BLUE","ADC",[1086,3032],[21,4],Stats(10,15993,9845,0,3,2,11,6,1,0,104,0,6948,1002,"LOSE",3.11,9))])])))"#;
+        let det = parse_opgg_game_detail(d_txt, "abc=").expect("opgg detail");
+        assert_eq!(det["players"][0]["isMe"], json!(true));
+        assert_eq!(det["teams"]["blue"]["kills"], json!(15));
     }
 }

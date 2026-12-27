@@ -513,6 +513,55 @@ export async function fetchLcuMatchDetail(gameId: string): Promise<LcuMatchDetai
   return body;
 }
 
+export interface TrackerMatchItem extends LcuMatchItem {
+  createdAt: string;
+  gameType: string;
+  avgTier?: string | null;
+  avgRank?: string | null;
+  team?: number;
+  position?: string;
+  damageTaken?: number;
+  heal?: number;
+  level?: number;
+  opScore?: number | null;
+  opScoreRank?: number | null;
+}
+
+export interface TrackerSummonerData {
+  source: 'opgg';
+  riotId: string;
+  region: string;
+  level: number | null;
+  profileImageUrl: string | null;
+  solo: RiotRankInfo | null;
+  flex: RiotRankInfo | null;
+  topChamps: { championKey: string; play: number; win: number; winRate: number }[];
+  totalSeasonGames: number;
+  matches: TrackerMatchItem[];
+  fetchedAt: number;
+}
+
+export async function fetchTrackerSummoner(riotId: string, region: string, refresh = false): Promise<TrackerSummonerData> {
+  const q = `riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}${refresh ? '&refresh=1' : ''}`;
+  const res = await apiFetch(`/bridge/tracker/summoner?${q}`, { cache: 'no-store' });
+  const body = (await res.json().catch(() => null)) as (TrackerSummonerData & { error?: string }) | null;
+  if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo buscar este jugador.');
+  return body;
+}
+
+export async function fetchTrackerMatchDetail(
+  gameId: string,
+  createdAt: string,
+  region: string,
+  focusRiotId?: string,
+): Promise<LcuMatchDetail> {
+  const q = `gameId=${encodeURIComponent(gameId)}&createdAt=${encodeURIComponent(createdAt)}&region=${encodeURIComponent(region)}${focusRiotId ? `&focusRiotId=${encodeURIComponent(focusRiotId)}` : ''}`;
+  const res = await apiFetch(`/bridge/tracker/match?${q}`, { cache: 'no-store' });
+  const body = (await res.json().catch(() => null)) as (LcuMatchDetail & { error?: string }) | null;
+  if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo cargar el detalle de la partida.');
+  return body;
+}
+
 export interface ScoutChampStats {
   championKey: string;
   play: number;

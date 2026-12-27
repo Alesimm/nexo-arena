@@ -2,8 +2,8 @@ use crate::demo::{demo_clock, demo_game};
 use crate::parsers::{
     estimate_unranked_augment, norm_aug, num_u64, parse_champ_select, parse_eog, parse_history, parse_lcu_match_detail,
     parse_lcu_match_list, parse_lcu_ranked, parse_live, parse_lobby, parse_opgg_analysis, parse_opgg_aram_augments,
-    parse_opgg_leaderboard, parse_opgg_pro_match, parse_opgg_summoner_profile, parse_opgg_synergies, parse_opgg_tier_list,
-    resolve_queue_name, riot_id_of,
+    parse_opgg_game_detail, parse_opgg_leaderboard, parse_opgg_pro_match, parse_opgg_summoner_matches,
+    parse_opgg_summoner_profile, parse_opgg_synergies, parse_opgg_tier_list, resolve_queue_name, riot_id_of,
 };
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -216,7 +216,7 @@ impl BridgeEngine {
             .unwrap_or_else(|_| reqwest::Client::new());
         let public_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))
-            .user_agent("VeyraLoL/1.0.0")
+            .user_agent("VeyraLoL/1.0.1")
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -651,7 +651,7 @@ impl BridgeEngine {
             if !obj.contains_key("lang") {
                 obj.insert("lang".into(), json!("es_ES"));
             }
-            obj.insert("client_app".into(), json!("VeyraLoL/1.0.0"));
+            obj.insert("client_app".into(), json!("VeyraLoL/1.0.1"));
         }
         let body = json!({
             "jsonrpc": "2.0",
@@ -1427,6 +1427,118 @@ impl BridgeEngine {
                 Err(_) => (500, json!({ "error": "No se pudo guardar la clave en este equipo." })),
             };
         }
+        if pathname == "/bridge/tracker/summoner" {
+            let riot_id = params.get("riotId").map(|s| s.trim()).unwrap_or("");
+            let region = params.get("region").map(|s| s.trim()).filter(|r| routing_for(r).is_some()).unwrap_or("LAS");
+            let refresh = params.get("refresh").map(|s| s == "1").unwrap_or(false);
+            let Some(hash) = riot_id.rfind('#').filter(|&h| h > 0 && h + 1 < riot_id.len()) else {
+                return (400, json!({ "error": "Escribe el Riot ID completo con formato Nombre#TAG (ej. Jugador#LAS)." }));
+            };
+            let gn = riot_id[..hash].trim();
+            let tl = riot_id[hash + 1..].trim();
+            let ckey = format!("trk:{region}:{}", riot_id.to_lowercase());
+            if !refresh {
+                let hit = { self.inner.lock().unwrap().scout_cache.get(&ckey).filter(|e| e.at.elapsed() < Duration::from_secs(300)).map(|e| e.data.clone()) };
+                if let Some(v) = hit {
+                    return (200, v);
+                }
+            }
+            let prof_fut = self.opgg_mcp_call("lol_get_summoner_profile", json!({
+                "game_name": gn,
+                "tag_line": tl,
+                "region": region,
+                "desired_output_fields": [
+                    "data.summoner.level",
+                    "data.summoner.profile_image_url",
+                    "data.summoner.league_stats[].{game_type,win,lose,is_hot_streak,tier_info.{tier,division,lp}}",
+                    "data.summoner.most_champions.champion_stats[].{id,play,win,lose,kill,death,assist,minion_kill}"
+                ]
+            }));
+            let matches_fut = self.opgg_mcp_call("lol_list_summoner_matches", json!({
+                "game_name": gn,
+                "tag_line": tl,
+                "region": region,
+                "limit": 20,
+                "desired_output_fields": [
+                    "data.game_history[].{created_at,game_type,game_map,game_length_second,average_tier_info.{tier,division},participants[].{champion_id,position,team_key,items[],spells[],summoner.{game_name,tagline},rune.{primary_rune_id,secondary_page_id},stats.{result,kill,death,assist,minion_kill,neutral_minion_kill,gold_earned,total_damage_dealt_to_champions,total_damage_taken,total_heal,champion_level,ward_place,op_score,op_score_rank,largest_multi_kill}}}"
+                ]
+            }));
+            let (prof_txt, matches_txt) = tokio::join!(prof_fut, matches_fut);
+            let prof = prof_txt.as_deref().and_then(|t| parse_opgg_summoner_profile(t, None));
+            let matches = matches_txt.as_deref().map(parse_opgg_summoner_matches).unwrap_or_default();
+            if prof.is_none() && matches.is_empty() {
+                return (404, json!({ "error": format!("No se encontró a {riot_id} en {region}. Revisa el nombre, TAG y región.") }));
+            }
+            let p = prof.unwrap_or_else(|| json!({ "profileImageUrl": null, "level": null, "solo": null, "flex": null, "topChamps": [], "totalSeasonGames": 0 }));
+            let payload = json!({
+                "source": "opgg",
+                "riotId": format!("{gn}#{tl}"),
+                "region": region,
+                "level": p["level"],
+                "profileImageUrl": p["profileImageUrl"],
+                "solo": p["solo"],
+                "flex": p["flex"],
+                "topChamps": p["topChamps"],
+                "totalSeasonGames": p["totalSeasonGames"],
+                "matches": matches,
+                "fetchedAt": now_ms(),
+            });
+            {
+                let mut g = self.inner.lock().unwrap();
+                if g.scout_cache.len() >= 200 {
+                    if let Some(k) = g.scout_cache.keys().next().cloned() {
+                        g.scout_cache.remove(&k);
+                    }
+                }
+                g.scout_cache.insert(ckey, CacheEntry { at: Instant::now(), data: payload.clone() });
+            }
+            return (200, payload);
+        }
+        if pathname == "/bridge/tracker/match" {
+            let gid = params.get("gameId").map(|s| s.trim()).unwrap_or("");
+            let created_at = params.get("createdAt").map(|s| s.trim()).unwrap_or("");
+            let region = params.get("region").map(|s| s.trim()).filter(|r| routing_for(r).is_some()).unwrap_or("LAS");
+            let focus = params.get("focusRiotId").map(|s| s.trim()).unwrap_or("");
+            if gid.is_empty() || created_at.is_empty() {
+                return (400, json!({ "error": "Faltan datos de la partida para cargar el detalle." }));
+            }
+            let ckey = format!("trkm:{region}:{gid}:{focus}");
+            let hit = { self.inner.lock().unwrap().build_cache.get(&ckey).filter(|e| e.at.elapsed() < Duration::from_secs(1800)).map(|e| e.data.clone()) };
+            if let Some(v) = hit {
+                return (200, v);
+            }
+            let mut args = json!({
+                "region": region,
+                "game_id": gid,
+                "created_at": created_at,
+                "desired_output_fields": [
+                    "data.game_detail.{created_at,game_length_second,game_map,game_type}",
+                    "data.game_detail.teams[].{key,banned_champions[],game_stat.{baron_kill,champion_kill,dragon_kill,gold_earned,inhibitor_kill,is_win,rift_herald_kill,tower_kill}}",
+                    "data.game_detail.teams[].participants[].{champion_id,is_target,items[],position,spells[],team_key}",
+                    "data.game_detail.teams[].participants[].summoner.{game_name,tagline}",
+                    "data.game_detail.teams[].participants[].stats.{assist,champion_level,death,gold_earned,kill,minion_kill,neutral_minion_kill,result,total_damage_dealt_to_champions,total_damage_taken,total_heal,ward_place,vision_wards_bought_in_game}"
+                ]
+            });
+            if focus.contains('#') {
+                args["focus_riot_id"] = json!(focus);
+            }
+            let Some(txt) = self.opgg_mcp_call("lol_get_summoner_game_detail", args).await else {
+                return (502, json!({ "error": "No se pudo consultar el detalle de esta partida." }));
+            };
+            let Some(detail) = parse_opgg_game_detail(&txt, gid) else {
+                return (404, json!({ "error": "Detalle de partida no disponible." }));
+            };
+            {
+                let mut g = self.inner.lock().unwrap();
+                if g.build_cache.len() >= 180 {
+                    if let Some(k) = g.build_cache.keys().next().cloned() {
+                        g.build_cache.remove(&k);
+                    }
+                }
+                g.build_cache.insert(ckey, CacheEntry { at: Instant::now(), data: detail.clone() });
+            }
+            return (200, detail);
+        }
         if pathname == "/bridge/riot/profile" {
             return (412, json!({ "error": "No hay clave de API de Riot configurada." }));
         }
@@ -1471,9 +1583,24 @@ mod tests {
         let augs = aug["augments"].as_array().expect("augments");
         assert!(augs.len() >= 130, "expected >= 130 augments, got {}", augs.len());
 
-        let up = Arc::new(Mutex::new(UpdateState::new("1.0.0".into())));
+        let up = Arc::new(Mutex::new(UpdateState::new("1.0.1".into())));
         let up_res = check_for_updates(up, eng.public_client.clone(), true).await;
         assert!(up_res.error.is_none(), "unexpected updater error: {:?}", up_res.error);
         assert!(up_res.status == "up-to-date" || up_res.status == "available", "unexpected status: {}", up_res.status);
+
+        let (st_trk, trk) = eng.handle_request("GET", "/bridge/tracker/summoner", "riotId=Hugo+Pe%C3%B1a%23Maria&region=EUW", None).await;
+        assert_eq!(st_trk, 200);
+        let t_matches = trk["matches"].as_array().expect("tracker matches");
+        assert!(!t_matches.is_empty(), "expected matches for Hugo Peña#Maria");
+        let gid = t_matches[0]["id"].as_str().unwrap();
+        let cat = t_matches[0]["createdAt"].as_str().unwrap();
+        let q = format!(
+            "gameId={}&createdAt={}&region=EUW&focusRiotId=Hugo+Pe%C3%B1a%23Maria",
+            url::form_urlencoded::byte_serialize(gid.as_bytes()).collect::<String>(),
+            url::form_urlencoded::byte_serialize(cat.as_bytes()).collect::<String>(),
+        );
+        let (st_det, det) = eng.handle_request("GET", "/bridge/tracker/match", &q, None).await;
+        assert_eq!(st_det, 200);
+        assert_eq!(det["players"].as_array().map(|a| a.len()), Some(10));
     }
 }

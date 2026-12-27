@@ -136,8 +136,10 @@ fn ensure_overlay_window(app: &AppHandle, label: &str, title: &str, hash: &str, 
     if let Some(win) = app.get_webview_window(label) {
         return Some(win);
     }
-    let url = WebviewUrl::App(format!("index.html{hash}").into());
+    let url = WebviewUrl::App("index.html".into());
+    let init_js = format!("location.hash = {};", serde_json::to_string(hash).unwrap_or_else(|_| "\"#/\"".into()));
     let mut b = WebviewWindowBuilder::new(app, label, url)
+        .initialization_script(&init_js)
         .title(title)
         .inner_size(w, h)
         .decorations(false)
