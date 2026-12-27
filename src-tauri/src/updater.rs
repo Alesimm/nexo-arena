@@ -341,7 +341,7 @@ pub fn install_downloaded_update(state_lock: &Arc<Mutex<UpdateState>>) -> bool {
 
         let cmd_str = if is_nsis && !current_exe.is_empty() {
             format!(
-                "ping 127.0.0.1 -n 2 > nul & \"{exe_path}\" /UPDATE /S & start \"\" \"{current_exe}\" & del /f /q \"{exe_path}\""
+                "ping 127.0.0.1 -n 3 > nul & start \"\" /wait \"{exe_path}\" /S & start \"\" \"{current_exe}\" & del /f /q \"{exe_path}\""
             )
         } else {
             format!("ping 127.0.0.1 -n 2 > nul & start \"\" \"{exe_path}\"")

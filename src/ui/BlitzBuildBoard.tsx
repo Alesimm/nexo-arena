@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { fetchOpggBuild, type OpggBuildData } from '../bridge/client';
+import {
+  fetchLaneMatchup,
+  fetchOpggBuild,
+  importItemsToLcu,
+  importRunesToLcu,
+  importSpellsToLcu,
+  useBridge,
+  type LaneMatchupGuide,
+  type OpggBuildData,
+} from '../bridge/client';
 import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, teamComposition, type BuildPlan, type BuildVariant } from '../core/builds';
 import { img, loadAbilities, useChampions, type Champ, type ChampAbility } from '../data/ddragon';
 import { RUNE_ICON, SPELL_BY_KEY, useMetaData, type MetaItem } from '../data/meta';
@@ -36,6 +45,7 @@ export function BlitzBuildBoard({
   currentCs,
   compact = false,
   headerRight,
+  onSelectCounter,
 }: {
   champ: Champ;
   enemyChamps?: Champ[];
@@ -48,15 +58,39 @@ export function BlitzBuildBoard({
   currentCs?: number;
   compact?: boolean;
   headerRight?: ReactNode;
+  onSelectCounter?: (champ: Champ) => void;
 }) {
   const { data: champs } = useChampions();
   const { data: meta, error } = useMetaData(champs?.version ?? null);
+  const bridge = useBridge();
   const [variantId, setVariantId] = useState<string>('opgg');
   const [sortTab, setSortTab] = useState<'best' | 'wr' | 'common'>('best');
   const [opgg, setOpgg] = useState<OpggBuildData | null>(null);
   const [loadingOpgg, setLoadingOpgg] = useState(true);
+  const [matchup, setMatchup] = useState<LaneMatchupGuide | null>(null);
   const [abilities, setAbilities] = useState<ChampAbility[] | null>(null);
+  const [exportMsg, setExportMsg] = useState<{ text: string; tone: 'ok' | 'warn' } | null>(null);
+  const [exporting, setExporting] = useState<'runes' | 'items' | 'spells' | null>(null);
   const version = champs?.version ?? null;
+
+  useEffect(() => {
+    if (!laneOpponent || mapId === 12) {
+      setMatchup(null);
+      return;
+    }
+    let alive = true;
+    fetchLaneMatchup(champ.id, laneOpponent.id, position ?? 'MID').then((m) => {
+      if (alive) setMatchup(m);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [champ.id, laneOpponent, position, mapId]);
+
+  const showExportNote = (text: string, tone: 'ok' | 'warn') => {
+    setExportMsg({ text, tone });
+    window.setTimeout(() => setExportMsg((cur) => (cur?.text === text ? null : cur)), 3200);
+  };
 
   useEffect(() => {
     let alive = true;
@@ -254,18 +288,102 @@ export function BlitzBuildBoard({
     return <p className="muted">{error ? `No se pudieron cargar los datos de builds (${error}).` : 'Cargando objetos, runas y habilidades del parche actual…'}</p>;
   }
 
-  const useOpggRunes = active?.id === 'opgg' && opgg?.runes;
-  const primaryStyle = useOpggRunes ? meta.stylesById[opgg.runes!.primaryStyleId] : runeRec ? meta.stylesById[runeRec.primaryPerkStyleId] : null;
-  const secondaryStyle = useOpggRunes ? meta.stylesById[opgg.runes!.secondaryStyleId] : runeRec ? meta.stylesById[runeRec.secondaryPerkStyleId] : null;
-  const keystone = useOpggRunes ? meta.runesById[opgg.runes!.primaryIds[0]] : runeRec ? meta.runesById[runeRec.perkIds[0]] : null;
-  const otherRunes = useOpggRunes
-    ? [...opgg.runes!.primaryIds.slice(1), ...opgg.runes!.secondaryIds].map((id) => meta.runesById[id]).filter(Boolean)
-    : runeRec
-      ? runeRec.perkIds.slice(1, 6).map((id) => meta.runesById[id]).filter(Boolean)
-      : [];
-  const spells = (active?.id === 'opgg' && opgg?.spells.length ? opgg.spells : runeRec?.summonerSpellIds ?? []).map((id) => SPELL_BY_KEY[id]).filter(Boolean);
+  const useMatchupRunes = Boolean(matchup?.runes?.primaryIds?.length);
+  const useOpggRunes = !useMatchupRunes && active?.id === 'opgg' && Boolean(opgg?.runes);
+  const primaryStyle = useMatchupRunes
+    ? meta.stylesById[matchup!.runes!.primaryStyleId]
+    : useOpggRunes
+      ? meta.stylesById[opgg!.runes!.primaryStyleId]
+      : runeRec
+        ? meta.stylesById[runeRec.primaryPerkStyleId]
+        : null;
+  const secondaryStyle = useMatchupRunes
+    ? meta.stylesById[matchup!.runes!.secondaryStyleId]
+    : useOpggRunes
+      ? meta.stylesById[opgg!.runes!.secondaryStyleId]
+      : runeRec
+        ? meta.stylesById[runeRec.secondaryPerkStyleId]
+        : null;
+  const primaryRunes = useMatchupRunes
+    ? matchup!.runes!.primaryIds.map((id) => meta.runesById[id]).filter(Boolean)
+    : useOpggRunes
+      ? opgg!.runes!.primaryIds.map((id) => meta.runesById[id]).filter(Boolean)
+      : runeRec
+        ? runeRec.perkIds.slice(0, 4).map((id) => meta.runesById[id]).filter(Boolean)
+        : [];
+  const secondaryRunes = useMatchupRunes
+    ? matchup!.runes!.secondaryIds.map((id) => meta.runesById[id]).filter(Boolean)
+    : useOpggRunes
+      ? opgg!.runes!.secondaryIds.map((id) => meta.runesById[id]).filter(Boolean)
+      : runeRec
+        ? runeRec.perkIds.slice(4, 6).map((id) => meta.runesById[id]).filter(Boolean)
+        : [];
+  const keystone = primaryRunes[0] ?? null;
+  const rawSpellIds = useMatchupRunes && matchup?.spells?.length ? matchup.spells : active?.id === 'opgg' && opgg?.spells.length ? opgg.spells : runeRec?.summonerSpellIds ?? [];
+  const spells = rawSpellIds.map((id) => SPELL_BY_KEY[id]).filter(Boolean);
   const abilityBySlot = (slot: 'Q' | 'W' | 'E' | 'R') => abilities?.find((a) => a.slot === slot);
   const sumTier = opgg?.summary ? tierBadge(opgg.summary.tier) : null;
+
+  const canExportRunes = Boolean(primaryStyle && secondaryStyle && primaryRunes.length >= 4 && secondaryRunes.length >= 2);
+  const handleExportRunes = async () => {
+    if (!primaryStyle || !secondaryStyle) return;
+    setExporting('runes');
+    try {
+      const selectedPerkIds = useMatchupRunes
+        ? [...matchup!.runes!.primaryIds, ...matchup!.runes!.secondaryIds, ...(matchup!.runes!.statModIds?.length === 3 ? matchup!.runes!.statModIds : [5008, 5008, 5001])]
+        : useOpggRunes
+          ? [...opgg!.runes!.primaryIds, ...opgg!.runes!.secondaryIds, 5008, 5008, 5001]
+          : runeRec
+            ? runeRec.perkIds.slice(0, 9)
+            : [];
+      await importRunesToLcu({
+        name: `VeyraLoL · ${champ.name}`,
+        primaryStyleId: primaryStyle.id,
+        subStyleId: secondaryStyle.id,
+        selectedPerkIds,
+      });
+      showExportNote(`✓ Runas de ${champ.name} aplicadas en LoL`, 'ok');
+    } catch (e) {
+      showExportNote((e as Error).message, 'warn');
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleExportItems = async () => {
+    setExporting('items');
+    try {
+      const blocks = [
+        { type: 'Iniciales', items: plan.starting.map((i) => i.id) },
+        { type: 'Orden principal', items: plan.completed.map((i) => i.id) },
+        { type: 'Situacionales', items: plan.situational.slice(0, 8).map((s) => s.item.id) },
+      ].filter((b) => b.items.length > 0);
+      await importItemsToLcu({
+        title: `VeyraLoL · ${champ.name}`,
+        championId: Number(champ.key) || 0,
+        mapId,
+        blocks,
+      });
+      showExportNote(`✓ Objetos de ${champ.name} guardados en LoL`, 'ok');
+    } catch (e) {
+      showExportNote((e as Error).message, 'warn');
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleExportSpells = async () => {
+    if (rawSpellIds.length < 2) return;
+    setExporting('spells');
+    try {
+      await importSpellsToLcu(rawSpellIds[0], rawSpellIds[1]);
+      showExportNote('✓ Hechizos aplicados en selección', 'ok');
+    } catch (e) {
+      showExportNote((e as Error).message, 'warn');
+    } finally {
+      setExporting(null);
+    }
+  };
 
   return (
     <section
@@ -299,8 +417,26 @@ export function BlitzBuildBoard({
             <small className="muted">{active?.subtitle}</small>
           </div>
         </div>
-        {headerRight && <div className="row gap-s wrap center-y">{headerRight}</div>}
+        <div className="row gap-s wrap center-y">
+          <button type="button" className="btn sm" disabled={!canExportRunes || exporting !== null} onClick={() => void handleExportRunes()} title="Crea y activa esta página de runas en tu cliente de LoL">
+            {exporting === 'runes' ? 'Exportando…' : 'Exportar Runas'}
+          </button>
+          <button type="button" className="btn sm" disabled={exporting !== null} onClick={() => void handleExportItems()} title="Guarda este conjunto de objetos en la tienda de tu cliente de LoL">
+            {exporting === 'items' ? 'Guardando…' : 'Exportar Objetos'}
+          </button>
+          {bridge?.champSelect && rawSpellIds.length >= 2 && (
+            <button type="button" className="btn sm primary" disabled={exporting !== null} onClick={() => void handleExportSpells()} title="Aplica los hechizos recomendados en selección de campeones">
+              {exporting === 'spells' ? 'Aplicando…' : 'Hechizos'}
+            </button>
+          )}
+          {headerRight}
+        </div>
       </header>
+      {exportMsg && (
+        <div className={cx('notice', exportMsg.tone === 'ok' ? 'ok' : 'warn')} style={{ padding: '8px 12px', fontSize: 12.5 }}>
+          {exportMsg.text}
+        </div>
+      )}
 
       <div className="blitz-body">
         <aside className="blitz-left">
@@ -372,35 +508,48 @@ export function BlitzBuildBoard({
             </div>
           )}
 
-          {(runeRec || useOpggRunes) && (
+          {(runeRec || useOpggRunes || useMatchupRunes) && (
             <div className="blitz-box">
-              <div className="blitz-sec-label">Runas y hechizos</div>
-              <div className="row gap-s wrap center-y">
-                {keystone && (
-                  <span className="meta-pill" title={primaryStyle?.name}>
-                    <img src={RUNE_ICON(keystone.icon)} width={24} height={24} alt={keystone.name} />
-                    <strong>{keystone.name}</strong>
-                  </span>
-                )}
-                {secondaryStyle && (
-                  <span className="meta-pill">
-                    <img src={RUNE_ICON(secondaryStyle.icon)} width={18} height={18} alt={secondaryStyle.name} />
-                    <small>{secondaryStyle.name}</small>
-                  </span>
-                )}
-                {spells.map((sp) => (
-                  <img key={sp.id} src={img.spell(version, sp.id)} width={26} height={26} alt={sp.name} title={sp.name} style={{ borderRadius: 6 }} />
-                ))}
+              <div className="row between center-y">
+                <div className="blitz-sec-label">Runas y hechizos</div>
+                {useMatchupRunes && laneOpponent && <small className="scout-tag info">vs {laneOpponent.name}</small>}
               </div>
-              {otherRunes.length > 0 && (
-                <div className="row gap-s wrap">
-                  {otherRunes.map((r) => (
-                    <span key={r.id} className="scout-tag info">
-                      {r.name}
+              <div className="rune-tree-visual">
+                <div className="rune-tree-col">
+                  {primaryStyle && (
+                    <span className="rune-style-head" title={primaryStyle.name}>
+                      <img src={RUNE_ICON(primaryStyle.icon)} width={18} height={18} alt={primaryStyle.name} />
+                      <small>{primaryStyle.name}</small>
                     </span>
-                  ))}
+                  )}
+                  <div className="rune-icon-row">
+                    {primaryRunes.map((r, i) => (
+                      <span key={r.id} className={cx('rune-node', i === 0 && 'keystone')} title={r.name}>
+                        <img src={RUNE_ICON(r.icon)} width={i === 0 ? 34 : 24} height={i === 0 ? 34 : 24} alt={r.name} />
+                      </span>
+                    ))}
+                  </div>
                 </div>
-              )}
+                <div className="rune-tree-col">
+                  {secondaryStyle && (
+                    <span className="rune-style-head" title={secondaryStyle.name}>
+                      <img src={RUNE_ICON(secondaryStyle.icon)} width={18} height={18} alt={secondaryStyle.name} />
+                      <small>{secondaryStyle.name}</small>
+                    </span>
+                  )}
+                  <div className="rune-icon-row">
+                    {secondaryRunes.map((r) => (
+                      <span key={r.id} className="rune-node" title={r.name}>
+                        <img src={RUNE_ICON(r.icon)} width={24} height={24} alt={r.name} />
+                      </span>
+                    ))}
+                    {spells.map((sp) => (
+                      <img key={sp.id} src={img.spell(version, sp.id)} width={24} height={24} alt={sp.name} title={sp.name} className="rune-spell-img" />
+                    ))}
+                  </div>
+                </div>
+              </div>
+              {keystone && <small className="muted">Clave: <strong style={{ color: 'var(--text)' }}>{keystone.name}</strong></small>}
             </div>
           )}
         </aside>
@@ -537,6 +686,43 @@ export function BlitzBuildBoard({
             </div>
           </div>
 
+          {matchup && laneOpponent && mapId !== 12 && (
+            <div className="blitz-box matchup-guide-card">
+              <div className="row between center-y wrap gap-s">
+                <div className="row gap-s center-y">
+                  <img src={img.square(version, laneOpponent.id)} width={26} height={26} alt={laneOpponent.name} style={{ borderRadius: 6 }} />
+                  <strong>Guía de línea: {champ.name} vs {laneOpponent.name}</strong>
+                </div>
+                {matchup.matchupWinRate != null && (
+                  <span className={cx('wr-pill', matchup.matchupWinRate >= 0.5 ? 'good' : 'warn')} style={{ marginLeft: 0 }}>
+                    {(matchup.matchupWinRate * 100).toFixed(1)}% WR {matchup.matchupGames > 0 ? `(${matchup.matchupGames.toLocaleString('es')})` : ''}
+                  </span>
+                )}
+              </div>
+              <div className="row gap-s wrap">
+                {matchup.laneAdvantage && (
+                  <span className={cx('scout-tag', matchup.laneAdvantage.toLowerCase() === champ.name.toLowerCase() ? 'good' : 'warn')}>
+                    Ventaja de línea: {matchup.laneAdvantage}
+                  </span>
+                )}
+                {matchup.soloKillAdvantage && (
+                  <span className={cx('scout-tag', matchup.soloKillAdvantage.toLowerCase() === champ.name.toLowerCase() ? 'good' : 'warn')}>
+                    1v1 letal: {matchup.soloKillAdvantage}
+                  </span>
+                )}
+                {matchup.coreItems.length > 0 && (
+                  <span className="row gap-s center-y" style={{ marginLeft: 'auto' }}>
+                    <small className="muted">Core vs rival:</small>
+                    {matchup.coreItems.slice(0, 3).map((id) => (
+                      <img key={id} src={img.item(version, id)} width={24} height={24} alt="" style={{ borderRadius: 5, border: '1px solid var(--border-strong)' }} />
+                    ))}
+                  </span>
+                )}
+              </div>
+              {matchup.tip && <p className="muted" style={{ fontSize: 12.5, lineHeight: 1.45 }}>{matchup.tip}</p>}
+            </div>
+          )}
+
           {((opgg?.counters?.length ?? 0) > 0 || tips.length > 0 || csGoal || enemyChamps.length > 0 || allyChamps.length >= 2) && (
             <div className="blitz-insights-grid">
               {((opgg?.counters?.length ?? 0) > 0 || tips.length > 0) && (
@@ -547,11 +733,17 @@ export function BlitzBuildBoard({
                       {opgg.counters.slice(0, 4).map((c) => {
                         const ch = champs?.byKey[c.championId];
                         return (
-                          <span key={c.championId} className="meta-pill" title={`${c.play} partidas · ${Math.round(c.winRate * 100)}% WR`}>
+                          <button
+                            key={c.championId}
+                            type="button"
+                            className="meta-pill clickable"
+                            title={`${c.play} partidas · ${Math.round(c.winRate * 100)}% WR · Clic para ver guía vs ${c.name}`}
+                            onClick={() => ch && onSelectCounter?.(ch)}
+                          >
                             {ch && <img src={img.square(version, ch.id)} width={20} height={20} alt={c.name} />}
                             <small>{c.name}</small>
                             <b style={{ fontSize: 11, color: '#fca5a5' }}>{Math.round(c.winRate * 100)}%</b>
-                          </span>
+                          </button>
                         );
                       })}
                     </div>

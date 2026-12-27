@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { PHASE_LABEL, setDemo, useBridge } from '../bridge/client';
 import { ACCENTS, GAME_MODES, OVERLAY_CORNERS, OVERLAY_HOTKEYS, REGIONS, type MatchDefaults, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { useChampions } from '../data/ddragon';
-import { checkUpdates, downloadUpdate, installUpdate, previewAugmentOverlay, previewHudOverlay, pushUpdateConfig, quitApp, setOverlayMode, useDesktop } from '../desktop';
+import { checkUpdates, downloadUpdate, installUpdate, openExternalUrl, previewAugmentOverlay, previewHudOverlay, pushUpdateConfig, quitApp, setAutostart, setOverlayMode, useDesktop } from '../desktop';
 import { exportData, importData, loadDemoPlayers, resetAll, saveSettings, useApp } from '../store/store';
 import { ACCENT_COLORS } from '../theme';
 import { askConfirm, Btn, cx, Field, navigate, Segmented, Stat, Switch } from '../ui/kit';
@@ -79,6 +79,12 @@ function General() {
             hint="Si está activo, al pulsar X la app queda en el área de notificación junto al reloj y puedes volver a abrirla con un clic."
             checked={settings.closeToTray !== false}
             onChange={(closeToTray) => saveSettings({ closeToTray })}
+          />
+          <Switch
+            label="Iniciar VeyraLoL con Windows (en la bandeja)"
+            hint="Arranca en silencio junto al reloj para detectar League of Legends sin abrir ventana."
+            checked={Boolean(desktop.autostart)}
+            onChange={(on) => void setAutostart(on)}
           />
           <div className="row gap wrap">
             <Btn kind="ghost" onClick={() => void quitApp()}>
@@ -373,7 +379,7 @@ function Data() {
     const blob = new Blob([exportData()], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `nexo-arena-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `veyralol-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(a.href);
   };
@@ -476,9 +482,9 @@ function Updates() {
 
   return (
     <>
-      {!desktop && <div className="notice warn">La búsqueda y descarga automática de actualizaciones funciona en la app de escritorio (.exe portable).</div>}
+      {!desktop && <div className="notice warn">La búsqueda y descarga automática de actualizaciones funciona en la app de escritorio.</div>}
       <div className="stat-row">
-        <Stat label="Versión instalada" value={`v${desktop?.version ?? '1.0.1'}`} sub="VeyraLoL (escritorio)" />
+        <Stat label="Versión instalada" value={`v${desktop?.version ?? '1.1.0'}`} sub="VeyraLoL (escritorio)" />
         <Stat
           label="Estado"
           value={statusLabel}
@@ -508,9 +514,9 @@ function Updates() {
             {checking ? 'Buscando actualizaciones…' : 'Buscar actualizaciones ahora'}
           </Btn>
           {updates?.releaseUrl && (
-            <a className="btn ghost" href={updates.releaseUrl} target="_blank" rel="noreferrer">
+            <Btn kind="ghost" onClick={() => updates.releaseUrl && void openExternalUrl(updates.releaseUrl)}>
               Ver releases en GitHub ↗
-            </a>
+            </Btn>
           )}
         </div>
         {feedback && <div className="notice warn">{feedback}</div>}
@@ -541,7 +547,7 @@ function Updates() {
                 Actualizar a v{updates.latestVersion}
               </Btn>
             )}
-            {updates.assetSize > 0 && <small className="muted">{Math.round(updates.assetSize / (1024 * 1024))} MB · ejecutable portable</small>}
+            {updates.assetSize > 0 && <small className="muted">{Math.round(updates.assetSize / (1024 * 1024))} MB · instalador nativo</small>}
           </div>
           {updates.status === 'ready' && updates.downloadedPath && (
             <p className="field-hint">Descargada en: <code>{updates.downloadedPath}</code></p>

@@ -3,31 +3,36 @@ import type { PendingMatch, Player, Tournament } from './types';
 // Alfabeto legible sin caracteres confusos (0/O, 1/I/L).
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-/** Genera un código corto de sala tipo `NEXO-4F8K2M` para compartir entre amigos. */
+/** Genera un código corto de sala tipo `VEYRA-4F8K2M` para compartir entre amigos. */
 export function generateRoomCode(rand: () => number = Math.random): string {
   let code = '';
   for (let i = 0; i < 6; i++) {
     code += ALPHABET[Math.floor(rand() * ALPHABET.length) % ALPHABET.length];
   }
-  return `NEXO-${code}`;
+  return `VEYRA-${code}`;
 }
 
-/** Normaliza un código escrito por el usuario (`nexo4f8k2m` → `NEXO-4F8K2M`). */
+/** Normaliza un código escrito por el usuario (`veyra4f8k2m` o `nexo4f8k2m` → `VEYRA-4F8K2M`). */
 export function normalizeRoomCode(raw: string): string | null {
   const cleaned = String(raw ?? '')
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '');
-  const core = cleaned.startsWith('NEXO') ? cleaned.slice(4) : cleaned;
+  const core = cleaned.startsWith('VEYRA')
+    ? cleaned.slice(5)
+    : cleaned.startsWith('NEXO')
+      ? cleaned.slice(4)
+      : cleaned;
   if (core.length !== 6) return null;
   if (!/^[A-Z0-9]{6}$/.test(core)) return null;
-  return `NEXO-${core}`;
+  return `VEYRA-${core}`;
 }
 
 /** Convierte un código de sala en el identificador estable para señalización WebRTC P2P. */
 export function roomPeerId(code: string): string {
   const norm = normalizeRoomCode(code);
   if (!norm) throw new Error('Código de sala inválido.');
-  return `nexoarena-v1-${norm.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+  const core = norm.slice(-6).toLowerCase();
+  return `nexoarena-v1-nexo${core}`;
 }
 
 export interface RoomPeer {

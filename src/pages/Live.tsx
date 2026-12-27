@@ -326,7 +326,7 @@ function readSavedOverlayTab(): OverlayTab {
 
 const AUG_TIER_COLOR: Record<string, string> = { S: 'tier-s', A: 'tier-a', B: 'tier-b', C: 'tier-c', D: 'tier-d', 'N/D': 'tier-c' };
 
-function OverlayAugments({ scale }: { scale: number }) {
+function OverlayAugments({ scale, opacity = 1 }: { scale: number; opacity?: number }) {
   const desktop = useDesktop();
   const { data: champs } = useChampions();
 
@@ -341,7 +341,7 @@ function OverlayAugments({ scale }: { scale: number }) {
   const ver = champs?.version;
 
   return (
-    <div className="ov-aug-strip" style={{ zoom: scale }}>
+    <div className="ov-aug-strip" style={{ zoom: scale, opacity }}>
       {augs.cards.map((c) => {
         const extra = c as typeof c & { verdict?: string; performance?: number; score?: number; lowSample?: boolean; estimated?: boolean };
         const tierTxt = extra.estimated ? `Tier ${extra.tierLabel} · Est.` : `Tier ${extra.tierLabel}`;
@@ -437,7 +437,7 @@ function OverlayHud({ overlay }: { overlay: OverlaySettings }) {
   const junglePlan = showJungle && gameTime < 240 ? computeJunglePath(champ?.tags ?? []) : null;
 
   return (
-    <div className="ov-hud-layer">
+    <div className="ov-hud-layer" style={{ opacity: overlay.opacity }}>
       {showSkill && (
         <div className="ov-skill-guide" style={{ transform: `translateX(-50%) scale(${overlay.scale})` }}>
           <div className={cx('ov-skill-callout', nextSkill.urgentR && 'urgent')}>
@@ -554,7 +554,7 @@ export function OverlayPage({ mode }: { mode: string }) {
   }, [autoKey, autoKeyDone, view, app.settings.region]);
 
   if (mode === 'augments') {
-    return <OverlayAugments scale={overlay.scale} />;
+    return <OverlayAugments scale={overlay.scale} opacity={overlay.opacity} />;
   }
 
   if (mode === 'hud') {
@@ -563,7 +563,7 @@ export function OverlayPage({ mode }: { mode: string }) {
 
   if (mode === 'compact-move') {
     return (
-      <div className="ov-compact moving" style={{ zoom: overlay.scale }}>
+      <div className="ov-compact moving" style={{ zoom: overlay.scale, opacity: overlay.opacity }}>
         <div
           className="ov-bar ov-drag"
           onMouseDown={(e) => {
@@ -581,7 +581,7 @@ export function OverlayPage({ mode }: { mode: string }) {
 
   if (mode !== 'panel') {
     return (
-      <div className={cx('ov-compact', overlay.corner.endsWith('left') && 'left', overlay.corner.endsWith('right') && 'right')} style={{ zoom: overlay.scale }}>
+      <div className={cx('ov-compact', overlay.corner.endsWith('left') && 'left', overlay.corner.endsWith('right') && 'right')} style={{ zoom: overlay.scale, opacity: overlay.opacity }}>
         {view ? (
           <LiveBar
             view={view}
@@ -620,7 +620,7 @@ export function OverlayPage({ mode }: { mode: string }) {
   };
 
   return (
-    <div className="ov-panel" style={{ zoom: overlay.scale }}>
+    <div className="ov-panel" style={{ zoom: overlay.scale, opacity: overlay.opacity }}>
       <header
         className="ov-head"
         onMouseDown={(e) => {

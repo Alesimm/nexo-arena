@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { isTauri } from '../bridge/api';
 import { createBracket, sanitizeMatches } from '../core/bracket';
 import { uid } from '../core/rng';
 import { gameRatingDelta } from '../core/stats';
@@ -48,7 +49,7 @@ const listeners = new Set<() => void>();
 let backupTimer: number | undefined;
 
 function scheduleBackup(next: AppState): void {
-  if (typeof window === 'undefined' || window.location.protocol !== 'app:') return;
+  if (typeof window === 'undefined' || !isTauri()) return;
   window.clearTimeout(backupTimer);
   backupTimer = window.setTimeout(() => void saveDesktopBackup(next), 400);
 }
@@ -74,7 +75,7 @@ if (typeof window !== 'undefined') {
     listeners.forEach((l) => l());
   });
   // Si localStorage está vacío en la app de escritorio, intenta recuperar el respaldo en disco.
-  if (window.location.protocol === 'app:' && !localStorage.getItem(KEY)) {
+  if (isTauri() && !localStorage.getItem(KEY)) {
     void loadDesktopBackup().then((backup) => {
       if (!backup || localStorage.getItem(KEY)) return;
       if (!backup.players.length && !backup.games.length && !backup.tournaments.length) return;

@@ -38,6 +38,66 @@ struct AppCtx {
     updates: Arc<Mutex<UpdateState>>,
     hotkey_sync: Arc<Mutex<(bool, String)>>,
     stop_flag: Arc<AtomicBool>,
+    autostart: Arc<AtomicBool>,
+}
+
+fn query_autostart() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("reg.exe")
+            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "VeyraLoL"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn set_autostart(enabled: bool) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if enabled {
+            let Ok(exe) = std::env::current_exe() else {
+                return false;
+            };
+            let val = format!("\"{}\" --minimized", exe.to_string_lossy());
+            std::process::Command::new("reg.exe")
+                .args([
+                    "add",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "VeyraLoL",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &val,
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        } else {
+            let _ = std::process::Command::new("reg.exe")
+                .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "VeyraLoL", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            true
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        false
+    }
 }
 
 fn resolve_user_data_dir() -> PathBuf {
@@ -73,6 +133,7 @@ fn desktop_state_json(app: &AppHandle, ctx: &AppCtx) -> Value {
         "shortcutOk": true,
         "win32Hook": cfg!(windows),
         "lolFocused": ov.lol_focused,
+        "autostart": ctx.autostart.load(Ordering::Relaxed),
         "lastHotkeyAt": if ov.last_toggle_at > 0 { Some(ov.last_toggle_at) } else { None },
     })
 }
@@ -222,6 +283,36 @@ async fn api_request(
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
     }
 
+    if pathname == "/desktop/autostart" {
+        let enabled = body.as_ref().and_then(|b| b["enabled"].as_bool()).unwrap_or(false);
+        if set_autostart(enabled) {
+            ctx.autostart.store(enabled, Ordering::Relaxed);
+        } else {
+            ctx.autostart.store(query_autostart(), Ordering::Relaxed);
+        }
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+    }
+
+    if pathname == "/desktop/open-url" {
+        if let Some(raw) = body.as_ref().and_then(|b| b["url"].as_str()) {
+            if let Ok(u) = url::Url::parse(raw) {
+                if u.scheme() == "https" && u.host_str() == Some("github.com") {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                        let _ = std::process::Command::new("rundll32.exe")
+                            .args(["url.dll,FileProtocolHandler", u.as_str()])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .spawn();
+                    }
+                    return Ok(ApiResponse { status: 200, body: json!({ "ok": true }) });
+                }
+            }
+        }
+        return Ok(ApiResponse { status: 400, body: json!({ "error": "URL no permitida." }) });
+    }
+
     if pathname == "/desktop/overlay/config" {
         if let Some(b) = body {
             let mut ov = ctx.overlay.lock().unwrap();
@@ -275,6 +366,12 @@ async fn api_request(
             if matches!(m, "hidden" | "compact" | "panel" | "auto") {
                 let mut ov = ctx.overlay.lock().unwrap();
                 set_mode(&app, &mut ov, m);
+                if m == "hidden" {
+                    ov.hud_preview = false;
+                    ov.aug_preview = false;
+                    hide_window(&app, "hud");
+                    hide_aug_overlay(&app, &mut ov);
+                }
             }
         }
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
@@ -377,6 +474,7 @@ fn main() {
     let updates = Arc::new(Mutex::new(UpdateState::new(env!("CARGO_PKG_VERSION").to_string())));
     let hotkey_sync = Arc::new(Mutex::new((false, "Control+Shift+Space".to_string())));
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let autostart = Arc::new(AtomicBool::new(query_autostart()));
 
     let ctx = AppCtx {
         user_dir,
@@ -386,6 +484,7 @@ fn main() {
         updates,
         hotkey_sync,
         stop_flag,
+        autostart,
     };
 
     tauri::Builder::default()
@@ -417,7 +516,7 @@ fn main() {
                     ov.panel_dragging_until = now_ms() + 1200;
                 }
                 WindowEvent::Resized(size) if label == "panel" => {
-                    let (lw, lh) = phys_size_to_logical(&app, *size);
+                    let (lw, lh) = phys_size_to_logical(&app, window, *size);
                     let mut ov = ctx.overlay.lock().unwrap();
                     if lw >= 400 && lh >= 300 {
                         ov.panel_size = Some((lw, lh));

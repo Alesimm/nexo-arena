@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   fetchTrackerMatchDetail,
   fetchTrackerSummoner,
+  scoutRiotAccounts,
+  useBridge,
+  type RiotAccountScout,
   type RiotRankInfo,
   type TrackerMatchItem,
   type TrackerSummonerData,
@@ -224,14 +227,252 @@ function RankCard({ title, info }: { title: string; info: RiotRankInfo | null })
   );
 }
 
+function extractRiotIds(raw: string): string[] {
+  const cleaned = raw
+    .replace(/\b(se unió a la sala|joined the lobby|abandonó la sala|left the lobby|entró a la sala)\b/gi, '\n')
+    .replace(/:/g, '\n');
+  const rx = /([^\s,#\n\r][^#\n\r]{1,24}#[A-Za-z0-9]{2,6})/g;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(cleaned)) !== null && out.length < 10) {
+    const rid = m[1].trim().replace(/\s+/g, ' ');
+    const key = rid.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(rid);
+    }
+  }
+  return out;
+}
+
+function MultiSearchView({
+  champs,
+  defaultRegion,
+  onOpenPlayer,
+}: {
+  champs: ChampData | null;
+  defaultRegion: string;
+  onOpenPlayer: (riotId: string, region: string) => void;
+}) {
+  const bridge = useBridge();
+  const [text, setText] = useState('');
+  const [region, setRegion] = useState(defaultRegion);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [queried, setQueried] = useState<string[]>([]);
+  const [results, setResults] = useState<Record<string, RiotAccountScout>>({});
+  const version = champs?.version ?? null;
+
+  const lobbyIds = useMemo(() => {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    const push = (rid?: string | null) => {
+      if (!rid || !rid.includes('#')) return;
+      const k = rid.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        ids.push(rid);
+      }
+    };
+    bridge?.lobby?.players?.forEach((p) => push(p.riotId));
+    bridge?.champSelect?.myTeam?.forEach((p) => push(p.riotId));
+    return ids.slice(0, 10);
+  }, [bridge?.lobby?.players, bridge?.champSelect?.myTeam]);
+
+  const runMulti = async (ids: string[]) => {
+    if (!ids.length) {
+      setError('Pega al menos un Riot ID con formato Nombre#TAG (ej. Jugador1#LAS).');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setQueried(ids);
+    try {
+      const res = await scoutRiotAccounts(
+        ids.map((riotId) => ({ riotId })),
+        region,
+      );
+      setResults(res.results);
+      if (res.warning) setError(res.warning);
+    } catch (e) {
+      setError((e as Error).message || 'No se pudo analizar la sala.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const resolveChamp = (keyOrId: string) => {
+    if (!champs || !keyOrId) return undefined;
+    return champs.byKey[keyOrId] ?? champs.list.find((c) => c.id.toLowerCase() === keyOrId.toLowerCase());
+  };
+
+  return (
+    <div className="trk-search-page">
+      <div className="trk-search-card">
+        <textarea
+          rows={4}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={'Pega aquí el chat de sala o una lista de jugadores:\nJugador1#LAS se unió a la sala\nJugador2#LAS se unió a la sala\n...'}
+          aria-label="Lista de jugadores o chat de sala"
+        />
+        <div className="row gap-s wrap between center-y">
+          <div className="row gap-s wrap center-y">
+            <select value={region} onChange={(e) => setRegion(e.target.value)} aria-label="Región" className="trk-region-sel" style={{ width: 100 }}>
+              {REGIONS.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+            <Btn kind="primary" disabled={loading} onClick={() => void runMulti(extractRiotIds(text))}>
+              {loading ? 'Analizando sala…' : 'Analizar sala'}
+            </Btn>
+            {lobbyIds.length > 0 && (
+              <Btn
+                disabled={loading}
+                onClick={() => {
+                  setText(lobbyIds.join('\n'));
+                  void runMulti(lobbyIds);
+                }}
+              >
+                Usar mi sala actual de LoL ({lobbyIds.length})
+              </Btn>
+            )}
+          </div>
+          {text && (
+            <Btn small kind="ghost" onClick={() => { setText(''); setQueried([]); setResults({}); setError(null); }}>
+              Limpiar
+            </Btn>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <div className="trk-error" role="alert">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} aria-label="Cerrar aviso">×</button>
+        </div>
+      )}
+
+      {loading && (
+        <div className="trk-loading">
+          <span className="spin" aria-hidden="true" />
+          <div>
+            <strong>Analizando {queried.length} jugadores…</strong>
+            <small className="muted block">Consultando clasificatorias, rachas y campeones más jugados.</small>
+          </div>
+        </div>
+      )}
+
+      {!loading && queried.length === 0 && (
+        <Empty title="Multibúsqueda de sala (hasta 10 jugadores)">
+          <p className="muted">
+            Copia y pega los mensajes de «se unió a la sala» del cliente de LoL o escribe varios Riot IDs para comparar sus rangos, winrates y campeones principales lado a lado.
+          </p>
+        </Empty>
+      )}
+
+      {!loading && queried.length > 0 && (
+        <div className="trk-multi-grid">
+          {queried.map((rid) => {
+            const sc = results[rid.toLowerCase()];
+            const q = sc?.solo ?? sc?.flex;
+            const wr = q && q.wins + q.losses > 0 ? Math.round(q.winrate * 100) : null;
+            const tierLbl = q ? formatTier(q.tier, q.rank) : 'Sin rango';
+            const top = sc?.topChamps?.slice(0, 3) ?? [];
+            const tags: { label: string; tone: 'good' | 'warn' | 'info' }[] = [];
+            if (q?.hotStreak) tags.push({ label: 'En racha', tone: 'good' });
+            if (wr != null && wr >= 56) tags.push({ label: 'WR alto', tone: 'good' });
+            else if (wr != null && wr <= 44) tags.push({ label: 'WR bajo', tone: 'warn' });
+            if (top[0] && sc?.totalSeasonGames && top[0].play / sc.totalSeasonGames >= 0.4) {
+              const ch = resolveChamp(top[0].championKey);
+              tags.push({ label: `OTP ${ch?.name ?? top[0].championKey}`, tone: 'info' });
+            }
+            if (!q) tags.push({ label: 'Sin clasificar', tone: 'info' });
+
+            return (
+              <article key={rid} className="trk-multi-card">
+                <div className="row between center-y gap-s">
+                  <div className="row gap-s center-y" style={{ minWidth: 0 }}>
+                    {sc?.profileImageUrl ? (
+                      <img src={sc.profileImageUrl} width={38} height={38} alt="" className="trk-avatar" style={{ borderRadius: 10 }} />
+                    ) : (
+                      <span className="trk-champ-fallback" style={{ width: 38, height: 38, borderRadius: 10 }}>{rid.slice(0, 2).toUpperCase()}</span>
+                    )}
+                    <div style={{ minWidth: 0 }}>
+                      <strong className="trk-ellipsis">{sc?.riotId ?? rid}</strong>
+                      <small className="muted block">{sc?.level != null ? `Nivel ${sc.level} · ${region}` : region}</small>
+                    </div>
+                  </div>
+                  <img src={img.rankCrest(q?.tier)} width={32} height={32} alt={tierLbl} />
+                </div>
+
+                <div className="row between center-y">
+                  <div>
+                    <strong style={{ color: q?.tier ? TIER_COLOR[q.tier.toUpperCase()] ?? 'var(--text)' : 'var(--muted)' }}>{tierLbl}</strong>
+                    {q && <small className="muted"> · {q.lp} PL</small>}
+                  </div>
+                  {q && (
+                    <small className={cx('trk-wr', wr != null && wr >= 50 ? 'good' : 'bad')}>
+                      {wr}% ({q.wins}V-{q.losses}D)
+                    </small>
+                  )}
+                </div>
+
+                {tags.length > 0 && (
+                  <div className="row gap-s wrap">
+                    {tags.map((t) => (
+                      <span key={t.label} className={cx('scout-tag', t.tone)}>
+                        {t.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {top.length > 0 && (
+                  <div className="trk-multi-champs">
+                    {top.map((c) => {
+                      const ch = resolveChamp(c.championKey);
+                      return (
+                        <span key={c.championKey} className="trk-multi-champ" title={`${ch?.name ?? c.championKey}: ${c.play} partidas (${Math.round(c.winRate * 100)}% WR)`}>
+                          {version && ch ? (
+                            <img src={img.square(version, ch.id)} width={24} height={24} alt={ch.name} />
+                          ) : (
+                            <i />
+                          )}
+                          <small>{Math.round(c.winRate * 100)}%</small>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <Btn small kind="ghost" onClick={() => onOpenPlayer(sc?.riotId ?? rid, region)}>
+                  Ver historial →
+                </Btn>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SearchTrackerView({
   champs,
   defaultRiotId,
   defaultRegion,
+  pendingSearch,
+  onClearPending,
 }: {
   champs: ChampData | null;
   defaultRiotId?: string | null;
   defaultRegion: string;
+  pendingSearch?: { riotId: string; region: string } | null;
+  onClearPending?: () => void;
 }) {
   const [recent, setRecent] = useState<RecentEntry[]>(() => loadRecent());
   const [query, setQuery] = useState<string>(() => recent[0]?.riotId ?? '');
@@ -240,6 +481,7 @@ function SearchTrackerView({
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<TrackerSummonerData | null>(null);
   const [queueFilter, setQueueFilter] = useState<'all' | '420' | '440' | '450' | '400'>('all');
+  const [champFilter, setChampFilter] = useState<string>('ALL');
   const [selectedMatch, setSelectedMatch] = useState<TrackerMatchItem | null>(null);
 
   const runSearch = useCallback(
@@ -257,6 +499,7 @@ function SearchTrackerView({
         setQuery(res.riotId);
         setRegion(res.region);
         setQueueFilter('all');
+        setChampFilter('ALL');
         setRecent((prev) => {
           const next = [{ riotId: res.riotId, region: res.region }, ...prev.filter((e) => !(e.riotId.toLowerCase() === res.riotId.toLowerCase() && e.region === res.region))].slice(0, 8);
           saveRecent(next);
@@ -270,6 +513,14 @@ function SearchTrackerView({
     },
     [],
   );
+
+  useEffect(() => {
+    if (!pendingSearch?.riotId) return;
+    setQuery(pendingSearch.riotId);
+    setRegion(pendingSearch.region || defaultRegion);
+    void runSearch(pendingSearch.riotId, pendingSearch.region || defaultRegion, false);
+    onClearPending?.();
+  }, [pendingSearch, defaultRegion, runSearch, onClearPending]);
 
   // Al entrar, si hay una búsqueda reciente o una cuenta local guardada, precargamos el campo (sin saturar la red si el usuario no busca).
   useEffect(() => {
@@ -291,15 +542,35 @@ function SearchTrackerView({
     });
   };
 
+  const resolveChamp = useCallback(
+    (keyOrId: string) => {
+      if (!champs || !keyOrId) return undefined;
+      return champs.byKey[keyOrId] ?? champs.list.find((c) => c.id.toLowerCase() === keyOrId.toLowerCase());
+    },
+    [champs],
+  );
+
+  const champOptions = useMemo(() => {
+    const keys = new Set<string>();
+    for (const m of data?.matches ?? []) {
+      if (m.championKey) keys.add(m.championKey);
+    }
+    return Array.from(keys)
+      .map((k) => ({ key: k, name: resolveChamp(k)?.name ?? k }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  }, [data, resolveChamp]);
+
   const filteredMatches = useMemo(() => {
     const list = data?.matches ?? [];
-    if (queueFilter === 'all') return list;
-    if (queueFilter === '400') {
-      return list.filter((m) => m.queueId === 400 || m.queueId === 430 || m.queueId === 480 || m.queueId === 490);
-    }
-    const targetQ = Number(queueFilter);
-    return list.filter((m) => m.queueId === targetQ);
-  }, [data, queueFilter]);
+    return list.filter((m) => {
+      if (champFilter !== 'ALL' && m.championKey !== champFilter) return false;
+      if (queueFilter === 'all') return true;
+      if (queueFilter === '400') {
+        return m.queueId === 400 || m.queueId === 430 || m.queueId === 480 || m.queueId === 490;
+      }
+      return m.queueId === Number(queueFilter);
+    });
+  }, [data, queueFilter, champFilter]);
 
   const summary = useMemo(() => {
     if (!filteredMatches.length) return null;
@@ -324,12 +595,21 @@ function SearchTrackerView({
     return c;
   }, [data]);
 
-  const resolveChamp = (keyOrId: string) => {
-    if (!champs || !keyOrId) return undefined;
-    return champs.byKey[keyOrId] ?? champs.list.find((c) => c.id.toLowerCase() === keyOrId.toLowerCase());
-  };
-
   const version = champs?.version ?? null;
+
+  const profileTags = useMemo(() => {
+    if (!data) return [];
+    const tags: { label: string; tone: 'good' | 'info' | 'warn' }[] = [];
+    const q = data.solo ?? data.flex;
+    if (q?.hotStreak) tags.push({ label: 'En racha', tone: 'good' });
+    if (q && q.wins + q.losses >= 10 && q.winrate >= 0.56) tags.push({ label: 'Winrate alto', tone: 'good' });
+    if (data.topChamps[0] && data.totalSeasonGames >= 12 && data.topChamps[0].play / data.totalSeasonGames >= 0.35) {
+      const ch = resolveChamp(data.topChamps[0].championKey);
+      tags.push({ label: `Especialista ${ch?.name ?? data.topChamps[0].championKey}`, tone: 'info' });
+    }
+    if (data.totalSeasonGames >= 120) tags.push({ label: 'Veterano de temporada', tone: 'info' });
+    return tags;
+  }, [data, resolveChamp]);
 
   return (
     <div className="trk-search-page">
@@ -454,6 +734,11 @@ function SearchTrackerView({
                   <h2>{data.riotId}</h2>
                   <span className="chip">{data.region}</span>
                   {data.totalSeasonGames > 0 && <span className="chip">{data.totalSeasonGames} partidas en temporada</span>}
+                  {profileTags.map((t) => (
+                    <span key={t.label} className={cx('scout-tag', t.tone)}>
+                      {t.label}
+                    </span>
+                  ))}
                 </div>
                 <small className="muted">
                   Actualizado {fmtAgo(data.fetchedAt) || 'ahora mismo'} · {data.matches.length} partidas cargadas
@@ -562,6 +847,16 @@ function SearchTrackerView({
                     { value: '400', label: `Normal (${queueCounts['400']})` },
                   ]}
                 />
+                {champOptions.length > 1 && (
+                  <select value={champFilter} onChange={(e) => setChampFilter(e.target.value)} aria-label="Filtrar por campeón" className="trk-champ-filter">
+                    <option value="ALL">Todos los campeones</option>
+                    {champOptions.map((c) => (
+                      <option key={c.key} value={c.key}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               {filteredMatches.length === 0 ? (
@@ -672,6 +967,10 @@ function SearchTrackerView({
           focusLabel="Jugador"
           onClose={() => setSelectedMatch(null)}
           loadDetail={() => fetchTrackerMatchDetail(selectedMatch.id, selectedMatch.createdAt, data.region, data.riotId)}
+          onSelectPlayer={(rid) => {
+            setSelectedMatch(null);
+            void runSearch(rid, data.region, false);
+          }}
         />
       )}
     </div>
@@ -685,15 +984,33 @@ export function TrackerPage() {
   const hasGroupGames = app.games.length > 0 && app.players.length > 0;
   const hasLcuMatches = Boolean(cachedProfile?.matches?.length);
 
-  const [source, setSource] = useState<'search' | 'lcu' | 'group'>('search');
+  const [source, setSource] = useState<'search' | 'multi' | 'lcu' | 'group'>('search');
+  const [pendingSearch, setPendingSearch] = useState<{ riotId: string; region: string } | null>(null);
   const [playerId, setPlayerId] = useState<string>(() => app.players[0]?.id ?? '');
   const [mode, setMode] = useState<TrackerModeFilter>('all');
   const [role, setRole] = useState<string>('ALL');
   const [range, setRange] = useState<TrackerRangeFilter>('all');
 
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem('veyralol/pending-search');
+      if (!raw) return;
+      sessionStorage.removeItem('veyralol/pending-search');
+      const parsed = JSON.parse(raw) as { riotId?: string; region?: string; multi?: boolean };
+      if (parsed.multi) {
+        setSource('multi');
+      } else if (parsed.riotId) {
+        setSource('search');
+        setPendingSearch({ riotId: parsed.riotId, region: parsed.region || app.settings.region || 'LAS' });
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [app.settings.region]);
+
   const activePlayerId = app.players.some((p) => p.id === playerId) ? playerId : app.players[0]?.id ?? '';
   const activePlayer = app.players.find((p) => p.id === activePlayerId);
-  const defaultRegion = activePlayer?.region || 'LAS';
+  const defaultRegion = activePlayer?.region || app.settings.region || 'LAS';
 
   const summary = useMemo(() => {
     if (source === 'lcu' && cachedProfile?.matches?.length) {
@@ -721,19 +1038,22 @@ export function TrackerPage() {
           <p className="muted">
             {source === 'search'
               ? 'Buscador de jugadores en vivo: rangos, campeones e historial completo de partidas.'
-              : source === 'lcu' && cachedProfile
-                ? `Cuenta local sincronizada: ${cachedProfile.riotId} · 100 % en tu PC`
-                : activePlayer
-                  ? `Rendimiento local de ${playerName(activePlayer)} · sin servidores ni APIs pagas`
-                  : 'Seguimiento de jugadores, partidas y evolución de Elo.'}
+              : source === 'multi'
+                ? 'Analiza hasta 10 jugadores de tu sala al mismo tiempo.'
+                : source === 'lcu' && cachedProfile
+                  ? `Cuenta local sincronizada: ${cachedProfile.riotId} · 100 % en tu PC`
+                  : activePlayer
+                    ? `Rendimiento local de ${playerName(activePlayer)} · sin servidores ni APIs pagas`
+                    : 'Seguimiento de jugadores, partidas y evolución de Elo.'}
           </p>
         </div>
         <div className="row gap-s wrap center-y">
           <Segmented
             value={source}
-            onChange={(v) => setSource(v as 'search' | 'lcu' | 'group')}
+            onChange={(v) => setSource(v as 'search' | 'multi' | 'lcu' | 'group')}
             options={[
               { value: 'search', label: 'Buscar jugador' },
+              { value: 'multi', label: 'Multibúsqueda' },
               { value: 'lcu', label: 'Mi cuenta LoL' },
               { value: 'group', label: 'Grupo' },
             ]}
@@ -751,7 +1071,22 @@ export function TrackerPage() {
       </header>
 
       {source === 'search' ? (
-        <SearchTrackerView champs={champs} defaultRiotId={cachedProfile?.riotId ?? null} defaultRegion={defaultRegion} />
+        <SearchTrackerView
+          champs={champs}
+          defaultRiotId={cachedProfile?.riotId ?? null}
+          defaultRegion={defaultRegion}
+          pendingSearch={pendingSearch}
+          onClearPending={() => setPendingSearch(null)}
+        />
+      ) : source === 'multi' ? (
+        <MultiSearchView
+          champs={champs}
+          defaultRegion={defaultRegion}
+          onOpenPlayer={(riotId, reg) => {
+            setSource('search');
+            setPendingSearch({ riotId, region: reg });
+          }}
+        />
       ) : (source === 'group' && !hasGroupGames) || (source === 'lcu' && !hasLcuMatches) ? (
         <Empty title={source === 'group' ? 'Aún no hay partidas del grupo' : 'Sin cuenta local sincronizada'}>
           <p className="muted">

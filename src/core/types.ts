@@ -230,11 +230,15 @@ export interface MatchDefaults {
   gameMode: string;
 }
 
+export type AppMode = 'companion' | 'arena';
+
 export interface Settings {
   groupName: string;
   region: string;
   locale: string;
   accent: Accent;
+  /** Modo de espacio de trabajo activo: Companion LoL o Arena Amigos. */
+  appMode?: AppMode;
   /** Marca la versión del sistema visual para aplicar una sola vez el nuevo acento por defecto. */
   visualStyle?: 'v2';
   density: 'comfortable' | 'compact';
@@ -257,6 +261,7 @@ export const defaultSettings = (): Settings => ({
   region: 'LAS',
   locale: 'es_MX',
   accent: 'signal',
+  appMode: 'companion',
   visualStyle: 'v2',
   density: 'compact',
   fontSize: 'sm',

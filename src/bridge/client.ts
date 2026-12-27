@@ -365,6 +365,81 @@ export async function fetchOpggBuild(champion: string, position: string, mode: s
   }
 }
 
+export interface LaneMatchupGuide {
+  opponent: string;
+  tip: string | null;
+  laneAdvantage: string | null;
+  soloKillAdvantage: string | null;
+  playStyle: string | null;
+  matchupWinRate: number | null;
+  matchupGames: number;
+  runes: {
+    primaryStyleId: number;
+    primaryIds: number[];
+    secondaryStyleId: number;
+    secondaryIds: number[];
+    statModIds: number[];
+    play: number;
+    win: number;
+  } | null;
+  coreItems: number[];
+  spells: number[];
+}
+
+export async function fetchLaneMatchup(champion: string, opponent: string, position = 'MID'): Promise<LaneMatchupGuide | null> {
+  try {
+    const q = `champion=${encodeURIComponent(champion)}&opponent=${encodeURIComponent(opponent)}&position=${encodeURIComponent(position)}`;
+    const res = await apiFetch(`/bridge/meta/matchup?${q}`);
+    if (!res.ok) return null;
+    return (await res.json()) as LaneMatchupGuide;
+  } catch {
+    return null;
+  }
+}
+
+export async function importRunesToLcu(payload: {
+  name: string;
+  primaryStyleId: number;
+  subStyleId: number;
+  selectedPerkIds: number[];
+}): Promise<{ ok: true; name: string }> {
+  const res = await apiFetch('/bridge/lcu/import-runes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const body = (await res.json().catch(() => null)) as { ok?: boolean; name?: string; error?: string } | null;
+  if (!res.ok || !body?.ok) throw new Error(body?.error ?? 'No se pudieron exportar las runas.');
+  return { ok: true, name: body.name ?? payload.name };
+}
+
+export async function importItemsToLcu(payload: {
+  title: string;
+  championId: number;
+  mapId: number;
+  blocks: { type: string; items: number[] }[];
+}): Promise<{ ok: true }> {
+  const res = await apiFetch('/bridge/lcu/import-items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+  if (!res.ok || !body?.ok) throw new Error(body?.error ?? 'No se pudieron exportar los objetos.');
+  return { ok: true };
+}
+
+export async function importSpellsToLcu(spell1Id: number, spell2Id: number): Promise<{ ok: true }> {
+  const res = await apiFetch('/bridge/lcu/import-spells', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ spell1Id, spell2Id }),
+  });
+  const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+  if (!res.ok || !body?.ok) throw new Error(body?.error ?? 'No se pudieron aplicar los hechizos.');
+  return { ok: true };
+}
+
 export interface ModeChampEval {
   champion: string;
   mode: string;

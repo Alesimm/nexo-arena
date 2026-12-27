@@ -10,21 +10,23 @@ import {
 } from '../src/core/room';
 
 describe('protocolo de salas P2P (Paso 5)', () => {
-  it('genera códigos cortos legibles con prefijo NEXO-', () => {
+  it('genera códigos cortos legibles con prefijo VEYRA-', () => {
     const code = generateRoomCode(() => 0);
-    expect(code).toBe('NEXO-AAAAAA');
+    expect(code).toBe('VEYRA-AAAAAA');
     expect(normalizeRoomCode(code)).toBe(code);
   });
 
-  it('normaliza códigos escritos con o sin prefijo ni guion', () => {
-    expect(normalizeRoomCode('nexo4f8k2m')).toBe('NEXO-4F8K2M');
-    expect(normalizeRoomCode('4f8k2m')).toBe('NEXO-4F8K2M');
-    expect(normalizeRoomCode(' nexo-9z2p7q ')).toBe('NEXO-9Z2P7Q');
+  it('normaliza códigos escritos con VEYRA-, NEXO- o sin prefijo', () => {
+    expect(normalizeRoomCode('veyra4f8k2m')).toBe('VEYRA-4F8K2M');
+    expect(normalizeRoomCode('nexo4f8k2m')).toBe('VEYRA-4F8K2M');
+    expect(normalizeRoomCode('4f8k2m')).toBe('VEYRA-4F8K2M');
+    expect(normalizeRoomCode(' nexo-9z2p7q ')).toBe('VEYRA-9Z2P7Q');
     expect(normalizeRoomCode('corto')).toBeNull();
-    expect(normalizeRoomCode('NEXO-12345678')).toBeNull();
+    expect(normalizeRoomCode('VEYRA-12345678')).toBeNull();
   });
 
-  it('convierte códigos válidos en peerIds estables y rechaza inválidos', () => {
+  it('convierte códigos válidos en peerIds estables y compatibles con salas NEXO-', () => {
+    expect(roomPeerId('veyra-4f8k2m')).toBe('nexoarena-v1-nexo4f8k2m');
     expect(roomPeerId('nexo-4f8k2m')).toBe('nexoarena-v1-nexo4f8k2m');
     expect(() => roomPeerId('invalido')).toThrow();
   });

@@ -16,7 +16,7 @@ pub fn acquire_single_instance() -> bool {
     use windows::core::w;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
 
     unsafe {
         let handle = CreateMutexW(None, true, w!("Local\\VeyraLoL_SingleInstance_v1"));
@@ -26,6 +26,7 @@ pub fn acquire_single_instance() -> bool {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(hwnd) = FindWindowW(None, w!("VeyraLoL")) {
                 if !hwnd.is_invalid() {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                     let _ = SetForegroundWindow(hwnd);
                 }

@@ -36,6 +36,19 @@ export function BuildsPage() {
   };
 
   useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem('veyralol/pending-build');
+      if (!raw) return;
+      sessionStorage.removeItem('veyralol/pending-build');
+      const parsed = JSON.parse(raw) as { id?: string; pos?: string };
+      if (parsed.id) setSelectedId(parsed.id);
+      if (parsed.pos && ROLES.includes(parsed.pos as (typeof ROLES)[number])) setBuildRole(parsed.pos);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
     let alive = true;
     setLoadingTier(true);
     fetchOpggPicks(roleFilter).then((res) => {
@@ -145,6 +158,7 @@ export function BuildsPage() {
           mapId={mapId}
           queueName={queueMode}
           position={POS_FOR_ROLE[buildRole]}
+          onSelectCounter={(ch) => setRivalId(ch.id)}
         />
       </div>
     );

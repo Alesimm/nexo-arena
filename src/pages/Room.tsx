@@ -85,7 +85,7 @@ export function RoomPage() {
               <input
                 value={codeInput}
                 onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
-                placeholder="NEXO-4F8K2M"
+                placeholder="VEYRA-4F8K2M"
                 maxLength={14}
                 onKeyDown={(e) => e.key === 'Enter' && joinRoom(codeInput, name)}
               />

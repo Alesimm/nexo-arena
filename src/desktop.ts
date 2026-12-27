@@ -64,6 +64,8 @@ export interface DesktopState {
   win32Hook?: boolean;
   /** true si League of Legends está en primer plano ahora mismo. */
   lolFocused?: boolean;
+  /** true si VeyraLoL arranca automáticamente con Windows en la bandeja. */
+  autostart?: boolean;
   /** Timestamp de la última vez que el atajo llegó al proceso principal. */
   lastHotkeyAt?: number | null;
 }
@@ -105,6 +107,8 @@ export function useDesktop(): DesktopState | null {
 
 export const pushOverlayConfig = (config: OverlaySettings) => call('overlay/config', config).then(set);
 export const pushTrayConfig = (closeToTray: boolean) => call('tray/config', { closeToTray }).then(set);
+export const setAutostart = (enabled: boolean) => call('autostart', { enabled }).then(set);
+export const openExternalUrl = (url: string) => call('open-url', { url });
 export const quitApp = () => call('quit', {});
 export const setOverlayMode = (mode: OverlayMode | 'auto') => call('overlay/mode', { mode }).then(set);
 export const setCompactMove = (on: boolean) => call('overlay/move-compact', { on }).then(set);

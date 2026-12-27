@@ -100,15 +100,25 @@ pub fn route_window(w: &WebviewWindow, hash: &str) {
     let _ = w.eval(&js);
 }
 
+fn monitor_for_phys_point(app: &AppHandle, px: i32, py: i32) -> Option<tauri::Monitor> {
+    if let Ok(monitors) = app.available_monitors() {
+        for m in monitors {
+            let p = m.position();
+            let s = m.size();
+            if px >= p.x && px < p.x + (s.width as i32) && py >= p.y && py < p.y + (s.height as i32) {
+                return Some(m);
+            }
+        }
+    }
+    app.primary_monitor().ok().flatten()
+}
+
 fn overlay_bounds(app: &AppHandle, lol_rect: Option<PhysRect>) -> (f64, f64, f64, f64, f64) {
-    let scale = app
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| m.scale_factor())
-        .unwrap_or(1.0);
     if let Some(r) = lol_rect {
         if r.width >= 640 && r.height >= 400 {
+            let scale = monitor_for_phys_point(app, r.x + r.width / 2, r.y + r.height / 2)
+                .map(|m| m.scale_factor())
+                .unwrap_or(1.0);
             return (
                 (r.x as f64) / scale,
                 (r.y as f64) / scale,
@@ -119,6 +129,7 @@ fn overlay_bounds(app: &AppHandle, lol_rect: Option<PhysRect>) -> (f64, f64, f64
         }
     }
     if let Ok(Some(mon)) = app.primary_monitor() {
+        let scale = mon.scale_factor();
         let p = mon.position();
         let s = mon.size();
         return (
@@ -318,6 +329,7 @@ pub fn sync_main_window_geometry(app: &AppHandle) {
 }
 
 pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
     let (init_w, init_h) = if let Ok(Some(mon)) = app.primary_monitor() {
         let sf = mon.scale_factor();
         let wa = mon.work_area();
@@ -327,13 +339,15 @@ pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
     } else {
         (1280.0, 800.0)
     };
+    let bg = tauri::window::Color(9, 10, 12, 255);
     let mut b = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("VeyraLoL")
         .inner_size(init_w, init_h)
         .min_inner_size(960.0, 620.0)
         .decorations(false)
+        .background_color(bg)
         .center()
-        .visible(true);
+        .visible(!start_minimized);
     if let Ok(icon_img) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
         b = b.icon(icon_img).unwrap_or_else(|_| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -341,19 +355,20 @@ pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
                 .inner_size(init_w, init_h)
                 .min_inner_size(960.0, 620.0)
                 .decorations(false)
+                .background_color(bg)
                 .center()
-                .visible(true)
+                .visible(!start_minimized)
         });
     }
     b.build().ok()
 }
 
 pub fn phys_pos_to_logical(app: &AppHandle, pos: PhysicalPosition<i32>) -> (i32, i32) {
-    let sf = app.primary_monitor().ok().flatten().map(|m| m.scale_factor()).unwrap_or(1.0);
+    let sf = monitor_for_phys_point(app, pos.x, pos.y).map(|m| m.scale_factor()).unwrap_or(1.0);
     (((pos.x as f64) / sf).round() as i32, ((pos.y as f64) / sf).round() as i32)
 }
 
-pub fn phys_size_to_logical(app: &AppHandle, size: PhysicalSize<u32>) -> (u32, u32) {
-    let sf = app.primary_monitor().ok().flatten().map(|m| m.scale_factor()).unwrap_or(1.0);
+pub fn phys_size_to_logical(_app: &AppHandle, win: &tauri::Window, size: PhysicalSize<u32>) -> (u32, u32) {
+    let sf = win.scale_factor().unwrap_or(1.0);
     (((size.width as f64) / sf).round() as u32, ((size.height as f64) / sf).round() as u32)
 }

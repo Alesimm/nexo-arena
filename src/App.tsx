@@ -34,19 +34,26 @@ const icon = (d: ReactNode) => (
   </svg>
 );
 
-const NAV_ITEMS: { path: string; label: string; icon: ReactNode }[] = [
+const COMPANION_NAV: { path: string; label: string; icon: ReactNode }[] = [
   { path: '', label: 'Inicio', icon: icon(<path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z" />) },
   { path: 'vivo', label: 'En vivo', icon: icon(<path d="M3 12h4l3-8 4 16 3-8h4" />) },
+  { path: 'tracker', label: 'Tracker', icon: icon(<path d="M4 17l5-5 4 4 7-8M20 8h-5M20 8v5" />) },
   { path: 'builds', label: 'Builds', icon: icon(<path d="M12 2l2.6 6.2 6.4.6-4.8 4.2 1.4 6.4L12 16l-5.6 3.4 1.4-6.4L3 8.8l6.4-.6z" />) },
   { path: 'perfil', label: 'Mi perfil', icon: icon(<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 9c0-3.5 3.1-6 7-6s7 2.5 7 6" />) },
-  { path: 'tracker', label: 'Tracker', icon: icon(<path d="M4 17l5-5 4 4 7-8M20 8h-5M20 8v5" />) },
+];
+
+const ARENA_NAV: { path: string; label: string; icon: ReactNode }[] = [
+  { path: '', label: 'Resumen', icon: icon(<path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z" />) },
   { path: 'partida', label: 'Partida', icon: icon(<path d="M4 4l10 10M20 4 10 14M6 16l2 2M18 16l-2 2M4 20l3-3M20 20l-3-3" />) },
   { path: 'torneos', label: 'Torneos', icon: icon(<path d="M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 3 1.5 5 4 5m8-5h4c0 3-1.5 5-4 5m-4 3v4m-4 2h8" />) },
+  { path: 'salas', label: 'Salas', icon: icon(<path d="M16 11a3 3 0 1 0-3-3m3 13v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m19 0v-2a3.5 3.5 0 0 0-2.5-3.4M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" />) },
   { path: 'jugadores', label: 'Jugadores', icon: icon(<path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm-6 9c0-3.3 2.7-6 6-6s6 2.7 6 6m1-9a3 3 0 1 0-1-5.8M21 20c0-2.8-1.7-5-4-5.7" />) },
   { path: 'clasificacion', label: 'Ranking', icon: icon(<path d="M5 20V11m7 9V4m7 16v-6" />) },
   { path: 'ruletas', label: 'Ruletas', icon: icon(<path d="M12 3v18m9-9H3m15.4-6.4L5.6 18.4m12.8 0L5.6 5.6M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z" />) },
-  { path: 'salas', label: 'Salas', icon: icon(<path d="M16 11a3 3 0 1 0-3-3m3 13v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m19 0v-2a3.5 3.5 0 0 0-2.5-3.4M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" />) },
 ];
+
+const COMPANION_ROUTES = new Set(['vivo', 'tracker', 'builds', 'perfil']);
+const ARENA_ROUTES = new Set(['partida', 'torneos', 'salas', 'jugadores', 'clasificacion', 'ruletas']);
 
 function page(route: string[]): ReactNode {
   const [a, b] = route;
@@ -123,8 +130,24 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
   const room = useRoom();
   const current = route[0] ?? '';
   const { overlay, autoOpenLive, closeToTray, autoCheckUpdates, uiScale } = app.settings;
+  const appMode = app.settings.appMode ?? 'companion';
+  const navItems = appMode === 'arena' ? ARENA_NAV : COMPANION_NAV;
   const [zoomToast, setZoomToast] = useState<number | null>(null);
   const zoomTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (ARENA_ROUTES.has(current) && appMode !== 'arena') {
+      saveSettings({ appMode: 'arena' });
+    } else if (COMPANION_ROUTES.has(current) && appMode !== 'companion') {
+      saveSettings({ appMode: 'companion' });
+    }
+  }, [current, appMode]);
+
+  const switchMode = (next: 'companion' | 'arena') => {
+    if (next === appMode && current === '') return;
+    saveSettings({ appMode: next });
+    navigate('');
+  };
 
   // Zoom global con Ctrl+/Ctrl-/Ctrl+0 y Ctrl+rueda del ratón sincronizado con Ajustes.
   useEffect(() => {
@@ -222,6 +245,30 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
             <img className="brand-logo" src="./brand-logo.png" width={28} height={28} alt="" />
             <strong>VeyraLoL</strong>
           </button>
+          <div className="mode-switch" role="tablist" aria-label="Modo de la aplicación">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={appMode === 'companion'}
+              className={cx(appMode === 'companion' && 'on')}
+              onClick={() => switchMode('companion')}
+              title="Tracker, partidas en vivo, builds y perfil de League of Legends"
+            >
+              <span>Companion</span>
+              {(inGame || inChampSelect) && <i className="mode-dot live" aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={appMode === 'arena'}
+              className={cx(appMode === 'arena' && 'on')}
+              onClick={() => switchMode('arena')}
+              title="Partidas personalizadas, torneos, salas online, ranking y ruletas con amigos"
+            >
+              <span>Arena</span>
+              {(room.status === 'connected' || Boolean(app.pending)) && <i className="mode-dot" aria-hidden="true" />}
+            </button>
+          </div>
           <ClientStatus />
         </div>
         <nav
@@ -233,8 +280,8 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
             }
           }}
         >
-          {NAV_ITEMS.map((n) => (
-            <a key={n.path} href={`#/${n.path}`} className={cx(current === n.path && 'on')} aria-current={current === n.path ? 'page' : undefined}>
+          {navItems.map((n) => (
+            <a key={`${appMode}-${n.path}`} href={`#/${n.path}`} className={cx(current === n.path && 'on')} aria-current={current === n.path ? 'page' : undefined}>
               {n.icon}
               <span>{n.label}</span>
               {n.path === 'partida' && app.pending && <i className="nav-dot" title="Partida en preparación" />}
@@ -294,7 +341,7 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
         </div>
       </header>
       <main className="main">
-        <div key={route.slice(0, 2).join('/')} className="page">
+        <div key={`${appMode}:${route.slice(0, 2).join('/')}`} className="page">
           <Suspense fallback={null}>{page(route)}</Suspense>
         </div>
         <footer className="foot">{LEGAL_API}</footer>

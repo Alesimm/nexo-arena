@@ -33,7 +33,7 @@ export function SplashScreen({ enabled = true, onReveal }: { enabled?: boolean; 
 
     const DURATION_MS = 720;
     const HOLD_MS = 80;
-    const EXIT_MS = 380;
+    const EXIT_MS = 600;
 
     const startLoop = () => {
       const start = performance.now();

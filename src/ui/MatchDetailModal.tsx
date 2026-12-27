@@ -18,6 +18,7 @@ export function MatchDetailModal({
   onClose,
   loadDetail,
   focusLabel = 'Tú',
+  onSelectPlayer,
 }: {
   match: LcuMatchItem;
   queueLabel: string;
@@ -25,6 +26,7 @@ export function MatchDetailModal({
   onClose: () => void;
   loadDetail?: () => Promise<LcuMatchDetail>;
   focusLabel?: string;
+  onSelectPlayer?: (riotId: string) => void;
 }) {
   const [detail, setDetail] = useState<LcuMatchDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -122,9 +124,20 @@ export function MatchDetailModal({
                       </div>
                     )}
                     <div style={{ minWidth: 0 }}>
-                      <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {p.riotId} {p.isMe && <em className="tag" style={{ fontSize: 10, padding: '1px 5px' }}>{focusLabel}</em>}
-                      </strong>
+                      {onSelectPlayer && p.riotId && p.riotId.includes('#') ? (
+                        <button
+                          type="button"
+                          className="mdet-player-link"
+                          title={`Ver perfil de ${p.riotId} en Tracker`}
+                          onClick={() => onSelectPlayer(p.riotId)}
+                        >
+                          {p.riotId} {p.isMe && <em className="tag" style={{ fontSize: 10, padding: '1px 5px' }}>{focusLabel}</em>}
+                        </button>
+                      ) : (
+                        <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {p.riotId} {p.isMe && <em className="tag" style={{ fontSize: 10, padding: '1px 5px' }}>{focusLabel}</em>}
+                        </strong>
+                      )}
                       <small className="muted">
                         {ch?.name ?? p.championKey} · Nv. {p.level}
                       </small>

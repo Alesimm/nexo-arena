@@ -1776,6 +1776,91 @@ pub fn parse_opgg_game_detail(text: &str, game_id: &str) -> Option<Value> {
     }))
 }
 
+pub fn parse_opgg_lane_matchup(text: &str, opponent_name: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let d = v.get("data")?;
+    let tip = d["opponent_champion_tip"]
+        .as_str()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let lane_adv = d["lane_advantage_champion"].as_str().map(|s| s.to_string());
+    let solo_kill_adv = d["lane_solo_kill_advantage_champion"].as_str().map(|s| s.to_string());
+    let play_style = d["recommended_play_style"].as_str().map(|s| s.to_string());
+
+    let opp_lc = opponent_name.trim().to_lowercase();
+    let counter_hit = d["counters"].as_array().and_then(|arr| {
+        arr.iter().find(|c| {
+            c["champion_name"]
+                .as_str()
+                .map(|n| n.trim().to_lowercase() == opp_lc)
+                .unwrap_or(false)
+        })
+    });
+    let (matchup_wr, matchup_games) = if let Some(c) = counter_hit {
+        let play = c["play"].as_u64().unwrap_or(0);
+        let win = c["win"].as_u64().unwrap_or(0);
+        let wr = if play > 0 { Some(win as f64 / play as f64) } else { None };
+        (wr, play)
+    } else {
+        let avg = &d["summary"]["average_stats"];
+        (avg["win_rate"].as_f64(), avg["play"].as_u64().unwrap_or(0))
+    };
+
+    let runes = d["runes"].as_array().and_then(|arr| arr.first()).and_then(|r| {
+        let primary_style = r["primary_page_id"].as_u64()?;
+        let secondary_style = r["secondary_page_id"].as_u64()?;
+        let primary_ids: Vec<u64> = r["primary_rune_ids"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+            .unwrap_or_default();
+        let secondary_ids: Vec<u64> = r["secondary_rune_ids"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+            .unwrap_or_default();
+        let stat_mods: Vec<u64> = r["stat_mod_ids"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+            .unwrap_or_default();
+        Some(json!({
+            "primaryStyleId": primary_style,
+            "primaryIds": primary_ids,
+            "secondaryStyleId": secondary_style,
+            "secondaryIds": secondary_ids,
+            "statModIds": stat_mods,
+            "play": r["play"].as_u64().unwrap_or(0),
+            "win": r["win"].as_u64().unwrap_or(0),
+        }))
+    });
+
+    let core_items: Vec<u64> = d["core_items"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .and_then(|c| c["ids"].as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+        .unwrap_or_default();
+
+    let spells: Vec<u64> = d["summoner_spells"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .and_then(|s| s["ids"].as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+        .unwrap_or_default();
+
+    Some(json!({
+        "opponent": opponent_name,
+        "tip": tip,
+        "laneAdvantage": lane_adv,
+        "soloKillAdvantage": solo_kill_adv,
+        "playStyle": play_style,
+        "matchupWinRate": matchup_wr,
+        "matchupGames": matchup_games,
+        "runes": runes,
+        "coreItems": core_items,
+        "spells": spells,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1874,5 +1959,11 @@ mod tests {
         let det = parse_opgg_game_detail(d_txt, "abc=").expect("opgg detail");
         assert_eq!(det["players"][0]["isMe"], json!(true));
         assert_eq!(det["teams"]["blue"]["kills"], json!(15));
+
+        let mup_txt = r#"{"data":{"summary":{"average_stats":{"play":1000,"win_rate":0.51}},"opponent_champion_tip":"Hold E for R","lane_advantage_champion":"Zed","lane_solo_kill_advantage_champion":"Zed","recommended_play_style":"even","counters":[{"champion_name":"Zed","play":500,"win":260}],"runes":[{"primary_page_id":8100,"primary_rune_ids":[8112,8139,8140,8106],"secondary_page_id":8200,"secondary_rune_ids":[8210,8226],"stat_mod_ids":[5005,5008,5001],"play":200,"win":105}],"core_items":[{"ids":[3118,4645,3157]}],"summoner_spells":[{"ids":[4,14]}]}}"#;
+        let mup = parse_opgg_lane_matchup(mup_txt, "Zed").expect("matchup");
+        assert_eq!(mup["laneAdvantage"], json!("Zed"));
+        assert_eq!(mup["matchupGames"], json!(500));
+        assert_eq!(mup["coreItems"], json!([3118, 4645, 3157]));
     }
 }

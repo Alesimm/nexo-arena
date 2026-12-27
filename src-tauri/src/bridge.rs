@@ -2,8 +2,9 @@ use crate::demo::{demo_clock, demo_game};
 use crate::parsers::{
     estimate_unranked_augment, norm_aug, num_u64, parse_champ_select, parse_eog, parse_history, parse_lcu_match_detail,
     parse_lcu_match_list, parse_lcu_ranked, parse_live, parse_lobby, parse_opgg_analysis, parse_opgg_aram_augments,
-    parse_opgg_game_detail, parse_opgg_leaderboard, parse_opgg_pro_match, parse_opgg_summoner_matches,
-    parse_opgg_summoner_profile, parse_opgg_synergies, parse_opgg_tier_list, resolve_queue_name, riot_id_of,
+    parse_opgg_game_detail, parse_opgg_lane_matchup, parse_opgg_leaderboard, parse_opgg_pro_match,
+    parse_opgg_summoner_matches, parse_opgg_summoner_profile, parse_opgg_synergies, parse_opgg_tier_list,
+    resolve_queue_name, riot_id_of,
 };
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -216,7 +217,7 @@ impl BridgeEngine {
             .unwrap_or_else(|_| reqwest::Client::new());
         let public_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))
-            .user_agent("VeyraLoL/1.0.1")
+            .user_agent("VeyraLoL/1.1.0")
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -280,7 +281,7 @@ impl BridgeEngine {
         });
     }
 
-    async fn lcu_get(&self, pathname: &str) -> (u16, Option<Value>) {
+    async fn lcu_request(&self, method: &str, pathname: &str, body: Option<Value>) -> (u16, Option<Value>) {
         let Some((port, pass, path_str)) = find_lockfile() else {
             let mut g = self.inner.lock().unwrap();
             g.lockfile_path = None;
@@ -292,7 +293,12 @@ impl BridgeEngine {
         }
         let auth = base64::engine::general_purpose::STANDARD.encode(format!("riot:{pass}"));
         let url = format!("https://127.0.0.1:{port}{pathname}");
-        match self.local_client.get(&url).header("Authorization", format!("Basic {auth}")).send().await {
+        let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
+        let mut req = self.local_client.request(m, &url).header("Authorization", format!("Basic {auth}"));
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        match req.send().await {
             Ok(r) => {
                 let st = r.status().as_u16();
                 let j = r.json::<Value>().await.ok();
@@ -300,6 +306,10 @@ impl BridgeEngine {
             }
             Err(_) => (0, None),
         }
+    }
+
+    async fn lcu_get(&self, pathname: &str) -> (u16, Option<Value>) {
+        self.lcu_request("GET", pathname, None).await
     }
 
     async fn live_get(&self, pathname: &str) -> (u16, Option<Value>) {
@@ -651,7 +661,7 @@ impl BridgeEngine {
             if !obj.contains_key("lang") {
                 obj.insert("lang".into(), json!("es_ES"));
             }
-            obj.insert("client_app".into(), json!("VeyraLoL/1.0.1"));
+            obj.insert("client_app".into(), json!("VeyraLoL/1.1.0"));
         }
         let body = json!({
             "jsonrpc": "2.0",
@@ -1246,6 +1256,188 @@ impl BridgeEngine {
             }
             return (404, json!({ "error": "Sin datos en vivo para esta combinación." }));
         }
+        if pathname == "/bridge/meta/matchup" {
+            let champ = params.get("champion").map(|s| s.trim()).unwrap_or("");
+            let opp = params.get("opponent").map(|s| s.trim()).unwrap_or("");
+            let pos = params.get("position").map(|s| s.trim()).unwrap_or("MID");
+            if champ.is_empty() || opp.is_empty() {
+                return (400, json!({ "error": "Faltan los campeones del enfrentamiento." }));
+            }
+            let norm_pos = {
+                let p = opgg_pos(pos);
+                if p == "all" { "MID".to_string() } else { p.to_uppercase() }
+            };
+            let ckey = format!("mup:{champ}:{opp}:{norm_pos}");
+            let hit = { self.inner.lock().unwrap().build_cache.get(&ckey).filter(|e| e.at.elapsed() < Duration::from_secs(900)).map(|e| e.data.clone()) };
+            if let Some(v) = hit {
+                return (200, v);
+            }
+            let Some(txt) = self.opgg_mcp_call("lol_get_lane_matchup_guide", json!({
+                "my_champion": opgg_champ(champ),
+                "opponent_champion": opgg_champ(opp),
+                "position": norm_pos,
+                "lang": "es_ES",
+            })).await else {
+                return (502, json!({ "error": "No se pudo consultar la guía de enfrentamiento." }));
+            };
+            let Some(parsed) = parse_opgg_lane_matchup(&txt, opp) else {
+                return (404, json!({ "error": "Sin guía disponible para este duelo." }));
+            };
+            {
+                let mut g = self.inner.lock().unwrap();
+                if g.build_cache.len() >= 180 {
+                    if let Some(k) = g.build_cache.keys().next().cloned() {
+                        g.build_cache.remove(&k);
+                    }
+                }
+                g.build_cache.insert(ckey, CacheEntry { at: Instant::now(), data: parsed.clone() });
+            }
+            return (200, parsed);
+        }
+        if pathname == "/bridge/lcu/import-runes" && method == "POST" {
+            let Some(b) = body else {
+                return (400, json!({ "error": "Datos de runas inválidos." }));
+            };
+            let name = b["name"].as_str().unwrap_or("VeyraLoL").trim().chars().take(30).collect::<String>();
+            let primary_style = b["primaryStyleId"].as_u64().unwrap_or(0);
+            let sub_style = b["subStyleId"].as_u64().unwrap_or(0);
+            let mut perks: Vec<u64> = b["selectedPerkIds"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_u64()).filter(|&id| id > 0).collect())
+                .unwrap_or_default();
+            if perks.len() == 6 {
+                perks.extend_from_slice(&[5008, 5008, 5001]);
+            }
+            if primary_style == 0 || sub_style == 0 || perks.len() != 9 {
+                return (400, json!({ "error": "La página de runas está incompleta." }));
+            }
+            let (ps, pj) = self.lcu_get("/lol-perks/v1/pages").await;
+            if ps == 0 {
+                return (503, json!({ "error": "Abre League of Legends para exportar las runas." }));
+            }
+            if let Some(arr) = pj.as_ref().and_then(|v| v.as_array()) {
+                let target_id = arr
+                    .iter()
+                    .find(|p| p["isEditable"].as_bool() == Some(true) && p["name"].as_str().map(|n| n.starts_with("VeyraLoL")).unwrap_or(false))
+                    .or_else(|| arr.iter().find(|p| p["isEditable"].as_bool() == Some(true)))
+                    .and_then(|p| p["id"].as_u64());
+                if let Some(id) = target_id {
+                    let _ = self.lcu_request("DELETE", &format!("/lol-perks/v1/pages/{id}"), None).await;
+                }
+            }
+            let (cs, _) = self.lcu_request("POST", "/lol-perks/v1/pages", Some(json!({
+                "name": name,
+                "primaryStyleId": primary_style,
+                "subStyleId": sub_style,
+                "selectedPerkIds": perks,
+                "current": true,
+            }))).await;
+            if cs == 200 || cs == 201 {
+                return (200, json!({ "ok": true, "name": name }));
+            }
+            return (502, json!({ "error": "El cliente de LoL rechazó la página de runas (revisa que estés fuera de partida)." }));
+        }
+        if pathname == "/bridge/lcu/import-items" && method == "POST" {
+            let Some(b) = body else {
+                return (400, json!({ "error": "Datos de objetos inválidos." }));
+            };
+            let title = b["title"].as_str().unwrap_or("VeyraLoL").trim().chars().take(48).collect::<String>();
+            let champ_id = b["championId"].as_u64().unwrap_or(0);
+            let map_id = b["mapId"].as_u64().unwrap_or(11);
+            let formatted_blocks: Vec<Value> = b["blocks"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|blk| {
+                            let bt = blk["type"].as_str().unwrap_or("Objetos");
+                            let items: Vec<Value> = blk["items"]
+                                .as_array()
+                                .map(|ia| {
+                                    ia.iter()
+                                        .filter_map(|x| x.as_u64())
+                                        .filter(|&id| id > 0)
+                                        .map(|id| json!({ "id": id.to_string(), "count": 1 }))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if items.is_empty() {
+                                None
+                            } else {
+                                Some(json!({ "type": bt, "items": items }))
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if formatted_blocks.is_empty() {
+                return (400, json!({ "error": "No hay objetos válidos para exportar." }));
+            }
+            let (ms, mj) = self.lcu_get("/lol-summoner/v1/current-summoner").await;
+            if ms != 200 || mj.is_none() {
+                return (503, json!({ "error": "Abre League of Legends para exportar los objetos." }));
+            }
+            let me = mj.unwrap();
+            let summoner_id = me["summonerId"].as_u64().unwrap_or(0);
+            let account_id = me["accountId"].as_u64().unwrap_or(summoner_id);
+            if summoner_id == 0 {
+                return (502, json!({ "error": "No se pudo leer tu cuenta en el cliente de LoL." }));
+            }
+            let path = format!("/lol-item-sets/v1/item-sets/{summoner_id}/sets");
+            let (_, existing_opt) = self.lcu_get(&path).await;
+            let mut sets: Vec<Value> = existing_opt
+                .as_ref()
+                .and_then(|v| v["itemSets"].as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|s| s["title"].as_str() != Some(title.as_str()))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let uid = format!("veyralol-{champ_id}-{map_id}");
+            sets.push(json!({
+                "uid": uid,
+                "title": title,
+                "mode": "any",
+                "map": if map_id == 12 { "HA" } else { "SR" },
+                "type": "custom",
+                "sortrank": 1,
+                "startedFrom": "blank",
+                "associatedChampions": if champ_id > 0 { json!([champ_id]) } else { json!([]) },
+                "associatedMaps": [map_id],
+                "blocks": formatted_blocks,
+            }));
+            let (ps, _) = self.lcu_request("PUT", &path, Some(json!({
+                "accountId": account_id,
+                "itemSets": sets,
+                "timestamp": now_ms(),
+            }))).await;
+            if ps == 200 || ps == 201 || ps == 204 {
+                return (200, json!({ "ok": true, "title": title }));
+            }
+            return (502, json!({ "error": "El cliente de LoL no permitió guardar el conjunto de objetos." }));
+        }
+        if pathname == "/bridge/lcu/import-spells" && method == "POST" {
+            let Some(b) = body else {
+                return (400, json!({ "error": "Hechizos inválidos." }));
+            };
+            let s1 = b["spell1Id"].as_u64().unwrap_or(0);
+            let s2 = b["spell2Id"].as_u64().unwrap_or(0);
+            if s1 == 0 || s2 == 0 {
+                return (400, json!({ "error": "Faltan los IDs de hechizos." }));
+            }
+            let (cs, _) = self.lcu_request("PATCH", "/lol-champ-select/v1/session/my-selection", Some(json!({
+                "spell1Id": s1,
+                "spell2Id": s2,
+            }))).await;
+            if cs == 200 || cs == 204 {
+                return (200, json!({ "ok": true }));
+            }
+            if cs == 0 {
+                return (503, json!({ "error": "Abre League of Legends para aplicar hechizos." }));
+            }
+            return (409, json!({ "error": "Solo puedes aplicar hechizos durante la selección de campeones." }));
+        }
         if pathname == "/bridge/lcu/me" {
             let (ms, mj) = self.lcu_get("/lol-summoner/v1/current-summoner").await;
             if ms != 200 || mj.is_none() {
@@ -1583,10 +1775,14 @@ mod tests {
         let augs = aug["augments"].as_array().expect("augments");
         assert!(augs.len() >= 130, "expected >= 130 augments, got {}", augs.len());
 
-        let up = Arc::new(Mutex::new(UpdateState::new("1.0.1".into())));
+        let up = Arc::new(Mutex::new(UpdateState::new("1.1.0".into())));
         let up_res = check_for_updates(up, eng.public_client.clone(), true).await;
         assert!(up_res.error.is_none(), "unexpected updater error: {:?}", up_res.error);
         assert!(up_res.status == "up-to-date" || up_res.status == "available", "unexpected status: {}", up_res.status);
+
+        let (st_mup, mup) = eng.handle_request("GET", "/bridge/meta/matchup", "champion=Ahri&opponent=Zed&position=MID", None).await;
+        assert_eq!(st_mup, 200);
+        assert_eq!(mup["opponent"], json!("Zed"));
 
         let (st_trk, trk) = eng.handle_request("GET", "/bridge/tracker/summoner", "riotId=Hugo+Pe%C3%B1a%23Maria&region=EUW", None).await;
         assert_eq!(st_trk, 200);
