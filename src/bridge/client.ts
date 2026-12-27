@@ -497,12 +497,21 @@ export interface OpggPicksData {
   synergies: OpggSynergyPick[];
 }
 
+const picksClientCache = new Map<string, { at: number; data: OpggPicksData }>();
+
 export async function fetchOpggPicks(position: string, ally?: string | null, allyPos?: string | null, refresh = false): Promise<OpggPicksData | null> {
+  const ckey = `${position}:${ally ?? ''}:${allyPos ?? ''}`;
+  if (!refresh) {
+    const hit = picksClientCache.get(ckey);
+    if (hit && Date.now() - hit.at < 120_000) return hit.data;
+  }
   try {
     const q = `position=${encodeURIComponent(position)}&ally=${encodeURIComponent(ally ?? '')}&allyPos=${encodeURIComponent(allyPos ?? '')}${refresh ? '&refresh=1' : ''}`;
     const res = await apiFetch(`/bridge/meta/picks?${q}`);
     if (!res.ok) return null;
-    return (await res.json()) as OpggPicksData;
+    const data = (await res.json()) as OpggPicksData;
+    picksClientCache.set(ckey, { at: Date.now(), data });
+    return data;
   } catch {
     return null;
   }
@@ -614,6 +623,40 @@ export interface TrackerSummonerData {
   totalSeasonGames: number;
   matches: TrackerMatchItem[];
   fetchedAt: number;
+}
+
+export interface TrackerTrendingPlayer {
+  riotId: string;
+  region: string;
+  champion: string;
+  rank: number;
+  level: number | null;
+  profileImageUrl: string | null;
+  tier: string;
+  division: string | null;
+  lp: number;
+  wins: number;
+  losses: number;
+  winrate: number;
+  hotStreak: boolean;
+}
+
+const trendingClientCache = new Map<string, { at: number; players: TrackerTrendingPlayer[] }>();
+
+export async function fetchTrackerTrending(region: string): Promise<TrackerTrendingPlayer[]> {
+  const reg = region.toUpperCase();
+  const hit = trendingClientCache.get(reg);
+  if (hit && Date.now() - hit.at < 15 * 60_000) return hit.players;
+  try {
+    const res = await apiFetch(`/bridge/tracker/trending?region=${encodeURIComponent(reg)}`);
+    if (!res.ok) return [];
+    const body = (await res.json()) as { players?: TrackerTrendingPlayer[] };
+    const players = Array.isArray(body.players) ? body.players : [];
+    if (players.length > 0) trendingClientCache.set(reg, { at: Date.now(), players });
+    return players;
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchTrackerSummoner(riotId: string, region: string, refresh = false): Promise<TrackerSummonerData> {

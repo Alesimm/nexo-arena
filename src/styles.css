@@ -995,13 +995,21 @@ html[data-font='lg'] body { font-size: calc(15.5px * var(--ui-scale, 0.96)); }
 .builds-champ-chip span { display: flex; flex-direction: column; min-width: 0; }
 .builds-champ-chip strong { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .builds-champ-chip small { font-size: 11px; color: var(--muted); }
-.builds-featured { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.builds-feat-card { display: flex; flex-direction: column; justify-content: space-between; min-height: 128px; padding: 12px; border-radius: 12px; border: 1px solid var(--border-strong); background-size: cover; background-position: center 22%; color: #fff; text-align: left; transition: border-color .14s, transform .14s; }
-.builds-feat-card:hover { border-color: var(--accent-hover); transform: translateY(-2px); }
-.builds-feat-foot { display: flex; align-items: center; gap: 10px; }
-.builds-feat-foot img { border-radius: 8px; border: 1px solid rgba(255,255,255,.22); }
-.builds-feat-foot strong { display: block; font-size: 14px; }
-.builds-feat-foot small { font-size: 11.5px; color: var(--text-2); }
+.builds-featured { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; width: 100%; }
+.builds-feat-card { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; min-height: 164px; padding: 14px; border-radius: 14px; border: 1px solid var(--border-strong); background: var(--surface-2); color: #fff; text-align: left; transition: border-color .16s ease, transform .16s ease, box-shadow .16s ease; }
+.builds-feat-bg { position: absolute; inset: 0; background-size: cover; background-position: center 18%; transition: transform .32s cubic-bezier(.22, 1, .36, 1); z-index: 0; }
+.builds-feat-scrim { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(10, 11, 15, .12) 0%, rgba(10, 11, 15, .36) 44%, rgba(10, 11, 15, .92) 100%); z-index: 1; }
+.builds-feat-card:hover { border-color: var(--accent-hover); transform: translateY(-2px); box-shadow: 0 12px 28px rgba(0, 0, 0, .42); }
+.builds-feat-card:hover .builds-feat-bg { transform: scale(1.045); }
+.builds-feat-top, .builds-feat-foot { position: relative; z-index: 2; }
+.builds-feat-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.builds-feat-role { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; background: rgba(12, 13, 17, .74); border: 1px solid rgba(255, 255, 255, .16); backdrop-filter: blur(6px); font-size: 11px; font-weight: 600; color: #f0eee9; }
+.builds-feat-foot { display: flex; align-items: center; gap: 11px; }
+.builds-feat-foot img { border-radius: 9px; border: 1.5px solid rgba(255, 255, 255, .28); flex: none; box-shadow: 0 4px 12px rgba(0, 0, 0, .45); }
+.builds-feat-foot strong { display: block; font-size: 15px; line-height: 1.15; text-shadow: 0 1px 6px rgba(0, 0, 0, .65); }
+.builds-feat-foot small { font-size: 11.5px; color: #e2e0da; text-shadow: 0 1px 6px rgba(0, 0, 0, .65); }
+@media (max-width: 1080px) { .builds-featured { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 680px) { .builds-featured { grid-template-columns: 1fr; } }
 .builds-detail-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
 .aug-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .aug-card { display: flex; flex-direction: column; gap: 4px; padding: 9px 11px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--border); }
@@ -1243,7 +1251,7 @@ html[data-font='lg'] body { font-size: calc(15.5px * var(--ui-scale, 0.96)); }
 .top-settings.on { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
 
 /* Superficies, controles y botones (compactos, silenciosos y uniformes) */
-.main { max-width: 1360px; padding: 22px clamp(18px, 3vw, 38px) 22px; }
+.main { max-width: 1680px; padding: 22px clamp(18px, 2.6vw, 40px) 22px; }
 .panel, .stat, .player-card, .tournament-card, .game-card, .team-card, .set-card, .rank-card, .bp-card, .csug-card, .csug-favs, .blitz-box, .builds-detail-bar, .live-banner, .live-wait, .modal { border-radius: var(--radius); border-color: var(--border); background: var(--surface); }
 .modal { border-radius: 14px; border-color: var(--border-strong); }
 .btn { height: 30px; border-radius: 7px; font-size: 12px; font-weight: 550; padding: 0 12px; line-height: 1; gap: 6px; background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--text); box-shadow: none; transition: background .15s ease, border-color .15s ease, color .15s ease, transform .08s ease; }
@@ -1809,3 +1817,30 @@ html[data-font='lg'] body { font-size: calc(15.5px * var(--ui-scale, 0.96)); }
   .comp-search-bar > button { grid-column: auto; }
   .comp-mid-grid { grid-template-columns: 1fr; }
 }
+
+/* ── v1.1.1: Hub inicial del Tracker (búsquedas recientes y destacados en vivo) ── */
+.trk-hub { display: flex; flex-direction: column; gap: 14px; }
+.trk-recent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.trk-recent-card { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 9px 11px; border-radius: 11px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); text-align: left; transition: border-color .14s ease, transform .12s ease; }
+.trk-recent-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+.trk-recent-card.mine { border-color: color-mix(in srgb, var(--accent) 42%, transparent); background: linear-gradient(90deg, var(--accent-soft), var(--surface-2)); cursor: pointer; }
+.trk-recent-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; background: none; border: 0; padding: 0; color: inherit; text-align: left; cursor: pointer; }
+.trk-recent-ava { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex: none; font-size: 11px; font-weight: 800; background: var(--surface-3); border: 1px solid var(--border-strong); color: var(--text-2); }
+.trk-recent-ava.mine { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: #fda4af; }
+.trk-recent-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.trk-recent-meta strong { font-size: 13px; }
+.trk-recent-meta small { font-size: 11px; color: var(--muted); }
+.trk-recent-del { border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.trk-recent-del:hover { color: #f87171; background: rgba(248, 113, 113, .12); }
+
+.trk-trend-regions { display: inline-flex; gap: 3px; padding: 2px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); }
+.trk-trend-regions button { border: 0; background: transparent; color: var(--muted); padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; cursor: pointer; transition: background .14s ease, color .14s ease; }
+.trk-trend-regions button:hover { color: var(--text); }
+.trk-trend-regions button.on { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
+.trk-trend-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.trk-trend-card { display: flex; flex-direction: column; gap: 9px; padding: 12px 13px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); text-align: left; cursor: pointer; transition: border-color .15s ease, transform .14s ease; }
+.trk-trend-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+.trk-trend-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.trk-loading.compact { padding: 16px; gap: 10px; }
+@media (max-width: 1080px) { .trk-trend-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 680px) { .trk-trend-grid { grid-template-columns: 1fr; } }

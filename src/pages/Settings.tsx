@@ -484,7 +484,7 @@ function Updates() {
     <>
       {!desktop && <div className="notice warn">La búsqueda y descarga automática de actualizaciones funciona en la app de escritorio.</div>}
       <div className="stat-row">
-        <Stat label="Versión instalada" value={`v${desktop?.version ?? '1.1.0'}`} sub="VeyraLoL (escritorio)" />
+        <Stat label="Versión instalada" value={`v${desktop?.version ?? '1.1.1'}`} sub="VeyraLoL (escritorio)" />
         <Stat
           label="Estado"
           value={statusLabel}

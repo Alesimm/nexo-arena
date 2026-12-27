@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   fetchTrackerMatchDetail,
   fetchTrackerSummoner,
+  fetchTrackerTrending,
   scoutRiotAccounts,
   useBridge,
   type RiotAccountScout,
   type RiotRankInfo,
   type TrackerMatchItem,
   type TrackerSummonerData,
+  type TrackerTrendingPlayer,
 } from '../bridge/client';
 import { loadLastProfile } from '../core/profileCache';
 import { REGIONS, ROLE_LABEL, ROLES } from '../core/types';
@@ -69,6 +71,7 @@ const QUEUE_LABEL: Record<number, string> = {
 interface RecentEntry {
   riotId: string;
   region: string;
+  at?: number;
 }
 
 function loadRecent(): RecentEntry[] {
@@ -475,7 +478,8 @@ function SearchTrackerView({
   onClearPending?: () => void;
 }) {
   const [recent, setRecent] = useState<RecentEntry[]>(() => loadRecent());
-  const [query, setQuery] = useState<string>(() => recent[0]?.riotId ?? '');
+  // El buscador siempre arranca vacío para escribir una nueva consulta de inmediato.
+  const [query, setQuery] = useState<string>('');
   const [region, setRegion] = useState<string>(() => recent[0]?.region ?? defaultRegion);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -483,6 +487,25 @@ function SearchTrackerView({
   const [queueFilter, setQueueFilter] = useState<'all' | '420' | '440' | '450' | '400'>('all');
   const [champFilter, setChampFilter] = useState<string>('ALL');
   const [selectedMatch, setSelectedMatch] = useState<TrackerMatchItem | null>(null);
+  const [trendRegion, setTrendRegion] = useState<string>(() => defaultRegion);
+  const [trending, setTrending] = useState<TrackerTrendingPlayer[]>([]);
+  const [loadingTrend, setLoadingTrend] = useState(false);
+
+  useEffect(() => {
+    if (data) return;
+    let alive = true;
+    setLoadingTrend(true);
+    fetchTrackerTrending(trendRegion)
+      .then((list) => {
+        if (alive) setTrending(list);
+      })
+      .finally(() => {
+        if (alive) setLoadingTrend(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [trendRegion, data]);
 
   const runSearch = useCallback(
     async (rawId: string, reg: string, refresh = false) => {
@@ -496,12 +519,15 @@ function SearchTrackerView({
       try {
         const res = await fetchTrackerSummoner(cleaned, reg, refresh);
         setData(res);
-        setQuery(res.riotId);
+        setQuery('');
         setRegion(res.region);
         setQueueFilter('all');
         setChampFilter('ALL');
         setRecent((prev) => {
-          const next = [{ riotId: res.riotId, region: res.region }, ...prev.filter((e) => !(e.riotId.toLowerCase() === res.riotId.toLowerCase() && e.region === res.region))].slice(0, 8);
+          const next = [
+            { riotId: res.riotId, region: res.region, at: Date.now() },
+            ...prev.filter((e) => !(e.riotId.toLowerCase() === res.riotId.toLowerCase() && e.region === res.region)),
+          ].slice(0, 8);
           saveRecent(next);
           return next;
         });
@@ -516,18 +542,15 @@ function SearchTrackerView({
 
   useEffect(() => {
     if (!pendingSearch?.riotId) return;
-    setQuery(pendingSearch.riotId);
     setRegion(pendingSearch.region || defaultRegion);
     void runSearch(pendingSearch.riotId, pendingSearch.region || defaultRegion, false);
     onClearPending?.();
   }, [pendingSearch, defaultRegion, runSearch, onClearPending]);
 
-  // Al entrar, si hay una búsqueda reciente o una cuenta local guardada, precargamos el campo (sin saturar la red si el usuario no busca).
-  useEffect(() => {
-    if (!query && defaultRiotId) {
-      setQuery(defaultRiotId);
-    }
-  }, [defaultRiotId, query]);
+  const clearAllRecent = () => {
+    setRecent([]);
+    saveRecent([]);
+  };
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -647,8 +670,11 @@ function SearchTrackerView({
           </Btn>
         </div>
 
-        {(recent.length > 0 || defaultRiotId) && (
+        {(recent.length > 0 || defaultRiotId) && data && (
           <div className="trk-recent-bar">
+            <button type="button" className="trk-recent-chip" onClick={() => { setData(null); setError(null); }}>
+              <span>← Inicio del Tracker</span>
+            </button>
             {defaultRiotId && (
               <button
                 type="button"
@@ -659,12 +685,11 @@ function SearchTrackerView({
                 <span>Mi cuenta: {defaultRiotId}</span>
               </button>
             )}
-            {recent.map((entry) => (
+            {recent.slice(0, 5).map((entry) => (
               <span key={`${entry.region}:${entry.riotId}`} className="trk-recent-chip">
                 <button
                   type="button"
                   onClick={() => {
-                    setQuery(entry.riotId);
                     setRegion(entry.region);
                     void runSearch(entry.riotId, entry.region, false);
                   }}
@@ -706,15 +731,144 @@ function SearchTrackerView({
       )}
 
       {!loading && !data && !error && (
-        <Empty title="Busca cualquier jugador de League of Legends">
-          <p className="muted">
-            Escribe un Riot ID (<code>Nombre#TAG</code>) y elige la región para ver sus rangos Solo/Dúo y Flexible,
-            campeones más jugados, curva de rendimiento y el detalle completo de sus últimas 20 partidas.
-          </p>
-          <p className="muted" style={{ fontSize: 12 }}>
-            100 % gratuito · sin claves de API · funciona incluso con League of Legends cerrado.
-          </p>
-        </Empty>
+        <div className="trk-hub">
+          {(recent.length > 0 || defaultRiotId) && (
+            <Panel
+              title="Búsquedas recientes"
+              actions={
+                recent.length > 0 ? (
+                  <Btn small kind="ghost" onClick={clearAllRecent}>
+                    Limpiar historial
+                  </Btn>
+                ) : undefined
+              }
+            >
+              <div className="trk-recent-grid">
+                {defaultRiotId && (
+                  <button
+                    type="button"
+                    className="trk-recent-card mine"
+                    onClick={() => void runSearch(defaultRiotId, defaultRegion, false)}
+                  >
+                    <span className="trk-recent-ava mine">{defaultRiotId.slice(0, 2).toUpperCase()}</span>
+                    <div className="trk-recent-meta">
+                      <strong className="trk-ellipsis">{defaultRiotId}</strong>
+                      <small>Mi cuenta local · {defaultRegion}</small>
+                    </div>
+                    <span className="trk-mc-cta">Abrir →</span>
+                  </button>
+                )}
+                {recent.map((entry) => (
+                  <div key={`${entry.region}:${entry.riotId}`} className="trk-recent-card">
+                    <button
+                      type="button"
+                      className="trk-recent-open"
+                      onClick={() => {
+                        setRegion(entry.region);
+                        void runSearch(entry.riotId, entry.region, false);
+                      }}
+                    >
+                      <span className="trk-recent-ava">{entry.riotId.slice(0, 2).toUpperCase()}</span>
+                      <div className="trk-recent-meta">
+                        <strong className="trk-ellipsis">{entry.riotId}</strong>
+                        <small className="muted">
+                          {entry.region}
+                          {entry.at ? ` · ${fmtAgo(entry.at)}` : ''}
+                        </small>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      className="trk-recent-del"
+                      onClick={() => removeRecent(entry)}
+                      aria-label={`Quitar ${entry.riotId}`}
+                      title="Quitar del historial"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          )}
+
+          <Panel
+            title="Jugadores destacados y más buscados"
+            actions={
+              <div className="trk-trend-regions" role="tablist" aria-label="Región de destacados">
+                {['LAS', 'LAN', 'BR', 'NA', 'EUW', 'KR'].map((reg) => (
+                  <button
+                    key={reg}
+                    type="button"
+                    role="tab"
+                    aria-selected={trendRegion === reg}
+                    className={cx(trendRegion === reg && 'on')}
+                    onClick={() => setTrendRegion(reg)}
+                  >
+                    {reg}
+                  </button>
+                ))}
+              </div>
+            }
+          >
+            {loadingTrend ? (
+              <div className="trk-loading compact">
+                <span className="spin" aria-hidden="true" />
+                <small className="muted">Cargando top jugadores de {trendRegion}…</small>
+              </div>
+            ) : trending.length === 0 ? (
+              <p className="muted">No se pudieron cargar los jugadores destacados de {trendRegion} ahora mismo.</p>
+            ) : (
+              <div className="trk-trend-grid">
+                {trending.map((tp) => {
+                  const tierLbl = formatTier(tp.tier, tp.division);
+                  const wrPct = Math.round(tp.winrate * 100);
+                  return (
+                    <button
+                      key={`${tp.region}:${tp.riotId}`}
+                      type="button"
+                      className="trk-trend-card"
+                      onClick={() => {
+                        setRegion(tp.region);
+                        void runSearch(tp.riotId, tp.region, false);
+                      }}
+                    >
+                      <div className="trk-trend-top">
+                        <div className="row gap-s center-y" style={{ minWidth: 0 }}>
+                          {tp.profileImageUrl ? (
+                            <img src={tp.profileImageUrl} width={38} height={38} alt="" className="trk-avatar" style={{ borderRadius: 10 }} loading="lazy" />
+                          ) : (
+                            <span className="trk-champ-fallback" style={{ width: 38, height: 38, borderRadius: 10 }}>{tp.riotId.slice(0, 2).toUpperCase()}</span>
+                          )}
+                          <div style={{ minWidth: 0, textAlign: 'left' }}>
+                            <strong className="trk-ellipsis">{tp.riotId}</strong>
+                            <small className="muted block">
+                              {tp.region} · Main {tp.champion}
+                            </small>
+                          </div>
+                        </div>
+                        <img src={img.rankCrest(tp.tier)} width={30} height={30} alt={tierLbl} loading="lazy" />
+                      </div>
+                      <div className="row between center-y">
+                        <span style={{ fontSize: 12.5 }}>
+                          <strong style={{ color: TIER_COLOR[tp.tier] ?? 'var(--text)' }}>{tierLbl}</strong>
+                          <small className="muted"> · {tp.lp} PL</small>
+                        </span>
+                        <span className={cx('trk-wr', wrPct >= 52 ? 'good' : wrPct <= 47 ? 'bad' : '')}>
+                          {wrPct}% WR
+                        </span>
+                      </div>
+                      <div className="row between center-y">
+                        <small className="muted">{tp.wins}V – {tp.losses}D</small>
+                        {tp.hotStreak ? <span className="trk-streak-pill">En racha</span> : <span className="trk-mc-cta">Ver perfil →</span>}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+        </div>
       )}
 
       {data && (

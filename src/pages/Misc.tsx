@@ -3,12 +3,12 @@ import { fetchLcuMe, fetchOpggPicks, useBridge, type LcuMeProfile, type OpggTier
 import { resolveBracket, tournamentChampion } from '../core/bracket';
 import { loadLastProfile, saveLastProfile } from '../core/profileCache';
 import { computeStats } from '../core/stats';
-import { FORMAT_LABEL, REGIONS } from '../core/types';
+import { FORMAT_LABEL, REGIONS, ROLE_LABEL } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
 import { useDesktop } from '../desktop';
 import { loadDemoPlayers, saveSettings, useApp } from '../store/store';
 import { Avatar, playerName } from '../ui/bits';
-import { Btn, cx, fmtDate, navigate, Panel, pct, plural, tierBadge } from '../ui/kit';
+import { Btn, cx, fmtDate, navigate, Panel, pct, plural, RoleIcon, tierBadge } from '../ui/kit';
 import { LiveBanner } from '../ui/LiveBanner';
 
 const TIER_ES: Record<string, string> = {
@@ -308,27 +308,35 @@ function CompanionHome() {
             </Btn>
           }
         >
-          <div className="builds-feat-grid">
+          <div className="builds-featured">
             {topMeta.map(({ pick, champ }) => {
               const tb = tierBadge(pick.tier);
+              const pos = pick.position ?? 'MID';
               return (
                 <button
-                  key={`${champ.id}-${pick.position ?? ''}`}
+                  key={`${champ.id}-${pos}`}
                   type="button"
                   className="builds-feat-card"
-                  style={{ backgroundImage: `linear-gradient(180deg, rgba(12,13,17,.18) 0%, rgba(12,13,17,.92) 85%), url(${img.splash(champ.id)})` }}
-                  onClick={() => openBuild(champ, pick.position)}
+                  onClick={() => openBuild(champ, pos)}
                 >
-                  <div className="row between center-y">
-                    <span className={cx('tier-pill', tb.cls)}>{tb.label}</span>
-                    {pick.position && <small className="chip" style={{ padding: '2px 7px', fontSize: 10.5 }}>{pick.position}</small>}
+                  <span
+                    className="builds-feat-bg"
+                    style={{ backgroundImage: `url(${img.splash(champ.id)})` }}
+                    aria-hidden="true"
+                  />
+                  <span className="builds-feat-scrim" aria-hidden="true" />
+                  <div className="builds-feat-top">
+                    <span className={cx('tier-pill', tb.cls)}>Tier {tb.label}</span>
+                    <span className="builds-feat-role">
+                      <RoleIcon role={pos} size={12} /> {ROLE_LABEL[pos] ?? pos}
+                    </span>
                   </div>
-                  <div className="row gap-s center-y">
-                    <img src={img.square(champs.version, champ.id)} width={34} height={34} alt={champ.name} style={{ borderRadius: 8, border: '1px solid var(--border-strong)' }} />
-                    <div style={{ textAlign: 'left' }}>
-                      <strong style={{ display: 'block', fontSize: 14 }}>{champ.name}</strong>
-                      <small style={{ color: '#86efac', fontSize: 11.5 }}>
-                        {(pick.winRate * 100).toFixed(1)}% WR · {(pick.pickRate * 100).toFixed(1)}% Pick
+                  <div className="builds-feat-foot">
+                    <img src={img.square(champs.version, champ.id)} width={42} height={42} alt={champ.name} />
+                    <div>
+                      <strong>{champ.name}</strong>
+                      <small>
+                        <b className="v-win">{(pick.winRate * 100).toFixed(1)}% WR</b> · {(pick.pickRate * 100).toFixed(1)}% Pick · {pick.kda.toFixed(1)} KDA
                       </small>
                     </div>
                   </div>

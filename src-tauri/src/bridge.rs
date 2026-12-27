@@ -4,7 +4,7 @@ use crate::parsers::{
     parse_lcu_match_list, parse_lcu_ranked, parse_live, parse_lobby, parse_opgg_analysis, parse_opgg_aram_augments,
     parse_opgg_game_detail, parse_opgg_lane_matchup, parse_opgg_leaderboard, parse_opgg_pro_match,
     parse_opgg_summoner_matches, parse_opgg_summoner_profile, parse_opgg_synergies, parse_opgg_tier_list,
-    resolve_queue_name, riot_id_of,
+    parse_opgg_trending_leaders, resolve_queue_name, riot_id_of,
 };
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -217,7 +217,7 @@ impl BridgeEngine {
             .unwrap_or_else(|_| reqwest::Client::new());
         let public_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))
-            .user_agent("VeyraLoL/1.1.0")
+            .user_agent("VeyraLoL/1.1.1")
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -661,7 +661,7 @@ impl BridgeEngine {
             if !obj.contains_key("lang") {
                 obj.insert("lang".into(), json!("es_ES"));
             }
-            obj.insert("client_app".into(), json!("VeyraLoL/1.1.0"));
+            obj.insert("client_app".into(), json!("VeyraLoL/1.1.1"));
         }
         let body = json!({
             "jsonrpc": "2.0",
@@ -1619,6 +1619,67 @@ impl BridgeEngine {
                 Err(_) => (500, json!({ "error": "No se pudo guardar la clave en este equipo." })),
             };
         }
+        if pathname == "/bridge/tracker/trending" {
+            let region = params.get("region").map(|s| s.trim().to_uppercase()).filter(|r| routing_for(r).is_some()).unwrap_or_else(|| "LAS".into());
+            let ckey = format!("trktrend:{region}");
+            let hit = { self.inner.lock().unwrap().scout_cache.get(&ckey).filter(|e| e.at.elapsed() < Duration::from_secs(1800)).map(|e| e.data.clone()) };
+            if let Some(v) = hit {
+                return (200, v);
+            }
+            let fields = json!([
+                "champion",
+                "region",
+                "leaderboard[].rank",
+                "leaderboard[].summoner.{game_name,tagline,level,profile_image_url}",
+                "leaderboard[].summoner.league_stats[].{game_type,win,lose,is_hot_streak}",
+                "leaderboard[].summoner.league_stats[].tier_info.{tier,division,lp}"
+            ]);
+            let f1 = self.opgg_mcp_call("lol_list_champion_leaderboard", json!({ "region": &region, "champion": "AHRI", "desired_output_fields": &fields }));
+            let f2 = self.opgg_mcp_call("lol_list_champion_leaderboard", json!({ "region": &region, "champion": "YASUO", "desired_output_fields": &fields }));
+            let f3 = self.opgg_mcp_call("lol_list_champion_leaderboard", json!({ "region": &region, "champion": "JINX", "desired_output_fields": &fields }));
+            let (r1, r2, r3) = tokio::join!(f1, f2, f3);
+            let mut combined = Vec::new();
+            let mut seen = HashSet::new();
+            for (txt_opt, champ) in [(r1, "Ahri"), (r2, "Yasuo"), (r3, "Jinx")] {
+                if let Some(txt) = txt_opt {
+                    for item in parse_opgg_trending_leaders(&txt, champ, &region) {
+                        let key = item["riotId"].as_str().unwrap_or("").to_lowercase();
+                        if !key.is_empty() && seen.insert(key) {
+                            combined.push(item);
+                        }
+                    }
+                }
+            }
+            let tier_rank = |t: &str| match t {
+                "CHALLENGER" => 0,
+                "GRANDMASTER" => 1,
+                "MASTER" => 2,
+                "DIAMOND" => 3,
+                "EMERALD" => 4,
+                _ => 5,
+            };
+            combined.sort_by(|a, b| {
+                let ta = tier_rank(a["tier"].as_str().unwrap_or(""));
+                let tb = tier_rank(b["tier"].as_str().unwrap_or(""));
+                ta.cmp(&tb).then_with(|| b["lp"].as_u64().unwrap_or(0).cmp(&a["lp"].as_u64().unwrap_or(0)))
+            });
+            combined.truncate(9);
+            let payload = json!({
+                "region": region,
+                "updatedAt": now_ms(),
+                "players": combined,
+            });
+            if !payload["players"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
+                let mut g = self.inner.lock().unwrap();
+                if g.scout_cache.len() >= 200 {
+                    if let Some(k) = g.scout_cache.keys().next().cloned() {
+                        g.scout_cache.remove(&k);
+                    }
+                }
+                g.scout_cache.insert(ckey, CacheEntry { at: Instant::now(), data: payload.clone() });
+            }
+            return (200, payload);
+        }
         if pathname == "/bridge/tracker/summoner" {
             let riot_id = params.get("riotId").map(|s| s.trim()).unwrap_or("");
             let region = params.get("region").map(|s| s.trim()).filter(|r| routing_for(r).is_some()).unwrap_or("LAS");
@@ -1775,10 +1836,14 @@ mod tests {
         let augs = aug["augments"].as_array().expect("augments");
         assert!(augs.len() >= 130, "expected >= 130 augments, got {}", augs.len());
 
-        let up = Arc::new(Mutex::new(UpdateState::new("1.1.0".into())));
+        let up = Arc::new(Mutex::new(UpdateState::new("1.1.1".into())));
         let up_res = check_for_updates(up, eng.public_client.clone(), true).await;
         assert!(up_res.error.is_none(), "unexpected updater error: {:?}", up_res.error);
         assert!(up_res.status == "up-to-date" || up_res.status == "available", "unexpected status: {}", up_res.status);
+
+        let (st_tr, tr) = eng.handle_request("GET", "/bridge/tracker/trending", "region=LAS", None).await;
+        assert_eq!(st_tr, 200);
+        assert!(!tr["players"].as_array().expect("trending players").is_empty(), "expected trending LAS players");
 
         let (st_mup, mup) = eng.handle_request("GET", "/bridge/meta/matchup", "champion=Ahri&opponent=Zed&position=MID", None).await;
         assert_eq!(st_mup, 200);

@@ -249,23 +249,22 @@ export function BuildsPage() {
                   key={`${champ.id}-${pos}`}
                   type="button"
                   className="builds-feat-card"
-                  style={{
-                    backgroundImage: `linear-gradient(180deg, rgba(14,15,20,.25), rgba(12,13,18,.96) 78%), url(${img.splash(champ.id)})`,
-                  }}
                   onClick={() => openChamp(champ, pos)}
                 >
-                  <div className="row between center-y" style={{ width: '100%' }}>
+                  <span className="builds-feat-bg" style={{ backgroundImage: `url(${img.splash(champ.id)})` }} aria-hidden="true" />
+                  <span className="builds-feat-scrim" aria-hidden="true" />
+                  <div className="builds-feat-top">
                     <span className={cx('tier-pill', tb.cls)}>Tier {tb.label}</span>
-                    <span className="tag">
+                    <span className="builds-feat-role">
                       <RoleIcon role={pos} size={12} /> {ROLE_LABEL[pos] ?? pos}
                     </span>
                   </div>
                   <div className="builds-feat-foot">
-                    <img src={img.square(version, champ.id)} width={38} height={38} alt={champ.name} />
+                    <img src={img.square(version, champ.id)} width={42} height={42} alt={champ.name} />
                     <div>
                       <strong>{champ.name}</strong>
                       <small>
-                        <b className="v-win">{(pick.winRate * 100).toFixed(1)}% WR</b> · {pick.kda.toFixed(1)} KDA
+                        <b className="v-win">{(pick.winRate * 100).toFixed(1)}% WR</b> · {(pick.pickRate * 100).toFixed(1)}% Pick · {pick.kda.toFixed(1)} KDA
                       </small>
                     </div>
                   </div>

@@ -979,11 +979,14 @@ pub fn parse_opgg_synergies(text: &str) -> Vec<Value> {
 }
 
 pub fn parse_opgg_leaderboard(text: &str) -> Vec<Value> {
+    static RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let Some(idx) = text.find("LolListChampionLeaderboard(") else {
         return vec![];
     };
     let body = &text[idx..];
-    let rx = Regex::new(r#"Leaderboard\((\d+),Summoner\(\d+,"[^"]*","[^"]*","[^"]*","([^"]+)","([^"]+)","[^"]*","[^"]*","([^"]*)",\d+,"[^"]*",\[LeagueStat\("SOLORANKED",TierInfo\("([^"]*)",[^,]*,(\d+|null)"#).unwrap();
+    let rx = RX.get_or_init(|| {
+        Regex::new(r#"Leaderboard\((\d+),Summoner\(\d+,"[^"]*","[^"]*","[^"]*","([^"]+)","([^"]+)","[^"]*","[^"]*","([^"]*)",\d+,"[^"]*",\[LeagueStat\("SOLORANKED",TierInfo\("([^"]*)",[^,]*,(\d+|null)"#).unwrap()
+    });
     rx.captures_iter(body)
         .take(3)
         .enumerate()
@@ -997,6 +1000,58 @@ pub fn parse_opgg_leaderboard(text: &str) -> Vec<Value> {
                 "profileImageUrl": img_url,
                 "tier": c[5].to_uppercase(),
                 "lp": lp,
+            })
+        })
+        .collect()
+}
+
+pub fn parse_opgg_trending_leaders(text: &str, champion: &str, region: &str) -> Vec<Value> {
+    static RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let Some(idx) = text.find("LolListChampionLeaderboard(") else {
+        return vec![];
+    };
+    let body = &text[idx..];
+    let rx = RX.get_or_init(|| {
+        Regex::new(
+            r#"Leaderboard\((\d+),Summoner\("([^"]+)","([^"]+)",(?:"([^"]*)"|null),(\d+|null),\[LeagueStat\("SOLORANKED",TierInfo\("([^"]*)",(\d+|null),(\d+|null)\),(\d+),(\d+),(true|false)\)"#,
+        )
+        .unwrap()
+    });
+    rx.captures_iter(body)
+        .take(5)
+        .map(|c| {
+            let gn = &c[2];
+            let tl = &c[3];
+            let img_url = c.get(4).map(|m| m.as_str()).filter(|s| !s.is_empty()).map(|s| json!(s)).unwrap_or(Value::Null);
+            let level = c.get(5).and_then(|m| m.as_str().parse::<u64>().ok());
+            let tier = c[6].to_uppercase();
+            let div = c.get(7).and_then(|m| m.as_str().parse::<u64>().ok()).map(|n| match n {
+                1 => "I",
+                2 => "II",
+                3 => "III",
+                4 => "IV",
+                _ => "",
+            });
+            let lp = c.get(8).and_then(|m| m.as_str().parse::<u64>().ok()).unwrap_or(0);
+            let wins = c[9].parse::<u64>().unwrap_or(0);
+            let losses = c[10].parse::<u64>().unwrap_or(0);
+            let tot = wins + losses;
+            let wr = if tot > 0 { wins as f64 / tot as f64 } else { 0.0 };
+            let hot = &c[11] == "true";
+            json!({
+                "riotId": format!("{gn}#{tl}"),
+                "region": region,
+                "champion": champion,
+                "rank": c[1].parse::<u64>().unwrap_or(0),
+                "level": level,
+                "profileImageUrl": img_url,
+                "tier": tier,
+                "division": div,
+                "lp": lp,
+                "wins": wins,
+                "losses": losses,
+                "winrate": wr,
+                "hotStreak": hot,
             })
         })
         .collect()
@@ -1965,5 +2020,13 @@ mod tests {
         assert_eq!(mup["laneAdvantage"], json!("Zed"));
         assert_eq!(mup["matchupGames"], json!(500));
         assert_eq!(mup["coreItems"], json!([3118, 4645, 3157]));
+
+        let tr_txt = r#"LolListChampionLeaderboard("LAS","103",[Leaderboard(1,Summoner("Mikel","SEEEX","https://img.example/a.jpg",2048,[LeagueStat("SOLORANKED",TierInfo("MASTER",1,494),414,415,true)]))])"#;
+        let tr = parse_opgg_trending_leaders(tr_txt, "Ahri", "LAS");
+        assert_eq!(tr.len(), 1);
+        assert_eq!(tr[0]["riotId"], json!("Mikel#SEEEX"));
+        assert_eq!(tr[0]["tier"], json!("MASTER"));
+        assert_eq!(tr[0]["lp"], json!(494));
+        assert_eq!(tr[0]["hotStreak"], json!(true));
     }
 }
