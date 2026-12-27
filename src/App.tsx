@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { startWindowDrag } from './bridge/api';
 import { PHASE_LABEL, useBridge } from './bridge/client';
 import { clock } from './core/live';
 import { closeWindow, minimizeWindow, pushOverlayConfig, pushTrayConfig, pushUpdateConfig, refreshDesktopState, toggleMaximizeWindow, useDesktop } from './desktop';
@@ -203,7 +204,19 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
 
   return (
     <div className={cx('shell top-layout', revealed ? 'app-ready' : 'app-entering')}>
-      <header className="topbar">
+      <header
+        className="topbar"
+        onMouseDown={(e) => {
+          if (e.button === 0 && !(e.target as HTMLElement).closest('a, button, input, select, textarea, .topnav, .win-controls, .segmented')) {
+            startWindowDrag();
+          }
+        }}
+        onDoubleClick={(e) => {
+          if (desktop && !(e.target as HTMLElement).closest('a, button, input, select, textarea, .topnav, .win-controls, .segmented')) {
+            void toggleMaximizeWindow();
+          }
+        }}
+      >
         <div className="topbar-left">
           <button type="button" className="brand compact" onClick={() => navigate('')}>
             <img className="brand-logo" src="./brand-logo.png" width={28} height={28} alt="" />

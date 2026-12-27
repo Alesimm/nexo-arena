@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Permisos base para VeyraLoL y sus ventanas de overlay","local":true,"windows":["main","compact","panel","hud","augments"],"permissions":["core:default","core:window:allow-start-dragging"]}}

@@ -1,9 +1,11 @@
 node_modules
 dist
 release
+src-tauri/target
 .env
 .env.local
 *.log
+
 *.tmp
 *.download
 app-state.json

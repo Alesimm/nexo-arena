@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { apiFetch } from './bridge/api';
 import type { AppState, OverlaySettings } from './core/types';
 
 /** Lo que la app de escritorio sabe hacer además de la web: el overlay y su atajo global. */
@@ -75,7 +76,7 @@ const subs = new Set<() => void>();
 
 async function call(path: string, body?: unknown): Promise<DesktopState | null> {
   try {
-    const res = await fetch(`/desktop/${path}`, body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const res = await apiFetch(`/desktop/${path}`, body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (!res.ok || !res.headers.get('content-type')?.includes('json')) return null;
     return (await res.json()) as DesktopState;
   } catch {
@@ -121,10 +122,10 @@ export const installUpdate = () => call('updates/install', {}).then(set);
 export const dismissUpdate = (version: string) => call('updates/dismiss', { version }).then(set);
 export const pushUpdateConfig = (autoCheck: boolean) => call('updates/config', { autoCheck }).then(set);
 
-/** Guarda una copia automática en disco (%APPDATA%/Nexo Arena/app-state.json) en Electron. */
+/** Guarda una copia automática en disco (%APPDATA%/VeyraLoL/app-state.json) en escritorio. */
 export async function saveDesktopBackup(state: AppState): Promise<void> {
   try {
-    await fetch('/desktop/backup', {
+    await apiFetch('/desktop/backup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(state),
@@ -137,7 +138,7 @@ export async function saveDesktopBackup(state: AppState): Promise<void> {
 /** Recupera el respaldo en disco si localStorage está vacío en la app de escritorio. */
 export async function loadDesktopBackup(): Promise<AppState | null> {
   try {
-    const res = await fetch('/desktop/backup', { cache: 'no-store' });
+    const res = await apiFetch('/desktop/backup', { cache: 'no-store' });
     if (!res.ok || !res.headers.get('content-type')?.includes('json')) return null;
     const body = (await res.json()) as { state?: AppState | null };
     return body?.state && body.state.version === 1 && Array.isArray(body.state.players) ? body.state : null;

@@ -1,0 +1,246 @@
+use crate::parsers::OcrLine;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PhysRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[cfg(windows)]
+pub fn acquire_single_instance() -> bool {
+    use windows::core::w;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
+
+    unsafe {
+        let handle = CreateMutexW(None, true, w!("Local\\VeyraLoL_SingleInstance_v1"));
+        if handle.is_err() {
+            return true;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(hwnd) = FindWindowW(None, w!("VeyraLoL")) {
+                if !hwnd.is_invalid() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            }
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(not(windows))]
+pub fn acquire_single_instance() -> bool {
+    true
+}
+
+pub fn hotkey_vks(hotkey: &str) -> Vec<i32> {
+    match hotkey {
+        "F9" => vec![0x78],
+        "F8" => vec![0x77],
+        "Insert" => vec![0x2d],
+        "Control+Shift+Space" => vec![0x11, 0x10, 0x20],
+        "Alt+Z" => vec![0x12, 0x5a],
+        "Shift+Tab" => vec![0x10, 0x09],
+        "Control+Shift+O" => vec![0x11, 0x10, 0x4f],
+        _ => vec![],
+    }
+}
+
+#[cfg(windows)]
+pub fn spawn_win32_watcher<F>(
+    hotkey_lock: Arc<Mutex<(bool, String)>>,
+    stop_flag: Arc<AtomicBool>,
+    on_event: F,
+) where
+    F: Fn(Win32Event) + Send + 'static,
+{
+    use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId};
+
+    std::thread::spawn(move || {
+        let mut was_down = false;
+        let mut last_focus: Option<bool> = None;
+        let mut last_rect: Option<PhysRect> = None;
+        let mut tick: u32 = 0;
+
+        while !stop_flag.load(Ordering::Relaxed) {
+            let (enabled, hk) = {
+                let g = hotkey_lock.lock().unwrap();
+                (g.0, g.1.clone())
+            };
+            let vks = if enabled { hotkey_vks(&hk) } else { vec![] };
+            if !vks.is_empty() {
+                let all_down = vks.iter().all(|&vk| unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 });
+                if all_down && !was_down {
+                    on_event(Win32Event::Toggle);
+                }
+                was_down = all_down;
+            } else {
+                was_down = false;
+            }
+
+            if tick % 5 == 0 {
+                unsafe {
+                    let hwnd: HWND = GetForegroundWindow();
+                    if !hwnd.0.is_null() {
+                        let mut buf = [0u16; 256];
+                        let tlen = GetWindowTextW(hwnd, &mut buf);
+                        let title = String::from_utf16_lossy(&buf[..tlen.max(0) as usize]);
+
+                        let mut pid: u32 = 0;
+                        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                        let mut proc_name = String::new();
+                        if pid > 0 {
+                            if let Ok(ph) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                                let mut pbuf = [0u16; 512];
+                                let mut plen = pbuf.len() as u32;
+                                if QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, windows::core::PWSTR(pbuf.as_mut_ptr()), &mut plen).is_ok() {
+                                    let full = String::from_utf16_lossy(&pbuf[..plen as usize]);
+                                    if let Some(file) = full.rsplit('\\').next() {
+                                        proc_name = file.trim_end_matches(".exe").to_string();
+                                    }
+                                }
+                                let _ = CloseHandle(ph);
+                            }
+                        }
+
+                        let is_lol = proc_name.eq_ignore_ascii_case("League of Legends")
+                            || title.starts_with("League of Legends (TM) Client");
+                        let is_overlay = title == "VeyraLoL · Panel"
+                            || title == "VeyraLoL · Marcador"
+                            || title == "VeyraLoL · HUD"
+                            || title == "VeyraLoL · Aumentos";
+
+                        if is_lol {
+                            let mut rc = RECT::default();
+                            if GetWindowRect(hwnd, &mut rc).is_ok() {
+                                let w = rc.right - rc.left;
+                                let h = rc.bottom - rc.top;
+                                if w >= 640 && h >= 400 && rc.left > -10000 {
+                                    let next_rect = PhysRect { x: rc.left, y: rc.top, width: w, height: h };
+                                    if last_rect != Some(next_rect) {
+                                        last_rect = Some(next_rect);
+                                        on_event(Win32Event::LolRect(next_rect));
+                                    }
+                                }
+                            }
+                        }
+
+                        if !is_overlay && last_focus != Some(is_lol) {
+                            last_focus = Some(is_lol);
+                            on_event(Win32Event::Focus(is_lol));
+                        }
+                    }
+                }
+            }
+            tick = tick.wrapping_add(1);
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn spawn_win32_watcher<F>(_: Arc<Mutex<(bool, String)>>, _: Arc<AtomicBool>, _: F)
+where
+    F: Fn(Win32Event) + Send + 'static,
+{
+}
+
+pub enum Win32Event {
+    Toggle,
+    Focus(bool),
+    LolRect(PhysRect),
+}
+
+#[cfg(windows)]
+pub fn capture_and_ocr(rect: PhysRect) -> Option<Vec<OcrLine>> {
+    use windows::core::h;
+    use windows::Globalization::Language;
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Security::Cryptography::CryptographicBuffer;
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+    };
+
+    if rect.width < 640 || rect.height < 400 {
+        return None;
+    }
+    let cx = rect.x + ((rect.width as f64) * 0.05) as i32;
+    let cy = rect.y + ((rect.height as f64) * 0.16) as i32;
+    let cw = ((rect.width as f64) * 0.90) as i32;
+    let ch = ((rect.height as f64) * 0.46) as i32;
+    if cw <= 0 || ch <= 0 {
+        return None;
+    }
+
+    let mut pixels = vec![0u8; (cw * ch * 4) as usize];
+    unsafe {
+        let hdc_screen = GetDC(None);
+        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        let hbmp = CreateCompatibleBitmap(hdc_screen, cw, ch);
+        let old = SelectObject(hdc_mem, hbmp);
+        let ok = BitBlt(hdc_mem, 0, 0, cw, ch, hdc_screen, cx, cy, SRCCOPY).is_ok();
+
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = cw;
+        bmi.bmiHeader.biHeight = -ch;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB.0;
+
+        if ok {
+            let _ = GetDIBits(hdc_mem, hbmp, 0, ch as u32, Some(pixels.as_mut_ptr() as *mut _), &mut bmi, DIB_RGB_COLORS);
+        }
+        SelectObject(hdc_mem, old);
+        let _ = DeleteObject(hbmp);
+        let _ = DeleteDC(hdc_mem);
+        ReleaseDC(None, hdc_screen);
+        if !ok {
+            return None;
+        }
+    }
+
+    let buf = CryptographicBuffer::CreateFromByteArray(&pixels).ok()?;
+    let sb = SoftwareBitmap::CreateCopyFromBuffer(&buf, BitmapPixelFormat::Bgra8, cw, ch).ok()?;
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+        .or_else(|_| Language::CreateLanguage(h!("en-US")).and_then(|l| OcrEngine::TryCreateFromLanguage(&l)))
+        .ok()?;
+    let res = engine.RecognizeAsync(&sb).ok()?.get().ok()?;
+    let lines = res.Lines().ok()?;
+    let count = lines.Size().ok()?;
+    let mut out = Vec::with_capacity(count as usize);
+
+    for i in 0..count {
+        let Ok(line) = lines.GetAt(i) else { continue };
+        let Ok(words) = line.Words() else { continue };
+        let wcount = words.Size().unwrap_or(0);
+        if wcount == 0 {
+            continue;
+        }
+        let Ok(first) = words.GetAt(0).and_then(|w| w.BoundingRect()) else { continue };
+        let Ok(last) = words.GetAt(wcount - 1).and_then(|w| w.BoundingRect()) else { continue };
+        let nx = (((cx as f64) + ((first.X + last.X + last.Width) as f64) / 2.0) - (rect.x as f64)) / (rect.width as f64);
+        let ny = (((cy as f64) + ((first.Y + first.Height / 2.0) as f64)) - (rect.y as f64)) / (rect.height as f64);
+        let text = line.Text().map(|s| s.to_string_lossy()).unwrap_or_default();
+        out.push(OcrLine { cx: nx, cy: ny, text });
+    }
+    Some(out)
+}
+
+#[cfg(not(windows))]
+pub fn capture_and_ocr(_: PhysRect) -> Option<Vec<OcrLine>> {
+    None
+}

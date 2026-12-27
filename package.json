@@ -1,26 +1,24 @@
 {
-  "name": "nexo-arena",
+  "name": "veyralol",
   "private": true,
-  "version": "0.9.28",
-  "description": "Plataforma privada de partidas personalizadas, torneos y marcador en vivo para League of Legends",
+  "version": "1.0.0",
+  "description": "Plataforma privada de partidas personalizadas, torneos, tracker y marcador en vivo para League of Legends",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "start": "node bridge/server.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "app": "vite build && electron .",
-    "dist": "npm run build && electron-builder --win --publish never"
+    "app": "tauri dev",
+    "dist": "tauri build"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.1",
+    "@tauri-apps/cli": "^2.5.0",
     "@types/node": "^24.0.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
-    "electron": "45.6.2",
-    "electron-builder": "^26.18.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^7.0.2",
@@ -29,37 +27,8 @@
   },
   "productName": "VeyraLoL",
   "author": "Alesimm",
-  "main": "electron/main.mjs",
-  "build": {
-    "appId": "com.alesimm.veyralol",
-    "productName": "VeyraLoL",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "dist/**",
-      "bridge/**",
-      "electron/**",
-      "build/icon.png",
-      "package.json"
-    ],
-    "win": {
-      "target": [
-        "portable"
-      ],
-      "icon": "build/icon.png"
-    },
-    "portable": {
-      "artifactName": "VeyraLoL.exe",
-      "unpackDirName": "veyralol-runtime"
-    },
-    "electronLanguages": [
-      "es",
-      "es-419",
-      "en-US"
-    ]
-  },
   "dependencies": {
+    "@tauri-apps/api": "^2.5.0",
     "peerjs": "^1.5.5"
   }
 }

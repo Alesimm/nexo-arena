@@ -1,0 +1,1479 @@
+use crate::demo::{demo_clock, demo_game};
+use crate::parsers::{
+    estimate_unranked_augment, norm_aug, num_u64, parse_champ_select, parse_eog, parse_history, parse_lcu_match_detail,
+    parse_lcu_match_list, parse_lcu_ranked, parse_live, parse_lobby, parse_opgg_analysis, parse_opgg_aram_augments,
+    parse_opgg_leaderboard, parse_opgg_pro_match, parse_opgg_summoner_profile, parse_opgg_synergies, parse_opgg_tier_list,
+    resolve_queue_name, riot_id_of,
+};
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn routing_for(region: &str) -> Option<(&'static str, &'static str)> {
+    match region {
+        "LAS" => Some(("la2", "americas")),
+        "LAN" => Some(("la1", "americas")),
+        "BR" => Some(("br1", "americas")),
+        "NA" => Some(("na1", "americas")),
+        "EUW" => Some(("euw1", "europe")),
+        "EUNE" => Some(("eun1", "europe")),
+        "TR" => Some(("tr1", "europe")),
+        "ME" => Some(("me1", "europe")),
+        "KR" => Some(("kr", "asia")),
+        "JP" => Some(("jp1", "asia")),
+        "OCE" => Some(("oc1", "sea")),
+        "SEA" => Some(("sg2", "sea")),
+        "TW" => Some(("tw2", "sea")),
+        "VN" => Some(("vn2", "sea")),
+        _ => None,
+    }
+}
+
+fn opgg_champ(id: &str) -> String {
+    match id {
+        "MonkeyKing" => return "WUKONG".into(),
+        "AurelionSol" => return "AURELION_SOL".into(),
+        "DrMundo" => return "DR_MUNDO".into(),
+        "JarvanIV" => return "JARVAN_IV".into(),
+        "KogMaw" => return "KOG_MAW".into(),
+        "LeeSin" => return "LEE_SIN".into(),
+        "MasterYi" => return "MASTER_YI".into(),
+        "MissFortune" => return "MISS_FORTUNE".into(),
+        "RekSai" => return "REK_SAI".into(),
+        "Renata" => return "RENATA_GLASC".into(),
+        "TahmKench" => return "TAHM_KENCH".into(),
+        "TwistedFate" => return "TWISTED_FATE".into(),
+        "XinZhao" => return "XIN_ZHAO".into(),
+        "KSante" => return "KSANTE".into(),
+        "Belveth" => return "BEL_VETH".into(),
+        _ => {}
+    }
+    let mut out = String::with_capacity(id.len() + 4);
+    let mut prev_lower = false;
+    for ch in id.chars() {
+        if ch.is_ascii_uppercase() && prev_lower {
+            out.push('_');
+        }
+        out.push(ch.to_ascii_uppercase());
+        prev_lower = ch.is_ascii_lowercase();
+    }
+    out
+}
+
+fn opgg_pos(pos: &str) -> &'static str {
+    match pos.to_uppercase().as_str() {
+        "ALL" => "all",
+        "TOP" => "top",
+        "JUNGLE" => "jungle",
+        "ADC" | "BOTTOM" => "adc",
+        "SUPPORT" | "UTILITY" => "support",
+        _ => "mid",
+    }
+}
+
+fn find_lockfile() -> Option<(u16, String, String)> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(p) = std::env::var("LOL_PATH") {
+        if !p.trim().is_empty() {
+            dirs.push(PathBuf::from(p));
+        }
+    }
+    dirs.push(PathBuf::from("C:/Riot Games/League of Legends"));
+    dirs.push(PathBuf::from("D:/Riot Games/League of Legends"));
+    dirs.push(PathBuf::from("E:/Riot Games/League of Legends"));
+    for dir in dirs {
+        let file = dir.join("lockfile");
+        if let Ok(raw) = std::fs::read_to_string(&file) {
+            let parts: Vec<&str> = raw.split(':').collect();
+            if parts.len() >= 4 {
+                if let Ok(port) = parts[2].trim().parse::<u16>() {
+                    let pass = parts[3].trim().to_string();
+                    if port > 0 && !pass.is_empty() {
+                        return Some((port, pass, file.to_string_lossy().to_string()));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_env_key(root: &Path) -> Option<String> {
+    if let Ok(k) = std::env::var("RIOT_API_KEY") {
+        let t = k.trim().to_string();
+        if !t.is_empty() {
+            return Some(t);
+        }
+    }
+    for f in [".env.local", ".env"] {
+        if let Ok(raw) = std::fs::read_to_string(root.join(f)) {
+            for line in raw.lines() {
+                let tr = line.trim();
+                if let Some(rest) = tr.strip_prefix("RIOT_API_KEY") {
+                    let val = rest.trim_start().strip_prefix('=').unwrap_or("").trim().trim_matches(['"', '\'']);
+                    let clean = val.split('#').next().unwrap_or("").trim();
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn write_env_key(root: &Path, key: &str) -> std::io::Result<()> {
+    let file = root.join(".env");
+    let mut lines: Vec<String> = std::fs::read_to_string(&file)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with("RIOT_API_KEY"))
+        .map(|l| l.to_string())
+        .collect();
+    if !key.is_empty() {
+        lines.push(format!("RIOT_API_KEY={key}"));
+    }
+    std::fs::create_dir_all(root)?;
+    let content = if lines.is_empty() { String::new() } else { format!("{}\n", lines.join("\n")) };
+    std::fs::write(&file, content)
+}
+
+#[derive(Clone)]
+struct CacheEntry {
+    at: Instant,
+    data: Value,
+}
+
+#[derive(Clone)]
+struct CDragonAug {
+    id: u64,
+    name: String,
+    name_en: String,
+    rarity: u64,
+}
+
+struct LastGame {
+    game_id: Option<String>,
+    is_custom: bool,
+    queue_id: Option<u64>,
+    queue_name: Option<String>,
+    last_live: Option<Value>,
+    history_tries: u8,
+}
+
+pub struct BridgeInner {
+    pub root: PathBuf,
+    pub lcu_connected: bool,
+    pub lcu_phase: String,
+    pub lcu_is_custom: bool,
+    pub lcu_game_id: Option<String>,
+    pub lcu_me: Option<String>,
+    pub lcu_queue_id: Option<u64>,
+    pub lcu_queue_name: Option<String>,
+    pub lobby: Option<Value>,
+    pub champ_select: Option<Value>,
+    pub live: Option<Value>,
+    pub result: Option<Value>,
+    pub lockfile_path: Option<String>,
+    pub lcu_last_ok_at: Option<u64>,
+    pub live_last_ok_at: Option<u64>,
+    pub last_error: Option<String>,
+    pub demo_started_at: Option<u64>,
+    pub last_polled_at: u64,
+    last_game: Option<LastGame>,
+    dismissed_ids: HashSet<String>,
+    session_puuids: HashMap<String, String>,
+    build_cache: HashMap<String, CacheEntry>,
+    scout_cache: HashMap<String, CacheEntry>,
+    profile_cache: HashMap<String, CacheEntry>,
+    cdragon_aug_cache: Option<(Instant, Vec<CDragonAug>)>,
+    champ_map_cache: Option<HashMap<String, (String, String, String)>>,
+    busy: bool,
+}
+
+#[derive(Clone)]
+pub struct BridgeEngine {
+    pub inner: Arc<Mutex<BridgeInner>>,
+    pub local_client: reqwest::Client,
+    pub public_client: reqwest::Client,
+    pub live_port: u16,
+}
+
+impl BridgeEngine {
+    pub fn new(root: PathBuf) -> Self {
+        let live_port = std::env::var("LIVE_PORT").ok().and_then(|s| s.parse::<u16>().ok()).unwrap_or(2999);
+        let local_client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .timeout(Duration::from_millis(1500))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let public_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(12))
+            .user_agent("VeyraLoL/1.0.0")
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        let inner = Arc::new(Mutex::new(BridgeInner {
+            root,
+            lcu_connected: false,
+            lcu_phase: "None".into(),
+            lcu_is_custom: false,
+            lcu_game_id: None,
+            lcu_me: None,
+            lcu_queue_id: None,
+            lcu_queue_name: None,
+            lobby: None,
+            champ_select: None,
+            live: None,
+            result: None,
+            lockfile_path: None,
+            lcu_last_ok_at: None,
+            live_last_ok_at: None,
+            last_error: None,
+            demo_started_at: None,
+            last_polled_at: now_ms(),
+            last_game: None,
+            dismissed_ids: HashSet::new(),
+            session_puuids: HashMap::new(),
+            build_cache: HashMap::new(),
+            scout_cache: HashMap::new(),
+            profile_cache: HashMap::new(),
+            cdragon_aug_cache: None,
+            champ_map_cache: None,
+            busy: false,
+        }));
+
+        Self { inner, local_client, public_client, live_port }
+    }
+
+    pub fn spawn_loop(&self) {
+        let eng = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            loop {
+                let should_tick = {
+                    let g = eng.inner.lock().unwrap();
+                    now_ms().saturating_sub(g.last_polled_at) < 15_000
+                };
+                if should_tick {
+                    eng.tick().await;
+                }
+                let delay = {
+                    let g = eng.inner.lock().unwrap();
+                    if g.live.is_some() || g.champ_select.is_some() {
+                        1000
+                    } else if g.lcu_connected {
+                        2000
+                    } else {
+                        4000
+                    }
+                };
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+        });
+    }
+
+    async fn lcu_get(&self, pathname: &str) -> (u16, Option<Value>) {
+        let Some((port, pass, path_str)) = find_lockfile() else {
+            let mut g = self.inner.lock().unwrap();
+            g.lockfile_path = None;
+            return (0, None);
+        };
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.lockfile_path = Some(path_str);
+        }
+        let auth = base64::engine::general_purpose::STANDARD.encode(format!("riot:{pass}"));
+        let url = format!("https://127.0.0.1:{port}{pathname}");
+        match self.local_client.get(&url).header("Authorization", format!("Basic {auth}")).send().await {
+            Ok(r) => {
+                let st = r.status().as_u16();
+                let j = r.json::<Value>().await.ok();
+                (st, j)
+            }
+            Err(_) => (0, None),
+        }
+    }
+
+    async fn live_get(&self, pathname: &str) -> (u16, Option<Value>) {
+        let url = format!("https://127.0.0.1:{}{}", self.live_port, pathname);
+        match self.local_client.get(&url).timeout(Duration::from_millis(1200)).send().await {
+            Ok(r) => {
+                let st = r.status().as_u16();
+                let j = r.json::<Value>().await.ok();
+                (st, j)
+            }
+            Err(_) => (0, None),
+        }
+    }
+
+    pub async fn tick(&self) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            if g.busy {
+                return;
+            }
+            g.busy = true;
+        }
+        self.tick_inner().await;
+        let mut g = self.inner.lock().unwrap();
+        g.busy = false;
+    }
+
+    async fn tick_inner(&self) {
+        let (st, phase_val) = self.lcu_get("/lol-gameflow/v1/gameflow-phase").await;
+        let connected = st == 200 && phase_val.as_ref().and_then(|v| v.as_str()).is_some();
+        let phase = if connected {
+            phase_val.as_ref().and_then(|v| v.as_str()).unwrap_or("None").to_string()
+        } else {
+            "None".to_string()
+        };
+
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.lcu_connected = connected;
+            g.lcu_phase = phase.clone();
+            if connected {
+                g.lcu_last_ok_at = Some(now_ms());
+            } else {
+                g.lcu_me = None;
+                g.lcu_is_custom = false;
+                g.lcu_game_id = None;
+                g.lcu_queue_id = None;
+                g.lcu_queue_name = None;
+            }
+        }
+
+        if connected {
+            let need_me = { self.inner.lock().unwrap().lcu_me.is_none() };
+            if need_me {
+                let (ms, mj) = self.lcu_get("/lol-summoner/v1/current-summoner").await;
+                if ms == 200 {
+                    if let Some(m) = mj {
+                        let rid = riot_id_of(m["gameName"].as_str().or_else(|| m["displayName"].as_str()), m["tagLine"].as_str());
+                        if !rid.is_empty() {
+                            self.inner.lock().unwrap().lcu_me = Some(rid);
+                        }
+                    }
+                }
+            }
+        }
+
+        if connected && phase == "Lobby" {
+            let (ls, lj) = self.lcu_get("/lol-lobby/v2/lobby").await;
+            let parsed = if ls == 200 { lj.as_ref().and_then(parse_lobby) } else { None };
+            let mut g = self.inner.lock().unwrap();
+            if let Some(ref lob) = parsed {
+                if let Some(arr) = lob["players"].as_array() {
+                    for p in arr {
+                        if let (Some(rid), Some(pu)) = (p["riotId"].as_str(), p["puuid"].as_str()) {
+                            g.session_puuids.insert(rid.to_lowercase(), pu.to_string());
+                        }
+                    }
+                }
+                g.lcu_is_custom = lob["isCustom"].as_bool().unwrap_or(false);
+                g.lcu_queue_id = lob["queueId"].as_u64();
+                g.lcu_queue_name = lob["queueName"].as_str().map(|s| s.to_string());
+                g.lcu_game_id = None;
+            }
+            g.lobby = parsed;
+        } else {
+            let mut g = self.inner.lock().unwrap();
+            g.lobby = None;
+            if connected && phase == "None" {
+                g.lcu_is_custom = false;
+                g.lcu_queue_id = None;
+                g.lcu_queue_name = None;
+                g.lcu_game_id = None;
+            }
+        }
+
+        let in_game = matches!(phase.as_str(), "GameStart" | "InProgress" | "Reconnect");
+        let post_game = matches!(phase.as_str(), "WaitingForStats" | "PreEndOfGame" | "EndOfGame");
+        let in_cs = phase == "ChampSelect" || phase == "Planning";
+
+        let mut session_json: Option<Value> = None;
+        if connected && (in_game || post_game || in_cs) {
+            let (ss, sj) = self.lcu_get("/lol-gameflow/v1/session").await;
+            if ss == 200 {
+                session_json = sj;
+            }
+            if let Some(ref sj_val) = session_json {
+                let gd = &sj_val["gameData"];
+                if gd.is_object() {
+                    let mut g = self.inner.lock().unwrap();
+                    g.lcu_is_custom = gd["isCustomGame"].as_bool().unwrap_or(false);
+                    if let Some(gid) = num_u64(&gd["gameId"]) {
+                        g.lcu_game_id = Some(gid.to_string());
+                    }
+                    if let Some(qid) = num_u64(&gd["queue"]["id"]) {
+                        g.lcu_queue_id = Some(qid);
+                    }
+                    let gm = gd["queue"]["gameMode"].as_str().unwrap_or("");
+                    let qd = gd["queue"]["description"].as_str().or_else(|| gd["queue"]["name"].as_str()).unwrap_or("");
+                    g.lcu_queue_name = resolve_queue_name(g.lcu_queue_id, g.lcu_is_custom, gm, qd);
+                    for key in ["teamOne", "teamTwo"] {
+                        if let Some(arr) = gd[key].as_array() {
+                            for p in arr {
+                                let rid = riot_id_of(p["riotIdGameName"].as_str().or_else(|| p["summonerName"].as_str()), p["riotIdTagLine"].as_str());
+                                if let Some(pu) = p["puuid"].as_str() {
+                                    if !rid.is_empty() {
+                                        g.session_puuids.insert(rid.to_lowercase(), pu.to_string());
+                                        if let Some(base) = rid.split('#').next() {
+                                            g.session_puuids.insert(base.to_lowercase(), pu.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(ref gid) = g.lcu_game_id {
+                        let changed = g.last_game.as_ref().and_then(|lg| lg.game_id.as_ref()) != Some(gid);
+                        if changed {
+                            g.last_game = Some(LastGame {
+                                game_id: Some(gid.clone()),
+                                is_custom: g.lcu_is_custom,
+                                queue_id: g.lcu_queue_id,
+                                queue_name: g.lcu_queue_name.clone(),
+                                last_live: None,
+                                history_tries: 0,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        if connected && in_cs {
+            let (cs_st, cs_j) = self.lcu_get("/lol-champ-select/v1/session").await;
+            let parsed = if cs_st == 200 { cs_j.as_ref().and_then(|v| parse_champ_select(v, session_json.as_ref())) } else { None };
+            let mut g = self.inner.lock().unwrap();
+            if parsed.is_some() {
+                g.demo_started_at = None;
+            }
+            g.champ_select = parsed;
+        } else {
+            self.inner.lock().unwrap().champ_select = None;
+        }
+
+        if in_game || !connected {
+            let (lv_st, lv_j) = self.live_get("/liveclientdata/allgamedata").await;
+            let parsed = if lv_st == 200 { lv_j.as_ref().and_then(parse_live) } else { None };
+            let mut g = self.inner.lock().unwrap();
+            if let Some(ref pv) = parsed {
+                g.demo_started_at = None;
+                g.live_last_ok_at = Some(now_ms());
+                if g.last_game.is_none() {
+                    g.last_game = Some(LastGame {
+                        game_id: g.lcu_game_id.clone(),
+                        is_custom: g.lcu_is_custom,
+                        queue_id: g.lcu_queue_id,
+                        queue_name: g.lcu_queue_name.clone(),
+                        last_live: None,
+                        history_tries: 0,
+                    });
+                }
+                if let Some(ref mut lg) = g.last_game {
+                    lg.last_live = Some(pv.clone());
+                }
+            }
+            g.live = parsed;
+        } else {
+            self.inner.lock().unwrap().live = None;
+        }
+
+        // 1) EOG
+        if post_game {
+            let cur_gid = { self.inner.lock().unwrap().lcu_game_id.clone() };
+            let already = {
+                let g = self.inner.lock().unwrap();
+                cur_gid.as_deref().map(|id| g.dismissed_ids.contains(id) || g.result.as_ref().and_then(|r| r["gameId"].as_str()) == Some(id)).unwrap_or(false)
+            };
+            if !already {
+                let (es, ej) = self.lcu_get("/lol-end-of-game/v1/eog-stats-block").await;
+                if es == 200 {
+                    if let Some(mut parsed) = ej.as_ref().and_then(parse_eog) {
+                        if parsed["gameId"].is_null() {
+                            if let Some(id) = cur_gid {
+                                parsed["gameId"] = json!(id);
+                            }
+                        }
+                        self.attach_and_set_result(parsed);
+                    }
+                }
+            }
+        }
+
+        // 2) History fallback
+        let hist_target = {
+            let mut g = self.inner.lock().unwrap();
+            if connected && !in_game && !post_game {
+                let gid = g.last_game.as_ref().and_then(|lg| lg.game_id.clone());
+                let tries = g.last_game.as_ref().map(|lg| lg.history_tries).unwrap_or(99);
+                let have = gid.as_deref().map(|id| g.dismissed_ids.contains(id) || g.result.as_ref().and_then(|r| r["gameId"].as_str()) == Some(id)).unwrap_or(true);
+                if !have && tries < 5 {
+                    if let Some(ref mut lg) = g.last_game {
+                        lg.history_tries += 1;
+                    }
+                    gid
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(gid) = hist_target {
+            let (hs, hj) = self.lcu_get(&format!("/lol-match-history/v1/games/{gid}")).await;
+            if hs == 200 {
+                if let Some(parsed) = hj.as_ref().and_then(parse_history) {
+                    self.attach_and_set_result(parsed);
+                }
+            }
+        }
+
+        // 3) Live GameEnd fallback
+        let live_end = {
+            let mut g = self.inner.lock().unwrap();
+            let have_recent_live = g.result.as_ref().map(|r| r["source"].as_str() == Some("live") && r["at"].as_u64().unwrap_or(0) > now_ms().saturating_sub(600_000)).unwrap_or(false);
+            if g.live.is_none() && !have_recent_live {
+                let gid = g.last_game.as_ref().and_then(|lg| lg.game_id.clone());
+                let have = gid.as_deref().map(|id| g.dismissed_ids.contains(id) || g.result.as_ref().and_then(|r| r["gameId"].as_str()) == Some(id)).unwrap_or(false);
+                let ready = !connected || gid.is_none() || g.last_game.as_ref().map(|lg| lg.history_tries >= 5).unwrap_or(false);
+                if !have && ready {
+                    if let Some(ref mut lg) = g.last_game {
+                        if let Some(ll) = lg.last_live.take() {
+                            if ll["winnerTeam"].as_u64().is_some() {
+                                Some((gid, lg.is_custom, lg.queue_id, ll))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some((gid, is_cust, qid, ll)) = live_end {
+            self.attach_and_set_result(json!({
+                "gameId": gid,
+                "source": "live",
+                "isCustom": is_cust,
+                "queueId": qid,
+                "gameMode": ll["gameMode"],
+                "durationSec": ll["gameTime"].as_f64().unwrap_or(0.0).round() as u64,
+                "earlySurrender": false,
+                "winnerTeam": ll["winnerTeam"],
+                "players": ll["players"],
+            }));
+        }
+    }
+
+    fn attach_and_set_result(&self, mut parsed: Value) {
+        let mut g = self.inner.lock().unwrap();
+        let gid = parsed["gameId"].as_str().map(|s| s.to_string());
+        if let Some(ref id) = gid {
+            if g.dismissed_ids.contains(id) {
+                return;
+            }
+        }
+        let is_custom = parsed["isCustom"].as_bool().unwrap_or(false)
+            || g.last_game.as_ref().map(|lg| lg.is_custom).unwrap_or(false)
+            || (gid.is_some() && gid == g.lcu_game_id && g.lcu_is_custom);
+        let qid = parsed["queueId"].as_u64().or_else(|| g.last_game.as_ref().and_then(|lg| lg.queue_id));
+        let gm = parsed["gameMode"].as_str().unwrap_or("");
+        let qname = parsed["queueName"]
+            .as_str()
+            .map(|s| s.to_string())
+            .or_else(|| g.last_game.as_ref().and_then(|lg| lg.queue_name.clone()))
+            .or_else(|| resolve_queue_name(qid, is_custom, gm, ""));
+        parsed["isCustom"] = json!(is_custom);
+        parsed["queueId"] = json!(qid);
+        parsed["queueName"] = json!(qname);
+        parsed["at"] = json!(now_ms());
+        g.result = Some(parsed);
+    }
+
+    pub fn snapshot(&self) -> Value {
+        let mut g = self.inner.lock().unwrap();
+        g.last_polled_at = now_ms();
+        let has_key = read_env_key(&g.root).is_some();
+        let diag = json!({
+            "lockfilePath": g.lockfile_path,
+            "lcuLastOkAt": g.lcu_last_ok_at,
+            "liveLastOkAt": g.live_last_ok_at,
+            "lastError": g.last_error,
+            "riotCacheSize": g.profile_cache.len(),
+        });
+        let demo = g.demo_started_at.is_some() && g.live.is_none() && g.champ_select.is_none();
+        let live_val = if demo {
+            let t = demo_clock(g.demo_started_at.unwrap(), now_ms());
+            parse_live(&demo_game(t))
+        } else {
+            g.live.clone()
+        };
+        json!({
+            "lcu": {
+                "connected": g.lcu_connected,
+                "phase": g.lcu_phase,
+                "isCustom": g.lcu_is_custom,
+                "gameId": g.lcu_game_id,
+                "me": g.lcu_me,
+                "queueId": g.lcu_queue_id,
+                "queueName": g.lcu_queue_name,
+            },
+            "lobby": g.lobby,
+            "champSelect": g.champ_select,
+            "live": live_val,
+            "result": g.result,
+            "demo": demo,
+            "riotKey": has_key,
+            "diagnostics": diag,
+        })
+    }
+
+    async fn opgg_mcp_call(&self, name: &str, mut args: Value) -> Option<String> {
+        if let Some(obj) = args.as_object_mut() {
+            if !obj.contains_key("lang") {
+                obj.insert("lang".into(), json!("es_ES"));
+            }
+            obj.insert("client_app".into(), json!("VeyraLoL/1.0.0"));
+        }
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        });
+        let res = self
+            .public_client
+            .post("https://mcp-api.op.gg/mcp")
+            .header("Accept", "application/json, text/event-stream")
+            .json(&body)
+            .send()
+            .await
+            .ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        let j = res.json::<Value>().await.ok()?;
+        j["result"]["content"][0]["text"].as_str().map(|s| s.to_string())
+    }
+
+    async fn fetch_cdragon_augments(&self) -> Vec<CDragonAug> {
+        {
+            let g = self.inner.lock().unwrap();
+            if let Some((at, ref list)) = g.cdragon_aug_cache {
+                if at.elapsed() < Duration::from_secs(6 * 3600) {
+                    return list.clone();
+                }
+            }
+        }
+        let load = |loc: &str| {
+            let client = self.public_client.clone();
+            let u = format!("https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/{loc}/v1/cherry-augments.json");
+            async move {
+                client
+                    .get(&u)
+                    .send()
+                    .await
+                    .ok()?
+                    .json::<Vec<Value>>()
+                    .await
+                    .ok()
+            }
+        };
+        let (es_opt, en_opt) = tokio::join!(load("es_mx"), load("default"));
+        let es_raw = es_opt.unwrap_or_default();
+        let en_raw = en_opt.unwrap_or_default();
+        let en_by_id: HashMap<u64, &Value> = en_raw.iter().filter_map(|a| a["id"].as_u64().map(|id| (id, a))).collect();
+        let map_list = if !es_raw.is_empty() { &es_raw } else { &en_raw };
+        let list: Vec<CDragonAug> = map_list
+            .iter()
+            .filter_map(|a| {
+                let id = a["id"].as_u64()?;
+                let en = en_by_id.get(&id).copied();
+                let name = a["nameTRA"].as_str().filter(|s| !s.is_empty()).or_else(|| en.and_then(|e| e["nameTRA"].as_str())).unwrap_or("");
+                if name.is_empty() {
+                    return None;
+                }
+                let name_en = en.and_then(|e| e["nameTRA"].as_str()).unwrap_or(name);
+                let rarity = match a["rarity"].as_str().unwrap_or("") {
+                    "kSilver" => 1,
+                    "kPrismatic" => 3,
+                    _ => 2,
+                };
+                Some(CDragonAug {
+                    id,
+                    name: name.to_string(),
+                    name_en: name_en.to_string(),
+                    rarity,
+                })
+            })
+            .collect();
+        if !list.is_empty() {
+            self.inner.lock().unwrap().cdragon_aug_cache = Some((Instant::now(), list.clone()));
+        }
+        list
+    }
+
+    pub async fn fetch_opgg_augments_bilingual(&self, champ_key: &str) -> Vec<Value> {
+        let Ok(id) = champ_key.trim().parse::<u64>() else {
+            return vec![];
+        };
+        if id == 0 {
+            return vec![];
+        }
+        let call_lang = |lang: &str| {
+            let eng = self.clone();
+            let l = lang.to_string();
+            async move {
+                let body = json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": { "name": "lol_list_aram_augments", "arguments": { "champion_id": id, "lang": l } }
+                });
+                let r = eng
+                    .public_client
+                    .post("https://mcp-api.op.gg/mcp")
+                    .header("Accept", "application/json, text/event-stream")
+                    .json(&body)
+                    .send()
+                    .await
+                    .ok()?;
+                if !r.status().is_success() {
+                    return None;
+                }
+                let j = r.json::<Value>().await.ok()?;
+                j["result"]["content"][0]["text"].as_str().map(|s| s.to_string())
+            }
+        };
+        let (es_txt, en_txt, catalog) = tokio::join!(call_lang("es_ES"), call_lang("en_US"), self.fetch_cdragon_augments());
+        let es_list = es_txt.as_deref().map(|t| parse_opgg_aram_augments(t, 250)).unwrap_or_default();
+        let en_list = en_txt.as_deref().map(|t| parse_opgg_aram_augments(t, 250)).unwrap_or_default();
+        let en_by_id: HashMap<u64, &Value> = en_list.iter().filter_map(|a| a["id"].as_u64().map(|k| (k, a))).collect();
+        let cat_by_id: HashMap<u64, &CDragonAug> = catalog.iter().map(|c| (c.id, c)).collect();
+        let base = if !es_list.is_empty() { es_list } else { en_list.clone() };
+
+        let mut merged: Vec<Value> = Vec::with_capacity(base.len() + catalog.len());
+        let mut seen_id = HashSet::new();
+        let mut by_norm: HashMap<String, Value> = HashMap::new();
+
+        for mut a in base {
+            let aid = a["id"].as_u64().unwrap_or(0);
+            let en = en_by_id.get(&aid).copied();
+            let cat = cat_by_id.get(&aid).copied();
+            let name = a["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| cat.map(|c| c.name.as_str()))
+                .or_else(|| en.and_then(|e| e["name"].as_str()))
+                .unwrap_or("")
+                .to_string();
+            let name_en = en
+                .and_then(|e| e["name"].as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| cat.map(|c| c.name_en.as_str()))
+                .unwrap_or(&name)
+                .to_string();
+            let desc_en = en.and_then(|e| e["desc"].as_str()).unwrap_or("").to_string();
+            a["name"] = json!(name);
+            a["nameEn"] = json!(name_en);
+            a["descEn"] = json!(desc_en);
+            if let Some(c) = cat {
+                a["rarity"] = json!(c.rarity);
+            }
+            seen_id.insert(aid);
+            if !name.is_empty() {
+                by_norm.insert(norm_aug(&name), a.clone());
+            }
+            if !name_en.is_empty() {
+                by_norm.insert(norm_aug(&name_en), a.clone());
+            }
+            merged.push(a);
+        }
+
+        for c in catalog {
+            if !seen_id.insert(c.id) {
+                continue;
+            }
+            if let Some(mut stats_ref) = by_norm.get(&norm_aug(&c.name_en)).or_else(|| by_norm.get(&norm_aug(&c.name))).cloned() {
+                stats_ref["id"] = json!(c.id);
+                stats_ref["name"] = json!(c.name);
+                stats_ref["nameEn"] = json!(c.name_en);
+                stats_ref["rarity"] = json!(c.rarity);
+                merged.push(stats_ref);
+            } else {
+                let (tier, tier_label, score, verdict) = estimate_unranked_augment(c.rarity);
+                merged.push(json!({
+                    "id": c.id,
+                    "name": c.name,
+                    "nameEn": c.name_en,
+                    "desc": "",
+                    "descEn": "",
+                    "rarity": c.rarity,
+                    "tier": tier,
+                    "tierLabel": tier_label,
+                    "score": score,
+                    "verdict": verdict,
+                    "lowSample": true,
+                    "estimated": true,
+                    "performance": 0.0,
+                    "popular": 0.0,
+                }));
+            }
+        }
+        merged
+    }
+
+    pub async fn get_augments_for_champion(&self, champ_name: &str, raw_champ: &str) -> Option<(Value, Vec<Value>)> {
+        let map = {
+            let existing = self.inner.lock().unwrap().champ_map_cache.clone();
+            if let Some(m) = existing {
+                Some(m)
+            } else {
+                let vers = self.public_client.get("https://ddragon.leagueoflegends.com/api/versions.json").send().await.ok()?.json::<Vec<String>>().await.ok();
+                let ver = vers.and_then(|v| v.into_iter().next()).unwrap_or_else(|| "15.24.1".into());
+                let c_url = format!("https://ddragon.leagueoflegends.com/cdn/{ver}/data/es_ES/champion.json");
+                let c_json = self.public_client.get(&c_url).send().await.ok()?.json::<Value>().await.ok()?;
+                let mut m = HashMap::new();
+                if let Some(obj) = c_json["data"].as_object() {
+                    for c in obj.values() {
+                        let key = c["key"].as_str().unwrap_or("").to_string();
+                        let id = c["id"].as_str().unwrap_or("").to_string();
+                        let name = c["name"].as_str().unwrap_or("").to_string();
+                        let entry = (key.clone(), id.clone(), name.clone());
+                        m.insert(norm_aug(&id), entry.clone());
+                        m.insert(norm_aug(&name), entry.clone());
+                        m.insert(norm_aug(&key), entry);
+                    }
+                }
+                self.inner.lock().unwrap().champ_map_cache = Some(m.clone());
+                Some(m)
+            }
+        }?;
+
+        let raw_id = raw_champ.trim_start_matches("Character_").split('_').next().unwrap_or("");
+        let resolved = [raw_id, champ_name].iter().find_map(|c| map.get(&norm_aug(c)).cloned())?;
+        let (key, id, name) = resolved;
+        let cache_key = format!("aug:{key}");
+        let hit = {
+            let g = self.inner.lock().unwrap();
+            g.build_cache.get(&cache_key).filter(|e| e.at.elapsed() < Duration::from_secs(1800)).map(|e| e.data.clone())
+        };
+        let augments = if let Some(v) = hit {
+            v.as_array().cloned().unwrap_or_default()
+        } else {
+            let list = self.fetch_opgg_augments_bilingual(&key).await;
+            if !list.is_empty() {
+                let mut g = self.inner.lock().unwrap();
+                g.build_cache.insert(cache_key, CacheEntry { at: Instant::now(), data: Value::Array(list.clone()) });
+            }
+            list
+        };
+        Some((json!({ "key": key, "id": id, "name": name }), augments))
+    }
+
+    async fn fetch_opgg_picks(&self, position: &str, ally: &str, ally_pos: &str) -> Option<Value> {
+        let raw_pos = position.to_uppercase();
+        if raw_pos == "ALL" {
+            let lanes = [("TOP", "top"), ("JUNGLE", "jungle"), ("MID", "mid"), ("ADC", "adc"), ("SUPPORT", "support")];
+            let futs = lanes.iter().map(|(key, api)| {
+                let eng = self.clone();
+                let k = (*key).to_string();
+                let a = (*api).to_string();
+                async move {
+                    let txt = eng.opgg_mcp_call("lol_list_lane_meta_champions", json!({ "position": a })).await?;
+                    let rows: Vec<Value> = parse_opgg_tier_list(&txt)
+                        .into_iter()
+                        .map(|mut r| {
+                            r["position"] = json!(k);
+                            r
+                        })
+                        .collect();
+                    Some(rows)
+                }
+            });
+            let all_res = futures_util::future::join_all(futs).await;
+            let mut by_name: HashMap<String, Value> = HashMap::new();
+            for rows in all_res.into_iter().flatten() {
+                for r in rows {
+                    let name_k = r["name"].as_str().unwrap_or("").to_lowercase();
+                    let play = r["play"].as_u64().unwrap_or(0);
+                    let replace = by_name.get(&name_k).map(|p| play > p["play"].as_u64().unwrap_or(0)).unwrap_or(true);
+                    if replace {
+                        by_name.insert(name_k, r);
+                    }
+                }
+            }
+            let mut tier_list: Vec<Value> = by_name.into_values().collect();
+            tier_list.sort_by(|a, b| {
+                a["tier"].as_u64().unwrap_or(3).cmp(&b["tier"].as_u64().unwrap_or(3)).then_with(|| {
+                    b["winRate"].as_f64().unwrap_or(0.0).partial_cmp(&a["winRate"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
+                })
+            });
+            if tier_list.is_empty() {
+                return None;
+            }
+            return Some(json!({
+                "source": "opgg",
+                "sources": ["OP.GG", "Data Dragon", "CDragon"],
+                "updatedAt": now_ms(),
+                "position": "all",
+                "tierList": tier_list,
+                "synergies": [],
+            }));
+        }
+
+        let pos = opgg_pos(position);
+        let syn_pos = if ally_pos.is_empty() { None } else { Some(opgg_pos(ally_pos)) };
+        let tier_fut = self.opgg_mcp_call("lol_list_lane_meta_champions", json!({ "position": pos }));
+        let syn_fut = async {
+            if pos != "all" && !ally.is_empty() {
+                if let Some(sp) = syn_pos.filter(|&s| s != pos && s != "all") {
+                    return self.opgg_mcp_call("lol_get_champion_synergies", json!({ "champion": opgg_champ(ally), "my_position": sp, "synergy_position": pos })).await;
+                }
+            }
+            None
+        };
+        let (tier_txt, syn_txt) = tokio::join!(tier_fut, syn_fut);
+        let norm_pos = match raw_pos.as_str() {
+            "MIDDLE" => "MID".to_string(),
+            "BOTTOM" => "ADC".to_string(),
+            "UTILITY" => "SUPPORT".to_string(),
+            _ => raw_pos,
+        };
+        let tier_list: Vec<Value> = tier_txt
+            .as_deref()
+            .map(parse_opgg_tier_list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut r| {
+                r["position"] = json!(norm_pos);
+                r
+            })
+            .collect();
+        let synergies = syn_txt.as_deref().map(parse_opgg_synergies).unwrap_or_default();
+        if tier_list.is_empty() && synergies.is_empty() {
+            return None;
+        }
+        Some(json!({
+            "source": "opgg",
+            "sources": ["OP.GG", "Data Dragon", "CDragon"],
+            "updatedAt": now_ms(),
+            "position": pos,
+            "tierList": tier_list,
+            "synergies": synergies,
+        }))
+    }
+
+    async fn fetch_opgg_pro_builds(&self, champ_id: &str, champ_key: Option<&str>) -> Vec<Value> {
+        let Some(lb_txt) = self.opgg_mcp_call("lol_list_champion_leaderboard", json!({ "champion": opgg_champ(champ_id), "region": "KR" })).await else {
+            return vec![];
+        };
+        let leaders = parse_opgg_leaderboard(&lb_txt);
+        if leaders.is_empty() {
+            return vec![];
+        }
+        let futs = leaders.into_iter().map(|p| {
+            let eng = self.clone();
+            let ck = champ_key.map(|s| s.to_string());
+            async move {
+                let gn = p["gameName"].as_str()?;
+                let tl = p["tagLine"].as_str()?;
+                let m_txt = eng.opgg_mcp_call("lol_list_summoner_matches", json!({
+                    "game_name": gn,
+                    "tag_line": tl,
+                    "region": "KR",
+                    "limit": 5,
+                    "desired_output_fields": ["data.game_history[].{created_at,participants[].{champion_id,position,team_key,items[],summoner.{game_name},stats.{result,kill,death,assist}}}"]
+                })).await?;
+                let mut m = ck.as_deref().and_then(|k| parse_opgg_pro_match(&m_txt, Some(k))).or_else(|| parse_opgg_pro_match(&m_txt, None))?;
+                m["name"] = json!(gn);
+                m["tagLine"] = json!(tl);
+                m["region"] = json!("KR");
+                m["profileImageUrl"] = p["profileImageUrl"].clone();
+                m["tier"] = p["tier"].clone();
+                m["lp"] = p["lp"].clone();
+                Some(m)
+            }
+        });
+        futures_util::future::join_all(futs).await.into_iter().flatten().collect()
+    }
+
+    async fn fetch_opgg_build(&self, champ_id: &str, position: &str, mode: &str, champ_key: Option<&str>) -> Option<Value> {
+        let is_aram = mode.to_uppercase().contains("ARAM");
+        let game_mode = if is_aram { "aram" } else if mode == "Flexible" { "flex" } else { "ranked" };
+        let pos = if is_aram { "mid" } else { let p = opgg_pos(position); if p == "all" { "mid" } else { p } };
+        let fields = json!([
+            "champion", "position",
+            "data.summary.average_stats.{play,win_rate,pick_rate,ban_rate,kda,tier,rank}",
+            "data.summary.positions[].counters[].{champion_id,champion_name,play,win}",
+            "data.core_items.{ids[],ids_names[],play,win,pick_rate}",
+            "data.boots.{ids[],ids_names[],play,win,pick_rate}",
+            "data.starter_items.{ids[],ids_names[],play,win,pick_rate}",
+            "data.last_items[].{ids[],ids_names[],play,win,pick_rate}",
+            "data.fourth_items[].{ids[],ids_names[],play,win,pick_rate}",
+            "data.summoner_spells.{ids[],ids_names[],play,win,pick_rate}",
+            "data.runes.{primary_page_id,primary_rune_ids[],secondary_page_id,secondary_rune_ids[],stat_mod_ids[],play,win,pick_rate}",
+            "data.skills.{order[],play,win,pick_rate}",
+            "data.skill_masteries.{ids[],play,win,pick_rate}"
+        ]);
+        let oc = opgg_champ(champ_id);
+        let main_fut = self.opgg_mcp_call("lol_get_champion_analysis", json!({ "champion": oc, "position": pos, "game_mode": game_mode, "desired_output_fields": fields }));
+        let master_fut = async {
+            if !is_aram {
+                self.opgg_mcp_call("lol_get_champion_analysis", json!({
+                    "champion": opgg_champ(champ_id),
+                    "position": pos,
+                    "game_mode": game_mode,
+                    "tier": "master_plus",
+                    "desired_output_fields": ["data.core_items.{ids[],ids_names[],play,win,pick_rate}", "data.boots.{ids[],ids_names[],play,win,pick_rate}"]
+                })).await
+            } else {
+                None
+            }
+        };
+        let aug_fut = async {
+            if is_aram {
+                if let Some(id) = champ_key.and_then(|k| k.parse::<u64>().ok()).filter(|&n| n > 0) {
+                    return self.opgg_mcp_call("lol_list_aram_augments", json!({ "champion_id": id })).await;
+                }
+            }
+            None
+        };
+        let pro_fut = async {
+            let pk = format!("pro:{champ_id}");
+            let hit = {
+                let g = self.inner.lock().unwrap();
+                g.build_cache.get(&pk).filter(|e| e.at.elapsed() < Duration::from_secs(1800)).map(|e| e.data.clone())
+            };
+            if let Some(v) = hit {
+                return v.as_array().cloned().unwrap_or_default();
+            }
+            let pros = self.fetch_opgg_pro_builds(champ_id, champ_key).await;
+            if !pros.is_empty() {
+                self.inner.lock().unwrap().build_cache.insert(pk, CacheEntry { at: Instant::now(), data: Value::Array(pros.clone()) });
+            }
+            pros
+        };
+
+        let (text, master_text, aug_text, pro_builds) = tokio::join!(main_fut, master_fut, aug_fut, pro_fut);
+        let mut parsed = text.as_deref().and_then(parse_opgg_analysis)?;
+        if let Some(mp) = master_text.as_deref().and_then(parse_opgg_analysis) {
+            if mp["core"].is_object() && mp["core"]["ids"] != parsed["core"]["ids"] {
+                parsed["altCore"] = json!({ "core": mp["core"], "boots": mp["boots"] });
+            }
+        }
+        if !pro_builds.is_empty() {
+            parsed["proBuilds"] = json!(pro_builds);
+        }
+        let augs = aug_text.as_deref().map(|t| parse_opgg_aram_augments(t, 12)).unwrap_or_default();
+        if !augs.is_empty() {
+            parsed["augments"] = json!(augs);
+        }
+        Some(parsed)
+    }
+
+    async fn fetch_opgg_summoner_scout(&self, riot_id: &str, region: &str, champ_key: Option<&str>) -> Option<Value> {
+        let hash = riot_id.rfind('#')?;
+        if hash == 0 || hash + 1 >= riot_id.len() {
+            return None;
+        }
+        let gn = riot_id[..hash].trim();
+        let tl = riot_id[hash + 1..].trim();
+        let txt = self.opgg_mcp_call("lol_get_summoner_profile", json!({
+            "game_name": gn,
+            "tag_line": tl,
+            "region": if region.is_empty() { "LAS" } else { region },
+            "desired_output_fields": [
+                "data.summoner.level",
+                "data.summoner.profile_image_url",
+                "data.summoner.league_stats[].{game_type,win,lose,is_hot_streak,tier_info.{tier,division,lp}}",
+                "data.summoner.most_champions.champion_stats[].{id,play,win,lose,kill,death,assist,minion_kill}"
+            ]
+        })).await?;
+        let p = parse_opgg_summoner_profile(&txt, champ_key)?;
+        Some(json!({
+            "riotId": riot_id,
+            "level": p["level"],
+            "profileImageUrl": p["profileImageUrl"],
+            "solo": p["solo"],
+            "flex": p["flex"],
+            "champMastery": Value::Null,
+            "topMastery": [],
+            "champStats": p["champStats"],
+            "topChamps": p["topChamps"],
+            "totalSeasonGames": p["totalSeasonGames"],
+            "source": "opgg",
+        }))
+    }
+
+    pub async fn handle_request(&self, method: &str, pathname: &str, query: &str, body: Option<Value>) -> (u16, Value) {
+        let params: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+
+        if pathname == "/bridge/state" {
+            return (200, self.snapshot());
+        }
+        if pathname == "/bridge/demo" && method == "POST" {
+            let on = body.as_ref().and_then(|b| b["on"].as_bool()).unwrap_or(false);
+            let mut g = self.inner.lock().unwrap();
+            g.demo_started_at = if on { Some(g.demo_started_at.unwrap_or_else(now_ms)) } else { None };
+            return (200, json!({ "demo": g.demo_started_at.is_some() }));
+        }
+        if pathname == "/bridge/result/dismiss" && method == "POST" {
+            let mut g = self.inner.lock().unwrap();
+            if let Some(id) = g.result.as_ref().and_then(|r| r["gameId"].as_str()).map(|s| s.to_string()) {
+                g.dismissed_ids.insert(id);
+            }
+            g.result = None;
+            return (200, json!({ "ok": true }));
+        }
+        if pathname == "/bridge/meta/picks" {
+            let pos = params.get("position").map(|s| s.trim()).unwrap_or("MID");
+            let ally = params.get("ally").map(|s| s.trim()).unwrap_or("");
+            let ally_pos = params.get("allyPos").map(|s| s.trim()).unwrap_or("");
+            let refresh = params.get("refresh").map(|s| s == "1").unwrap_or(false);
+            let key = format!("picks:{pos}:{ally}:{ally_pos}");
+            let hit = {
+                let g = self.inner.lock().unwrap();
+                g.build_cache.get(&key).cloned()
+            };
+            if !refresh {
+                if let Some(ref h) = hit {
+                    if h.at.elapsed() < Duration::from_secs(900) {
+                        return (200, h.data.clone());
+                    }
+                }
+            }
+            if let Some(data) = self.fetch_opgg_picks(pos, ally, ally_pos).await {
+                let mut g = self.inner.lock().unwrap();
+                if g.build_cache.len() >= 80 {
+                    if let Some(k) = g.build_cache.keys().next().cloned() {
+                        g.build_cache.remove(&k);
+                    }
+                }
+                g.build_cache.insert(key, CacheEntry { at: Instant::now(), data: data.clone() });
+                return (200, data);
+            }
+            if let Some(h) = hit {
+                return (200, h.data);
+            }
+            return (404, json!({ "error": "Sin tier list disponible para este rol." }));
+        }
+        if pathname == "/bridge/meta/mode-eval" {
+            let raw_champs: Vec<String> = params.get("champions").unwrap_or(&String::new()).split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(12).collect();
+            if raw_champs.is_empty() {
+                return (400, json!({ "error": "Faltan campeones." }));
+            }
+            let mode = params.get("mode").map(|s| s.trim().to_string()).unwrap_or_else(|| "ARAM".into());
+            let pos = params.get("position").map(|s| s.trim().to_string()).unwrap_or_else(|| "MID".into());
+            let futs = raw_champs.into_iter().map(|c| {
+                let eng = self.clone();
+                let m = mode.clone();
+                let p = pos.clone();
+                async move {
+                    let key = format!("eval:{c}:{m}:{p}");
+                    let hit = { eng.inner.lock().unwrap().build_cache.get(&key).filter(|e| e.at.elapsed() < Duration::from_secs(900)).map(|e| e.data.clone()) };
+                    if let Some(v) = hit {
+                        return Some((c, v));
+                    }
+                    let is_aram = m.to_uppercase().contains("ARAM");
+                    let gm = if is_aram { "aram" } else if m == "Flexible" { "flex" } else { "ranked" };
+                    let op = if is_aram { "mid" } else { let x = opgg_pos(&p); if x == "all" { "mid" } else { x } };
+                    let txt = eng.opgg_mcp_call("lol_get_champion_analysis", json!({ "champion": opgg_champ(&c), "position": op, "game_mode": gm, "desired_output_fields": ["champion", "data.summary.average_stats.{play,win_rate,pick_rate,ban_rate,kda,tier,rank}"] })).await?;
+                    let parsed = parse_opgg_analysis(&txt)?;
+                    let sum = parsed.get("summary").filter(|v| v.is_object())?;
+                    let mut obj = sum.clone();
+                    obj["champion"] = json!(c);
+                    obj["mode"] = json!(gm);
+                    eng.inner.lock().unwrap().build_cache.insert(key, CacheEntry { at: Instant::now(), data: obj.clone() });
+                    Some((c, obj))
+                }
+            });
+            let mut results = serde_json::Map::new();
+            for item in futures_util::future::join_all(futs).await.into_iter().flatten() {
+                results.insert(item.0, item.1);
+            }
+            return (200, json!({ "mode": mode, "results": results }));
+        }
+        if pathname == "/bridge/meta/augments" {
+            let ck = params.get("championKey").map(|s| s.trim()).unwrap_or("");
+            if ck.is_empty() {
+                return (400, json!({ "error": "Falta el championKey." }));
+            }
+            let key = format!("aug:{ck}");
+            let hit = { self.inner.lock().unwrap().build_cache.get(&key).filter(|e| e.at.elapsed() < Duration::from_secs(1800)).map(|e| e.data.clone()) };
+            if let Some(v) = hit {
+                return (200, json!({ "augments": v }));
+            }
+            let augs = self.fetch_opgg_augments_bilingual(ck).await;
+            let val = Value::Array(augs);
+            self.inner.lock().unwrap().build_cache.insert(key, CacheEntry { at: Instant::now(), data: val.clone() });
+            return (200, json!({ "augments": val }));
+        }
+        if pathname == "/bridge/meta/build" {
+            let champ = params.get("champion").map(|s| s.trim()).unwrap_or("");
+            if champ.is_empty() {
+                return (400, json!({ "error": "Falta el campeón." }));
+            }
+            let ck = params.get("championKey").map(|s| s.trim()).filter(|s| !s.is_empty());
+            let pos = params.get("position").map(|s| s.trim()).unwrap_or("MID");
+            let mode = params.get("mode").map(|s| s.trim()).unwrap_or("Solo/Dúo");
+            let key = format!("{champ}:{}:{pos}:{mode}", ck.unwrap_or(""));
+            let hit = { self.inner.lock().unwrap().build_cache.get(&key).filter(|e| e.at.elapsed() < Duration::from_secs(900)).map(|e| e.data.clone()) };
+            if let Some(v) = hit {
+                return (200, v);
+            }
+            if let Some(data) = self.fetch_opgg_build(champ, pos, mode, ck).await {
+                self.inner.lock().unwrap().build_cache.insert(key, CacheEntry { at: Instant::now(), data: data.clone() });
+                return (200, data);
+            }
+            return (404, json!({ "error": "Sin datos en vivo para esta combinación." }));
+        }
+        if pathname == "/bridge/lcu/me" {
+            let (ms, mj) = self.lcu_get("/lol-summoner/v1/current-summoner").await;
+            if ms != 200 || mj.is_none() {
+                return (404, json!({ "error": "Abre el cliente de League of Legends para cargar tu perfil automáticamente." }));
+            }
+            let me = mj.unwrap();
+            let puuid = me["puuid"].as_str().map(|s| s.to_string());
+            let (r_res, m_res, h_res) = tokio::join!(
+                self.lcu_get("/lol-ranked/v1/current-ranked-stats"),
+                self.lcu_get("/lol-champion-mastery/v1/local-player/champion-mastery"),
+                self.lcu_get("/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=19"),
+            );
+            let ranked = if r_res.0 == 200 { r_res.1.as_ref().map(parse_lcu_ranked).unwrap_or_else(|| json!({ "solo": null, "flex": null })) } else { json!({ "solo": null, "flex": null }) };
+            let mut mastery_raw = m_res.1.as_ref().and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            mastery_raw.sort_by(|a, b| b["championPoints"].as_u64().unwrap_or(0).cmp(&a["championPoints"].as_u64().unwrap_or(0)));
+            let mastery: Vec<Value> = mastery_raw
+                .into_iter()
+                .take(8)
+                .map(|m| json!({
+                    "championKey": m["championId"].as_u64().map(|x| x.to_string()).unwrap_or_default(),
+                    "level": m["championLevel"].as_u64().unwrap_or(0),
+                    "points": m["championPoints"].as_u64().unwrap_or(0),
+                }))
+                .collect();
+            let matches = if h_res.0 == 200 { h_res.1.as_ref().map(|v| parse_lcu_match_list(v, puuid.as_deref())).unwrap_or_default() } else { vec![] };
+            let rid = riot_id_of(me["gameName"].as_str().or_else(|| me["displayName"].as_str()), me["tagLine"].as_str());
+            return (200, json!({
+                "source": "lcu",
+                "riotId": rid,
+                "puuid": puuid,
+                "level": me["summonerLevel"].as_u64(),
+                "profileIconId": me["profileIconId"].as_u64(),
+                "solo": ranked["solo"],
+                "flex": ranked["flex"],
+                "mastery": mastery,
+                "matches": matches,
+            }));
+        }
+        if pathname == "/bridge/lcu/match" {
+            let gid = params.get("gameId").map(|s| s.trim()).unwrap_or("");
+            if gid.len() < 4 || gid.len() > 20 || !gid.chars().all(|c| c.is_ascii_digit()) {
+                return (400, json!({ "error": "ID de partida inválido." }));
+            }
+            let ckey = format!("match:{gid}");
+            let hit = { self.inner.lock().unwrap().build_cache.get(&ckey).filter(|e| e.at.elapsed() < Duration::from_secs(1800)).map(|e| e.data.clone()) };
+            if let Some(v) = hit {
+                return (200, v);
+            }
+            let match_path = format!("/lol-match-history/v1/games/{gid}");
+            let ((ms, mj), (gs, gj)) = tokio::join!(
+                self.lcu_get("/lol-summoner/v1/current-summoner"),
+                self.lcu_get(&match_path)
+            );
+            if gs != 200 || gj.is_none() {
+                return (404, json!({ "error": "Abre el cliente de League of Legends para cargar el detalle completo de esta partida." }));
+            }
+            let puuid = if ms == 200 { mj.as_ref().and_then(|m| m["puuid"].as_str()).map(|s| s.to_string()) } else { None };
+            let Some(detail) = gj.as_ref().and_then(|g| parse_lcu_match_detail(g, puuid.as_deref())) else {
+                return (404, json!({ "error": "No se pudo leer el detalle de la partida." }));
+            };
+            self.inner.lock().unwrap().build_cache.insert(ckey, CacheEntry { at: Instant::now(), data: detail.clone() });
+            return (200, detail);
+        }
+        if pathname == "/bridge/riot/scout" && method == "POST" {
+            let region = body
+                .as_ref()
+                .and_then(|b| b["region"].as_str())
+                .filter(|r| routing_for(r).is_some())
+                .unwrap_or("LAS")
+                .to_string();
+            let list = body.as_ref().and_then(|b| b["players"].as_array()).cloned().unwrap_or_default();
+            let items: Vec<(String, String, Option<String>)> = list
+                .into_iter()
+                .take(10)
+                .filter_map(|it| {
+                    let rid = it["riotId"].as_str()?.trim().to_string();
+                    if rid.is_empty() {
+                        return None;
+                    }
+                    let ckey = it["championKey"].as_str().map(|s| s.to_string()).unwrap_or_default();
+                    let pu = it["puuid"].as_str().map(|s| s.to_string());
+                    Some((rid, ckey, pu))
+                })
+                .collect();
+
+            let mut results: HashMap<String, Value> = HashMap::new();
+            let mut used_lcu = false;
+            let (lcu_conn, puuid_map) = {
+                let g = self.inner.lock().unwrap();
+                (g.lcu_connected, g.session_puuids.clone())
+            };
+
+            if lcu_conn {
+                let futs = items.iter().map(|(rid, _, pu)| {
+                    let eng = self.clone();
+                    let low = rid.to_lowercase();
+                    let resolved_pu = pu.clone().or_else(|| puuid_map.get(&low).cloned()).or_else(|| low.split('#').next().and_then(|b| puuid_map.get(b).cloned()));
+                    let r_orig = rid.clone();
+                    async move {
+                        let puuid = resolved_pu?;
+                        let ck = format!("lcu:{puuid}");
+                        let hit = { eng.inner.lock().unwrap().scout_cache.get(&ck).filter(|e| e.at.elapsed() < Duration::from_secs(300)).map(|e| e.data.clone()) };
+                        if let Some(mut v) = hit {
+                            v["riotId"] = json!(r_orig);
+                            return Some((low, v));
+                        }
+                        let (st, j) = eng.lcu_get(&format!("/lol-ranked/v1/ranked-stats/{}", url::form_urlencoded::byte_serialize(puuid.as_bytes()).collect::<String>())).await;
+                        if st == 200 {
+                            if let Some(jv) = j {
+                                let rk = parse_lcu_ranked(&jv);
+                                let entry = json!({ "riotId": r_orig, "level": null, "solo": rk["solo"], "flex": rk["flex"], "champMastery": null, "topMastery": [], "source": "lcu" });
+                                eng.inner.lock().unwrap().scout_cache.insert(ck, CacheEntry { at: Instant::now(), data: entry.clone() });
+                                return Some((low, entry));
+                            }
+                        }
+                        None
+                    }
+                });
+                for item in futures_util::future::join_all(futs).await.into_iter().flatten() {
+                    results.insert(item.0, item.1);
+                    used_lcu = true;
+                }
+            }
+
+            let mut used_opgg = false;
+            let opgg_targets: Vec<&(String, String, Option<String>)> = items.iter().filter(|(rid, _, _)| rid.contains('#')).collect();
+            for chunk in opgg_targets.chunks(5) {
+                let futs = chunk.iter().map(|(rid, ckey, _)| {
+                    let eng = self.clone();
+                    let r_str = rid.clone();
+                    let c_str = ckey.clone();
+                    let reg = region.clone();
+                    async move {
+                        let low = r_str.to_lowercase();
+                        let ck = format!("opgg:{reg}:{low}:{c_str}");
+                        let hit = { eng.inner.lock().unwrap().scout_cache.get(&ck).filter(|e| e.at.elapsed() < Duration::from_secs(600)).map(|e| e.data.clone()) };
+                        let data = if let Some(v) = hit {
+                            Some(v)
+                        } else {
+                            let d = eng.fetch_opgg_summoner_scout(&r_str, &reg, if c_str.is_empty() { None } else { Some(&c_str) }).await;
+                            if let Some(ref dv) = d {
+                                eng.inner.lock().unwrap().scout_cache.insert(ck, CacheEntry { at: Instant::now(), data: dv.clone() });
+                            }
+                            d
+                        };
+                        data.map(|d| (low, d))
+                    }
+                });
+                for (low, mut data) in futures_util::future::join_all(futs).await.into_iter().flatten() {
+                    if let Some(prev) = results.get(&low) {
+                        if !prev["solo"].is_null() {
+                            data["solo"] = prev["solo"].clone();
+                        }
+                        if !prev["flex"].is_null() {
+                            data["flex"] = prev["flex"].clone();
+                        }
+                    }
+                    results.insert(low, data);
+                    used_opgg = true;
+                }
+            }
+
+            if !used_lcu && !used_opgg {
+                return (412, json!({ "error": "No se pudieron consultar los perfiles en este momento." }));
+            }
+            let src = if used_opgg { "opgg" } else { "lcu" };
+            return (200, json!({ "results": results, "partial": false, "source": src }));
+        }
+        if pathname == "/bridge/riot/key" && method == "POST" {
+            let Some(key) = body.as_ref().and_then(|b| b["key"].as_str()).map(|s| s.trim().to_string()) else {
+                return (400, json!({ "error": "Falta la clave." }));
+            };
+            if !key.is_empty() && !regex::Regex::new(r"^RGAPI-[0-9a-fA-F-]{20,60}$").unwrap().is_match(&key) {
+                return (400, json!({ "error": "La clave no tiene el formato de Riot (RGAPI-…)." }));
+            }
+            let root = self.inner.lock().unwrap().root.clone();
+            return match write_env_key(&root, &key) {
+                Ok(_) => (200, json!({ "ok": true })),
+                Err(_) => (500, json!({ "error": "No se pudo guardar la clave en este equipo." })),
+            };
+        }
+        if pathname == "/bridge/riot/profile" {
+            return (412, json!({ "error": "No hay clave de API de Riot configurada." }));
+        }
+
+        (404, json!({ "error": "Ruta desconocida." }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BridgeEngine;
+    use crate::updater::{check_for_updates, UpdateState};
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_endpoints_smoke_test() {
+        let eng = BridgeEngine::new(std::env::temp_dir().join("veyralol-smoke-test"));
+
+        let (st_demo, demo_res) = eng.handle_request("POST", "/bridge/demo", "", Some(json!({ "on": true }))).await;
+        assert_eq!(st_demo, 200);
+        assert_eq!(demo_res["demo"], json!(true));
+        let (st_state, snap) = eng.handle_request("GET", "/bridge/state", "", None).await;
+        assert_eq!(st_state, 200);
+        assert_eq!(snap["live"]["players"].as_array().map(|a| a.len()), Some(10));
+
+        let (st_picks, picks) = eng.handle_request("GET", "/bridge/meta/picks", "position=ALL", None).await;
+        assert_eq!(st_picks, 200);
+        let tl = picks["tierList"].as_array().expect("tierList");
+        assert!(tl.len() >= 100, "expected >= 100 champs, got {}", tl.len());
+        let roles: std::collections::HashSet<&str> = tl.iter().filter_map(|x| x["position"].as_str()).collect();
+        assert!(roles.len() >= 4, "expected multiple roles, got {:?}", roles);
+
+        let (st_build, build) = eng.handle_request("GET", "/bridge/meta/build", "champion=Ahri&position=MID&mode=Solo/D%C3%BAo", None).await;
+        assert_eq!(st_build, 200);
+        assert!(!build["core"]["ids"].as_array().unwrap().is_empty());
+        assert!(!build["skills"]["order"].as_array().unwrap().is_empty());
+
+        let (st_aug, aug) = eng.handle_request("GET", "/bridge/meta/augments", "championKey=53", None).await;
+        assert_eq!(st_aug, 200);
+        let augs = aug["augments"].as_array().expect("augments");
+        assert!(augs.len() >= 130, "expected >= 130 augments, got {}", augs.len());
+
+        let up = Arc::new(Mutex::new(UpdateState::new("1.0.0".into())));
+        let up_res = check_for_updates(up, eng.public_client.clone(), true).await;
+        assert!(up_res.error.is_none(), "unexpected updater error: {:?}", up_res.error);
+        assert!(up_res.status == "up-to-date" || up_res.status == "available", "unexpected status: {}", up_res.status);
+    }
+}

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { startWindowDrag } from '../bridge/api';
 import { fetchOpggBuild, PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
 import { classifyMatchWorth, clock, csPerMin } from '../core/live';
 import { computeStats } from '../core/stats';
@@ -563,7 +564,12 @@ export function OverlayPage({ mode }: { mode: string }) {
   if (mode === 'compact-move') {
     return (
       <div className="ov-compact moving" style={{ zoom: overlay.scale }}>
-        <div className="ov-bar ov-drag">
+        <div
+          className="ov-bar ov-drag"
+          onMouseDown={(e) => {
+            if (e.button === 0 && !(e.target as HTMLElement).closest('button, a, input, select')) startWindowDrag();
+          }}
+        >
           <span className="ov-clock">⠿ Arrastra este marcador</span>
           <Btn small kind="primary" onClick={() => setCompactMove(false)}>
             Fijar aquí
@@ -615,7 +621,12 @@ export function OverlayPage({ mode }: { mode: string }) {
 
   return (
     <div className="ov-panel" style={{ zoom: overlay.scale }}>
-      <header className="ov-head">
+      <header
+        className="ov-head"
+        onMouseDown={(e) => {
+          if (e.button === 0 && !(e.target as HTMLElement).closest('button, a, input, select, .segmented')) startWindowDrag();
+        }}
+      >
         <img className="brand-logo sm" src="./brand-logo.png" width={24} height={24} alt="" />
         <strong>{view ? clock(view.live.gameTime) : 'VeyraLoL'}</strong>
         <div className="segmented">

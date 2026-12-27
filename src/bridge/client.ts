@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { apiFetch } from './api';
 import type { GameSide, Player } from '../core/types';
 import { champFromLive, type ChampData } from '../data/ddragon';
 
@@ -135,7 +136,7 @@ const subs = new Set<() => void>();
 async function poll() {
   let next: BridgeState | null = null;
   try {
-    const res = await fetch('/bridge/state', { cache: 'no-store' });
+    const res = await apiFetch('/bridge/state', { cache: 'no-store' });
     if (res.ok && res.headers.get('content-type')?.includes('json')) next = (await res.json()) as BridgeState;
   } catch {
     next = null;
@@ -252,7 +253,7 @@ export interface RiotProfile {
 
 export async function fetchRiotProfile(riotId: string, region: string, refresh = false): Promise<RiotProfile> {
   const q = `riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}${refresh ? '&refresh=1' : ''}`;
-  const res = await fetch(`/bridge/riot/profile?${q}`);
+  const res = await apiFetch(`/bridge/riot/profile?${q}`);
   const body = (await res.json().catch(() => null)) as (RiotProfile & { error?: string }) | null;
   if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo consultar el perfil.');
   return body;
@@ -339,7 +340,7 @@ export interface OpggBuildData {
 
 export async function fetchOpggAugments(championKey: string): Promise<OpggAramAugment[]> {
   try {
-    const res = await fetch(`/bridge/meta/augments?championKey=${encodeURIComponent(championKey)}`);
+    const res = await apiFetch(`/bridge/meta/augments?championKey=${encodeURIComponent(championKey)}`);
     if (!res.ok) return [];
     const body = (await res.json()) as { augments?: OpggAramAugment[] };
     return body.augments ?? [];
@@ -349,14 +350,14 @@ export async function fetchOpggAugments(championKey: string): Promise<OpggAramAu
 }
 
 export async function dismissDetectedResult(): Promise<void> {
-  await fetch('/bridge/result/dismiss', { method: 'POST' }).catch(() => null);
+  await apiFetch('/bridge/result/dismiss', { method: 'POST' }).catch(() => null);
   await poll();
 }
 
 export async function fetchOpggBuild(champion: string, position: string, mode: string, championKey?: string): Promise<OpggBuildData | null> {
   try {
     const q = `champion=${encodeURIComponent(champion)}&position=${encodeURIComponent(position)}&mode=${encodeURIComponent(mode)}${championKey ? `&championKey=${encodeURIComponent(championKey)}` : ''}`;
-    const res = await fetch(`/bridge/meta/build?${q}`);
+    const res = await apiFetch(`/bridge/meta/build?${q}`);
     if (!res.ok) return null;
     return (await res.json()) as OpggBuildData;
   } catch {
@@ -380,7 +381,7 @@ export async function fetchModeEvals(champions: string[], mode: string, position
   if (!champions.length) return {};
   try {
     const q = `champions=${encodeURIComponent(champions.join(','))}&mode=${encodeURIComponent(mode)}&position=${encodeURIComponent(position)}`;
-    const res = await fetch(`/bridge/meta/mode-eval?${q}`);
+    const res = await apiFetch(`/bridge/meta/mode-eval?${q}`);
     if (!res.ok) return {};
     const body = (await res.json()) as { results?: Record<string, ModeChampEval> };
     return body.results ?? {};
@@ -424,7 +425,7 @@ export interface OpggPicksData {
 export async function fetchOpggPicks(position: string, ally?: string | null, allyPos?: string | null, refresh = false): Promise<OpggPicksData | null> {
   try {
     const q = `position=${encodeURIComponent(position)}&ally=${encodeURIComponent(ally ?? '')}&allyPos=${encodeURIComponent(allyPos ?? '')}${refresh ? '&refresh=1' : ''}`;
-    const res = await fetch(`/bridge/meta/picks?${q}`);
+    const res = await apiFetch(`/bridge/meta/picks?${q}`);
     if (!res.ok) return null;
     return (await res.json()) as OpggPicksData;
   } catch {
@@ -445,7 +446,7 @@ export interface LcuMeProfile {
 }
 
 export async function fetchLcuMe(): Promise<LcuMeProfile> {
-  const res = await fetch('/bridge/lcu/me', { cache: 'no-store' });
+  const res = await apiFetch('/bridge/lcu/me', { cache: 'no-store' });
   const body = (await res.json().catch(() => null)) as (LcuMeProfile & { error?: string }) | null;
   if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo leer tu perfil del cliente de LoL.');
   return body;
@@ -506,7 +507,7 @@ export interface LcuMatchDetail {
 }
 
 export async function fetchLcuMatchDetail(gameId: string): Promise<LcuMatchDetail> {
-  const res = await fetch(`/bridge/lcu/match?gameId=${encodeURIComponent(gameId)}`, { cache: 'no-store' });
+  const res = await apiFetch(`/bridge/lcu/match?gameId=${encodeURIComponent(gameId)}`, { cache: 'no-store' });
   const body = (await res.json().catch(() => null)) as (LcuMatchDetail & { error?: string }) | null;
   if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo cargar el detalle de la partida.');
   return body;
@@ -542,7 +543,7 @@ export async function scoutRiotAccounts(
   players: { riotId: string; championKey?: string; puuid?: string }[],
   region: string,
 ): Promise<{ results: Record<string, RiotAccountScout>; partial?: boolean; warning?: string; source?: string }> {
-  const res = await fetch('/bridge/riot/scout', {
+  const res = await apiFetch('/bridge/riot/scout', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ players, region }),
@@ -554,7 +555,7 @@ export async function scoutRiotAccounts(
 
 /** Guarda (o borra, con cadena vacía) la clave de API en este equipo. */
 export async function saveRiotKey(key: string): Promise<void> {
-  const res = await fetch('/bridge/riot/key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
+  const res = await apiFetch('/bridge/riot/key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
   const body = (await res.json().catch(() => null)) as { error?: string } | null;
   if (!res.ok) throw new Error(body?.error ?? 'No se pudo guardar la clave.');
   void poll();
@@ -562,7 +563,7 @@ export async function saveRiotKey(key: string): Promise<void> {
 
 /** Activa o detiene la partida simulada (para probar el panel en vivo y el overlay). */
 export async function setDemo(on: boolean): Promise<void> {
-  await fetch('/bridge/demo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) }).catch(() => null);
+  await apiFetch('/bridge/demo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) }).catch(() => null);
   await poll();
 }
 
