@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod cache;
 mod demo;
 mod overlay;
 mod parsers;
@@ -585,6 +586,7 @@ fn main() {
 
             let ctx = ah.state::<AppCtx>();
             ctx.bridge.spawn_loop();
+            ctx.bridge.spawn_prewarm(ctx.backup_file.clone());
 
             // Hilo Win32 nativo (sin PowerShell): foco de LoL, rectángulo y atajo global.
             let ah_win = ah.clone();

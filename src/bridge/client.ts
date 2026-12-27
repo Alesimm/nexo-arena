@@ -354,12 +354,30 @@ export async function dismissDetectedResult(): Promise<void> {
   await poll();
 }
 
+function setBounded<V>(map: Map<string, { at: number; data: V }>, key: string, data: V, max: number) {
+  if (map.size >= max && !map.has(key)) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, { at: Date.now(), data });
+}
+
+const buildClientCache = new Map<string, { at: number; data: OpggBuildData }>();
+const matchupClientCache = new Map<string, { at: number; data: LaneMatchupGuide }>();
+const summonerClientCache = new Map<string, { at: number; data: TrackerSummonerData }>();
+const matchDetailClientCache = new Map<string, { at: number; data: LcuMatchDetail }>();
+
 export async function fetchOpggBuild(champion: string, position: string, mode: string, championKey?: string): Promise<OpggBuildData | null> {
+  const ckey = `${champion}:${championKey ?? ''}:${position}:${mode}`;
+  const hit = buildClientCache.get(ckey);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.data;
   try {
     const q = `champion=${encodeURIComponent(champion)}&position=${encodeURIComponent(position)}&mode=${encodeURIComponent(mode)}${championKey ? `&championKey=${encodeURIComponent(championKey)}` : ''}`;
     const res = await apiFetch(`/bridge/meta/build?${q}`);
     if (!res.ok) return null;
-    return (await res.json()) as OpggBuildData;
+    const data = (await res.json()) as OpggBuildData;
+    setBounded(buildClientCache, ckey, data, 30);
+    return data;
   } catch {
     return null;
   }
@@ -387,11 +405,16 @@ export interface LaneMatchupGuide {
 }
 
 export async function fetchLaneMatchup(champion: string, opponent: string, position = 'MID'): Promise<LaneMatchupGuide | null> {
+  const ckey = `${champion}:${opponent}:${position}`;
+  const hit = matchupClientCache.get(ckey);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.data;
   try {
     const q = `champion=${encodeURIComponent(champion)}&opponent=${encodeURIComponent(opponent)}&position=${encodeURIComponent(position)}`;
     const res = await apiFetch(`/bridge/meta/matchup?${q}`);
     if (!res.ok) return null;
-    return (await res.json()) as LaneMatchupGuide;
+    const data = (await res.json()) as LaneMatchupGuide;
+    setBounded(matchupClientCache, ckey, data, 30);
+    return data;
   } catch {
     return null;
   }
@@ -660,10 +683,16 @@ export async function fetchTrackerTrending(region: string): Promise<TrackerTrend
 }
 
 export async function fetchTrackerSummoner(riotId: string, region: string, refresh = false): Promise<TrackerSummonerData> {
+  const ckey = `${region.toUpperCase()}:${riotId.trim().toLowerCase()}`;
+  if (!refresh) {
+    const hit = summonerClientCache.get(ckey);
+    if (hit && Date.now() - hit.at < 2 * 60_000) return hit.data;
+  }
   const q = `riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}${refresh ? '&refresh=1' : ''}`;
   const res = await apiFetch(`/bridge/tracker/summoner?${q}`, { cache: 'no-store' });
   const body = (await res.json().catch(() => null)) as (TrackerSummonerData & { error?: string }) | null;
   if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo buscar este jugador.');
+  setBounded(summonerClientCache, ckey, body, 15);
   return body;
 }
 
@@ -673,10 +702,14 @@ export async function fetchTrackerMatchDetail(
   region: string,
   focusRiotId?: string,
 ): Promise<LcuMatchDetail> {
+  const ckey = `${region.toUpperCase()}:${gameId}:${focusRiotId ?? ''}`;
+  const hit = matchDetailClientCache.get(ckey);
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.data;
   const q = `gameId=${encodeURIComponent(gameId)}&createdAt=${encodeURIComponent(createdAt)}&region=${encodeURIComponent(region)}${focusRiotId ? `&focusRiotId=${encodeURIComponent(focusRiotId)}` : ''}`;
   const res = await apiFetch(`/bridge/tracker/match?${q}`, { cache: 'no-store' });
   const body = (await res.json().catch(() => null)) as (LcuMatchDetail & { error?: string }) | null;
   if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo cargar el detalle de la partida.');
+  setBounded(matchDetailClientCache, ckey, body, 30);
   return body;
 }
 

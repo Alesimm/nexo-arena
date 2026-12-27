@@ -1,3 +1,4 @@
+use crate::cache::{CacheHit, DiskCache};
 use crate::demo::{demo_clock, demo_game};
 use crate::parsers::{
     estimate_unranked_augment, norm_aug, num_u64, parse_champ_select, parse_eog, parse_history, parse_lcu_match_detail,
@@ -205,6 +206,8 @@ pub struct BridgeEngine {
     pub local_client: reqwest::Client,
     pub public_client: reqwest::Client,
     pub live_port: u16,
+    pub disk_cache: DiskCache,
+    pub inflight: Arc<Mutex<HashSet<String>>>,
 }
 
 impl BridgeEngine {
@@ -217,9 +220,10 @@ impl BridgeEngine {
             .unwrap_or_else(|_| reqwest::Client::new());
         let public_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))
-            .user_agent("VeyraLoL/1.1.1")
+            .user_agent("VeyraLoL/1.2.0")
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let disk_cache = DiskCache::new(&root);
 
         let inner = Arc::new(Mutex::new(BridgeInner {
             root,
@@ -251,7 +255,46 @@ impl BridgeEngine {
             busy: false,
         }));
 
-        Self { inner, local_client, public_client, live_port }
+        Self {
+            inner,
+            local_client,
+            public_client,
+            live_port,
+            disk_cache,
+            inflight: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    fn begin_inflight(&self, key: &str) -> bool {
+        self.inflight.lock().unwrap().insert(key.to_string())
+    }
+
+    fn end_inflight(&self, key: &str) {
+        self.inflight.lock().unwrap().remove(key);
+    }
+
+    /// Precalienta en segundo plano (4 s tras abrir) la tier list global y los destacados de la región
+    /// del usuario solo si no están frescos en disco, para no frenar el splash ni gastar red.
+    pub fn spawn_prewarm(&self, backup_file: PathBuf) {
+        let eng = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let region = std::fs::read_to_string(&backup_file)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|v| v["settings"]["region"].as_str().map(|s| s.to_uppercase()))
+                .filter(|r| routing_for(r).is_some())
+                .unwrap_or_else(|| "LAS".into());
+
+            if !matches!(eng.disk_cache.get("picks:ALL::", 30 * 60_000, 24 * 3600_000, None), CacheHit::Fresh(_)) {
+                let _ = eng.handle_request("GET", "/bridge/meta/picks", "position=ALL", None).await;
+            }
+            let tkey = format!("trktrend:{region}");
+            if !matches!(eng.disk_cache.get(&tkey, 30 * 60_000, 12 * 3600_000, None), CacheHit::Fresh(_)) {
+                let q = format!("region={region}");
+                let _ = eng.handle_request("GET", "/bridge/tracker/trending", &q, None).await;
+            }
+        });
     }
 
     pub fn spawn_loop(&self) {
@@ -661,7 +704,7 @@ impl BridgeEngine {
             if !obj.contains_key("lang") {
                 obj.insert("lang".into(), json!("es_ES"));
             }
-            obj.insert("client_app".into(), json!("VeyraLoL/1.1.1"));
+            obj.insert("client_app".into(), json!("VeyraLoL/1.2.0"));
         }
         let body = json!({
             "jsonrpc": "2.0",
@@ -1155,25 +1198,53 @@ impl BridgeEngine {
             return (200, json!({ "ok": true }));
         }
         if pathname == "/bridge/meta/picks" {
-            let pos = params.get("position").map(|s| s.trim()).unwrap_or("MID");
-            let ally = params.get("ally").map(|s| s.trim()).unwrap_or("");
-            let ally_pos = params.get("allyPos").map(|s| s.trim()).unwrap_or("");
+            let pos = params.get("position").map(|s| s.trim().to_string()).unwrap_or_else(|| "MID".into());
+            let ally = params.get("ally").map(|s| s.trim().to_string()).unwrap_or_default();
+            let ally_pos = params.get("allyPos").map(|s| s.trim().to_string()).unwrap_or_default();
             let refresh = params.get("refresh").map(|s| s == "1").unwrap_or(false);
             let key = format!("picks:{pos}:{ally}:{ally_pos}");
-            let hit = {
+            let mem_hit = {
                 let g = self.inner.lock().unwrap();
                 g.build_cache.get(&key).cloned()
             };
             if !refresh {
-                if let Some(ref h) = hit {
-                    if h.at.elapsed() < Duration::from_secs(900) {
+                if let Some(ref h) = mem_hit {
+                    if h.at.elapsed() < Duration::from_secs(1800) {
                         return (200, h.data.clone());
                     }
                 }
+                match self.disk_cache.get(&key, 30 * 60_000, 24 * 3600_000, None) {
+                    CacheHit::Fresh(v) => {
+                        let mut g = self.inner.lock().unwrap();
+                        if g.build_cache.len() >= 64 {
+                            if let Some(k) = g.build_cache.keys().next().cloned() { g.build_cache.remove(&k); }
+                        }
+                        g.build_cache.insert(key, CacheEntry { at: Instant::now(), data: v.clone() });
+                        return (200, v);
+                    }
+                    CacheHit::Stale(v) => {
+                        // SWR: devuelve al instante y refresca en segundo plano sin duplicar llamadas.
+                        if self.begin_inflight(&key) {
+                            let eng = self.clone();
+                            let k = key.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Some(data) = eng.fetch_opgg_picks(&pos, &ally, &ally_pos).await {
+                                    eng.disk_cache.set(&k, &data, None);
+                                    let mut g = eng.inner.lock().unwrap();
+                                    g.build_cache.insert(k.clone(), CacheEntry { at: Instant::now(), data });
+                                }
+                                eng.end_inflight(&k);
+                            });
+                        }
+                        return (200, v);
+                    }
+                    CacheHit::Miss => {}
+                }
             }
-            if let Some(data) = self.fetch_opgg_picks(pos, ally, ally_pos).await {
+            if let Some(data) = self.fetch_opgg_picks(&pos, &ally, &ally_pos).await {
+                self.disk_cache.set(&key, &data, None);
                 let mut g = self.inner.lock().unwrap();
-                if g.build_cache.len() >= 80 {
+                if g.build_cache.len() >= 64 {
                     if let Some(k) = g.build_cache.keys().next().cloned() {
                         g.build_cache.remove(&k);
                     }
@@ -1181,7 +1252,7 @@ impl BridgeEngine {
                 g.build_cache.insert(key, CacheEntry { at: Instant::now(), data: data.clone() });
                 return (200, data);
             }
-            if let Some(h) = hit {
+            if let Some(h) = mem_hit {
                 return (200, h.data);
             }
             return (404, json!({ "error": "Sin tier list disponible para este rol." }));
@@ -1238,20 +1309,46 @@ impl BridgeEngine {
             return (200, json!({ "augments": val }));
         }
         if pathname == "/bridge/meta/build" {
-            let champ = params.get("champion").map(|s| s.trim()).unwrap_or("");
+            let champ = params.get("champion").map(|s| s.trim().to_string()).unwrap_or_default();
             if champ.is_empty() {
                 return (400, json!({ "error": "Falta el campeón." }));
             }
-            let ck = params.get("championKey").map(|s| s.trim()).filter(|s| !s.is_empty());
-            let pos = params.get("position").map(|s| s.trim()).unwrap_or("MID");
-            let mode = params.get("mode").map(|s| s.trim()).unwrap_or("Solo/Dúo");
-            let key = format!("{champ}:{}:{pos}:{mode}", ck.unwrap_or(""));
-            let hit = { self.inner.lock().unwrap().build_cache.get(&key).filter(|e| e.at.elapsed() < Duration::from_secs(900)).map(|e| e.data.clone()) };
+            let ck = params.get("championKey").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            let pos = params.get("position").map(|s| s.trim().to_string()).unwrap_or_else(|| "MID".into());
+            let mode = params.get("mode").map(|s| s.trim().to_string()).unwrap_or_else(|| "Solo/Dúo".into());
+            let key = format!("build:{champ}:{}:{pos}:{mode}", ck.as_deref().unwrap_or(""));
+            let hit = { self.inner.lock().unwrap().build_cache.get(&key).filter(|e| e.at.elapsed() < Duration::from_secs(1800)).map(|e| e.data.clone()) };
             if let Some(v) = hit {
                 return (200, v);
             }
-            if let Some(data) = self.fetch_opgg_build(champ, pos, mode, ck).await {
-                self.inner.lock().unwrap().build_cache.insert(key, CacheEntry { at: Instant::now(), data: data.clone() });
+            match self.disk_cache.get(&key, 30 * 60_000, 24 * 3600_000, None) {
+                CacheHit::Fresh(v) => {
+                    self.inner.lock().unwrap().build_cache.insert(key, CacheEntry { at: Instant::now(), data: v.clone() });
+                    return (200, v);
+                }
+                CacheHit::Stale(v) => {
+                    if self.begin_inflight(&key) {
+                        let eng = self.clone();
+                        let k = key.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(data) = eng.fetch_opgg_build(&champ, &pos, &mode, ck.as_deref()).await {
+                                eng.disk_cache.set(&k, &data, None);
+                                eng.inner.lock().unwrap().build_cache.insert(k.clone(), CacheEntry { at: Instant::now(), data });
+                            }
+                            eng.end_inflight(&k);
+                        });
+                    }
+                    return (200, v);
+                }
+                CacheHit::Miss => {}
+            }
+            if let Some(data) = self.fetch_opgg_build(&champ, &pos, &mode, ck.as_deref()).await {
+                self.disk_cache.set(&key, &data, None);
+                let mut g = self.inner.lock().unwrap();
+                if g.build_cache.len() >= 64 {
+                    if let Some(k) = g.build_cache.keys().next().cloned() { g.build_cache.remove(&k); }
+                }
+                g.build_cache.insert(key, CacheEntry { at: Instant::now(), data: data.clone() });
                 return (200, data);
             }
             return (404, json!({ "error": "Sin datos en vivo para esta combinación." }));
@@ -1626,6 +1723,52 @@ impl BridgeEngine {
             if let Some(v) = hit {
                 return (200, v);
             }
+            match self.disk_cache.get(&ckey, 30 * 60_000, 12 * 3600_000, None) {
+                CacheHit::Fresh(v) => {
+                    self.inner.lock().unwrap().scout_cache.insert(ckey, CacheEntry { at: Instant::now(), data: v.clone() });
+                    return (200, v);
+                }
+                CacheHit::Stale(v) => {
+                    if self.begin_inflight(&ckey) {
+                        let eng = self.clone();
+                        let k = ckey.clone();
+                        let reg = region.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let fields = json!([
+                                "champion", "region", "leaderboard[].rank",
+                                "leaderboard[].summoner.{game_name,tagline,level,profile_image_url}",
+                                "leaderboard[].summoner.league_stats[].{game_type,win,lose,is_hot_streak}",
+                                "leaderboard[].summoner.league_stats[].tier_info.{tier,division,lp}"
+                            ]);
+                            let f1 = eng.opgg_mcp_call("lol_list_champion_leaderboard", json!({ "region": &reg, "champion": "AHRI", "desired_output_fields": &fields }));
+                            let f2 = eng.opgg_mcp_call("lol_list_champion_leaderboard", json!({ "region": &reg, "champion": "YASUO", "desired_output_fields": &fields }));
+                            let f3 = eng.opgg_mcp_call("lol_list_champion_leaderboard", json!({ "region": &reg, "champion": "JINX", "desired_output_fields": &fields }));
+                            let (r1, r2, r3) = tokio::join!(f1, f2, f3);
+                            let mut combined = Vec::new();
+                            let mut seen = HashSet::new();
+                            for (txt_opt, champ) in [(r1, "Ahri"), (r2, "Yasuo"), (r3, "Jinx")] {
+                                if let Some(txt) = txt_opt {
+                                    for item in parse_opgg_trending_leaders(&txt, champ, &reg) {
+                                        let key = item["riotId"].as_str().unwrap_or("").to_lowercase();
+                                        if !key.is_empty() && seen.insert(key) { combined.push(item); }
+                                    }
+                                }
+                            }
+                            if !combined.is_empty() {
+                                let tier_rank = |t: &str| match t { "CHALLENGER" => 0, "GRANDMASTER" => 1, "MASTER" => 2, "DIAMOND" => 3, "EMERALD" => 4, _ => 5 };
+                                combined.sort_by(|a, b| tier_rank(a["tier"].as_str().unwrap_or("")).cmp(&tier_rank(b["tier"].as_str().unwrap_or(""))).then_with(|| b["lp"].as_u64().unwrap_or(0).cmp(&a["lp"].as_u64().unwrap_or(0))));
+                                combined.truncate(9);
+                                let payload = json!({ "region": reg, "updatedAt": now_ms(), "players": combined });
+                                eng.disk_cache.set(&k, &payload, None);
+                                eng.inner.lock().unwrap().scout_cache.insert(k.clone(), CacheEntry { at: Instant::now(), data: payload });
+                            }
+                            eng.end_inflight(&k);
+                        });
+                    }
+                    return (200, v);
+                }
+                CacheHit::Miss => {}
+            }
             let fields = json!([
                 "champion",
                 "region",
@@ -1670,8 +1813,9 @@ impl BridgeEngine {
                 "players": combined,
             });
             if !payload["players"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
+                self.disk_cache.set(&ckey, &payload, None);
                 let mut g = self.inner.lock().unwrap();
-                if g.scout_cache.len() >= 200 {
+                if g.scout_cache.len() >= 80 {
                     if let Some(k) = g.scout_cache.keys().next().cloned() {
                         g.scout_cache.remove(&k);
                     }
@@ -1760,6 +1904,11 @@ impl BridgeEngine {
             if let Some(v) = hit {
                 return (200, v);
             }
+            // Una partida terminada nunca cambia: guardamos en disco hasta 7 días.
+            if let CacheHit::Fresh(v) = self.disk_cache.get(&ckey, 7 * 24 * 3600_000, 7 * 24 * 3600_000, None) {
+                self.inner.lock().unwrap().build_cache.insert(ckey, CacheEntry { at: Instant::now(), data: v.clone() });
+                return (200, v);
+            }
             let mut args = json!({
                 "region": region,
                 "game_id": gid,
@@ -1781,9 +1930,10 @@ impl BridgeEngine {
             let Some(detail) = parse_opgg_game_detail(&txt, gid) else {
                 return (404, json!({ "error": "Detalle de partida no disponible." }));
             };
+            self.disk_cache.set(&ckey, &detail, None);
             {
                 let mut g = self.inner.lock().unwrap();
-                if g.build_cache.len() >= 180 {
+                if g.build_cache.len() >= 64 {
                     if let Some(k) = g.build_cache.keys().next().cloned() {
                         g.build_cache.remove(&k);
                     }
@@ -1836,7 +1986,7 @@ mod tests {
         let augs = aug["augments"].as_array().expect("augments");
         assert!(augs.len() >= 130, "expected >= 130 augments, got {}", augs.len());
 
-        let up = Arc::new(Mutex::new(UpdateState::new("1.1.1".into())));
+        let up = Arc::new(Mutex::new(UpdateState::new("1.2.0".into())));
         let up_res = check_for_updates(up, eng.public_client.clone(), true).await;
         assert!(up_res.error.is_none(), "unexpected updater error: {:?}", up_res.error);
         assert!(up_res.status == "up-to-date" || up_res.status == "available", "unexpected status: {}", up_res.status);

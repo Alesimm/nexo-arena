@@ -1058,9 +1058,12 @@ pub fn parse_opgg_trending_leaders(text: &str, champion: &str, region: &str) -> 
 }
 
 pub fn parse_opgg_pro_match(text: &str, champion_key: Option<&str>) -> Option<Value> {
+    static RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let idx = text.find("LolListSummonerMatches(")?;
     let body = &text[idx..];
-    let rx = Regex::new(r#"GameHistory\("[^"]*","([^"]+)",\[Participant\(Summoner\("[^"]*"\),(\d+),"[^"]*","[^"]*",\[([0-9,\s]*)\],Stats\((\d+),(\d+),(\d+),"(WIN|LOSE)"\)\)\]\)"#).unwrap();
+    let rx = RX.get_or_init(|| {
+        Regex::new(r#"GameHistory\("[^"]*","([^"]+)",\[Participant\(Summoner\("[^"]*"\),(\d+),"[^"]*","[^"]*",\[([0-9,\s]*)\],Stats\((\d+),(\d+),(\d+),"(WIN|LOSE)"\)\)\]\)"#).unwrap()
+    });
     for c in rx.captures_iter(body) {
         if let Some(ck) = champion_key {
             if &c[2] != ck {
@@ -1607,14 +1610,17 @@ fn iso_to_epoch_ms(iso: &str) -> u64 {
 }
 
 pub fn parse_opgg_summoner_matches(text: &str) -> Vec<Value> {
+    static RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let Some(idx) = text.find("LolListSummonerMatches(") else {
         return vec![];
     };
     let body = &text[idx..];
-    let rx = Regex::new(
-        r#"GameHistory\("([^"]+)","([^"]+)","([^"]*)","([^"]*)",(\d+),(?:AverageTierInfo\((?:"([^"]*)"|null),(\d+|null)\)|null),\[Participant\(Summoner\("([^"]*)","([^"]*)"\),(\d+),"(BLUE|RED)","([^"]*)",\[([0-9,\s]*)\],(?:Rune\((\d+|null),(\d+|null)\)|null),\[([0-9,\s]*)\],Stats\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),"(WIN|LOSE|UNKNOWN)",([0-9.]+|null),(\d+|null)\)"#,
-    )
-    .unwrap();
+    let rx = RX.get_or_init(|| {
+        Regex::new(
+            r#"GameHistory\("([^"]+)","([^"]+)","([^"]*)","([^"]*)",(\d+),(?:AverageTierInfo\((?:"([^"]*)"|null),(\d+|null)\)|null),\[Participant\(Summoner\("([^"]*)","([^"]*)"\),(\d+),"(BLUE|RED)","([^"]*)",\[([0-9,\s]*)\],(?:Rune\((\d+|null),(\d+|null)\)|null),\[([0-9,\s]*)\],Stats\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),"(WIN|LOSE|UNKNOWN)",([0-9.]+|null),(\d+|null)\)"#,
+        )
+        .unwrap()
+    });
 
     rx.captures_iter(body)
         .map(|c| {
@@ -1695,20 +1701,25 @@ pub fn parse_opgg_summoner_matches(text: &str) -> Vec<Value> {
 }
 
 pub fn parse_opgg_game_detail(text: &str, game_id: &str) -> Option<Value> {
+    static HEAD_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static TEAM_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static PART_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let idx = text.find("LolGetSummonerGameDetail(")?;
     let body = &text[idx..];
-    let head_rx = Regex::new(r#"GameDetail\("([^"]+)","([^"]*)","([^"]*)",(\d+),\["#).unwrap();
+    let head_rx = HEAD_RX.get_or_init(|| Regex::new(r#"GameDetail\("([^"]+)","([^"]*)","([^"]*)",(\d+),\["#).unwrap());
     let head = head_rx.captures(body)?;
     let created_at = &head[1];
     let game_map = &head[2];
     let game_type = &head[3];
     let dur = head[4].parse::<u64>().unwrap_or(0);
 
-    let team_rx = Regex::new(r#"Team\("(BLUE|RED)",GameStat\((true|false),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\),\[([0-9,\s]*)\],\["#).unwrap();
-    let part_rx = Regex::new(
-        r#"Participant\((true|false),Summoner\("([^"]*)","([^"]*)"\),(\d+),"[^"]*","(BLUE|RED)","([^"]*)",\[([0-9,\s]*)\],\[([0-9,\s]*)\],Stats\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),"(WIN|LOSE|UNKNOWN)",([0-9.]+|null),(\d+|null)\)\)"#,
-    )
-    .unwrap();
+    let team_rx = TEAM_RX.get_or_init(|| Regex::new(r#"Team\("(BLUE|RED)",GameStat\((true|false),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\),\[([0-9,\s]*)\],\["#).unwrap());
+    let part_rx = PART_RX.get_or_init(|| {
+        Regex::new(
+            r#"Participant\((true|false),Summoner\("([^"]*)","([^"]*)"\),(\d+),"[^"]*","(BLUE|RED)","([^"]*)",\[([0-9,\s]*)\],\[([0-9,\s]*)\],Stats\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),"(WIN|LOSE|UNKNOWN)",([0-9.]+|null),(\d+|null)\)\)"#,
+        )
+        .unwrap()
+    });
 
     let mut players = Vec::new();
     for (pi, c) in part_rx.captures_iter(body).enumerate() {
