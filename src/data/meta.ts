@@ -29,6 +29,8 @@ export interface RuneStyleInfo {
   id: number;
   name: string;
   icon: string;
+  /** Runas de cada fila; la primera son las piedras angulares. */
+  slots: number[][];
 }
 
 export interface RuneRec {
@@ -130,7 +132,7 @@ export function loadMetaData(version: string, locale = getState().settings.local
     const runesById: Record<number, RuneInfo> = {};
     const stylesById: Record<number, RuneStyleInfo> = {};
     for (const st of rawRunes) {
-      stylesById[st.id] = { id: st.id, name: st.name, icon: st.icon };
+      stylesById[st.id] = { id: st.id, name: st.name, icon: st.icon, slots: (st.slots ?? []).map((sl) => sl.runes.map((r) => r.id)) };
       for (const slot of st.slots ?? []) {
         for (const r of slot.runes ?? []) {
           runesById[r.id] = { id: r.id, name: r.name, icon: r.icon, styleId: st.id };

@@ -493,19 +493,7 @@ pub fn parse_live(data: &Value) -> Option<Value> {
         "gameTime": num_f64(&data["gameData"]["gameTime"]).unwrap_or(0.0),
         "gameMode": data["gameData"]["gameMode"],
         "me": me,
-        "active": ap.map(|a| {
-            let ab = a.get("abilities");
-            let q = ab.and_then(|x| num_u64(&x["Q"]["abilityLevel"])).unwrap_or(0);
-            let w = ab.and_then(|x| num_u64(&x["W"]["abilityLevel"])).unwrap_or(0);
-            let e = ab.and_then(|x| num_u64(&x["E"]["abilityLevel"])).unwrap_or(0);
-            let r = ab.and_then(|x| num_u64(&x["R"]["abilityLevel"])).unwrap_or(0);
-            let has_ab = ab.map(|x| x.is_object()).unwrap_or(false);
-            json!({
-                "gold": num_f64(&a["currentGold"]),
-                "level": num_u64(&a["level"]),
-                "abilities": if has_ab { json!({ "Q": q, "W": w, "E": e, "R": r }) } else { Value::Null },
-            })
-        }),
+        "active": ap.and_then(parse_active_player),
         "players": players,
         "teams": { "blue": blue.to_json(), "red": red.to_json() },
         "objectives": {
@@ -516,6 +504,18 @@ pub fn parse_live(data: &Value) -> Option<Value> {
         },
         "feed": feed,
         "winnerTeam": winner_team,
+    }))
+}
+
+/// Oro, nivel y habilidades del jugador activo (`/liveclientdata/activeplayer`).
+pub fn parse_active_player(a: &Value) -> Option<Value> {
+    a.get("level")?;
+    let ab = a.get("abilities").filter(|x| x.is_object());
+    let lv = |k: &str| ab.and_then(|x| num_u64(&x[k]["abilityLevel"])).unwrap_or(0);
+    Some(json!({
+        "gold": num_f64(&a["currentGold"]),
+        "level": num_u64(&a["level"]),
+        "abilities": ab.map(|_| json!({ "Q": lv("Q"), "W": lv("W"), "E": lv("E"), "R": lv("R") })),
     }))
 }
 
@@ -1912,6 +1912,19 @@ pub fn parse_opgg_game_detail(text: &str, game_id: &str) -> Option<Value> {
     }))
 }
 
+/// Resultado del campeón consultado contra cada rival: `{ "championKey": { play, winRate } }`.
+pub fn parse_opgg_counters(text: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let mut out = serde_json::Map::new();
+    for c in v["data"]["counters"].as_array()? {
+        let (Some(id), Some(play), Some(win)) = (c["champion_id"].as_u64(), c["play"].as_u64(), c["win"].as_u64()) else { continue };
+        if play > 0 {
+            out.insert(id.to_string(), json!({ "play": play, "winRate": win as f64 / play as f64 }));
+        }
+    }
+    if out.is_empty() { None } else { Some(json!({ "counters": out })) }
+}
+
 pub fn parse_opgg_lane_matchup(text: &str, opponent_name: &str) -> Option<Value> {
     let v: Value = serde_json::from_str(text).ok()?;
     let d = v.get("data")?;
@@ -1943,7 +1956,7 @@ pub fn parse_opgg_lane_matchup(text: &str, opponent_name: &str) -> Option<Value>
         (avg["win_rate"].as_f64(), avg["play"].as_u64().unwrap_or(0))
     };
 
-    let runes = d["runes"].as_array().and_then(|arr| arr.first()).and_then(|r| {
+    let rune_pages: Vec<Value> = d["runes"].as_array().into_iter().flatten().take(5).filter_map(|r| {
         let primary_style = r["primary_page_id"].as_u64()?;
         let secondary_style = r["secondary_page_id"].as_u64()?;
         let primary_ids: Vec<u64> = r["primary_rune_ids"]
@@ -1967,7 +1980,8 @@ pub fn parse_opgg_lane_matchup(text: &str, opponent_name: &str) -> Option<Value>
             "play": r["play"].as_u64().unwrap_or(0),
             "win": r["win"].as_u64().unwrap_or(0),
         }))
-    });
+    }).collect();
+    let runes = rune_pages.first().cloned();
 
     let core_items: Vec<u64> = d["core_items"]
         .as_array()
@@ -1992,6 +2006,7 @@ pub fn parse_opgg_lane_matchup(text: &str, opponent_name: &str) -> Option<Value>
         "matchupWinRate": matchup_wr,
         "matchupGames": matchup_games,
         "runes": runes,
+        "runePages": rune_pages,
         "coreItems": core_items,
         "spells": spells,
     }))
@@ -2110,6 +2125,12 @@ mod tests {
         assert_eq!(mup["laneAdvantage"], json!("Zed"));
         assert_eq!(mup["matchupGames"], json!(500));
         assert_eq!(mup["coreItems"], json!([3118, 4645, 3157]));
+
+        assert_eq!(mup["runePages"].as_array().unwrap().len(), 1);
+        let cnt = parse_opgg_counters(r#"{"data":{"counters":[{"champion_id":86,"play":200,"win":90}]}}"#).unwrap();
+        assert_eq!(cnt["counters"]["86"]["winRate"], json!(0.45));
+        let ap = parse_active_player(&json!({ "level": 3, "currentGold": 10.5, "abilities": { "Q": { "abilityLevel": 2 } } })).unwrap();
+        assert_eq!(ap["abilities"], json!({ "Q": 2, "W": 0, "E": 0, "R": 0 }));
 
         let tr_txt = r#"LolListChampionLeaderboard("LAS","103",[Leaderboard(1,Summoner("Jugador","LAS","https://img.example/a.jpg",2048,[LeagueStat("SOLORANKED",TierInfo("MASTER",1,494),414,415,true)]))])"#;
         let tr = parse_opgg_trending_leaders(tr_txt, "Ahri", "LAS");

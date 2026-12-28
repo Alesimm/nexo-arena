@@ -60,6 +60,8 @@ pub struct OverlayState {
     pub aug_preview: bool,
     pub hud_preview: bool,
     pub hud_moving: bool,
+    /// Posición medida en pantalla de las habilidades y el minimapa de LoL.
+    pub hud_detected: Option<Value>,
     pub detected_augments: Option<Value>,
     pub aug_miss_count: u8,
     pub live_aug_raw: Option<String>,
@@ -88,6 +90,7 @@ impl Default for OverlayState {
             aug_preview: false,
             hud_preview: false,
             hud_moving: false,
+            hud_detected: None,
             detected_augments: None,
             aug_miss_count: 0,
             live_aug_raw: None,
@@ -171,6 +174,17 @@ impl OverlayState {
         }
         self.programmatic_until = now_ms() + 350;
         self.snapshot(focus_panel, false)
+    }
+
+    /// Activa o termina la edición de posiciones. Al terminar no deja la vista previa colgada.
+    pub fn set_hud_moving(&mut self, on: bool) -> OverlaySnapshot {
+        self.hud_moving = on;
+        self.hud_preview = false;
+        self.programmatic_until = now_ms() + 350;
+        if on && self.mode == "panel" {
+            return self.apply_mode_state("auto");
+        }
+        self.snapshot(false, false)
     }
 
     pub fn snapshot(&self, focus_panel: bool, focus_compact: bool) -> OverlaySnapshot {

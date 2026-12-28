@@ -70,6 +70,7 @@ pub fn spawn_win32_watcher<F>(
 
     std::thread::spawn(move || {
         let mut was_down = false;
+        let mut move_down = false;
         let mut last_focus: Option<bool> = None;
         let mut last_rect: Option<PhysRect> = None;
         let mut tick: u32 = 0;
@@ -89,6 +90,13 @@ pub fn spawn_win32_watcher<F>(
             } else {
                 was_down = false;
             }
+
+            // Ctrl+Shift+M: mover el HUD sin salir de la partida.
+            let move_now = enabled && [0x11, 0x10, 0x4d].iter().all(|&vk| unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 });
+            if move_now && !move_down {
+                on_event(Win32Event::ToggleMove);
+            }
+            move_down = move_now;
 
             if tick % 5 == 0 {
                 unsafe {
@@ -187,34 +195,21 @@ where
 
 pub enum Win32Event {
     Toggle,
+    ToggleMove,
     Focus(bool),
     LolRect(PhysRect),
 }
 
+/// Copia una zona de la pantalla en BGRA (solo píxeles visibles, igual que una captura normal).
 #[cfg(windows)]
-pub fn capture_and_ocr(rect: PhysRect) -> Option<Vec<OcrLine>> {
-    use windows::core::h;
-    use windows::Globalization::Language;
-    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-    use windows::Media::Ocr::OcrEngine;
-    use windows::Security::Cryptography::CryptographicBuffer;
+pub fn capture_pixels(cx: i32, cy: i32, cw: i32, ch: i32) -> Option<Vec<u8>> {
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
     };
-
-    if rect.width < 640 || rect.height < 400 {
-        return None;
-    }
-    let cx = rect.x + ((rect.width as f64) * 0.05) as i32;
-    let cy = rect.y + ((rect.height as f64) * 0.16) as i32;
-    let cw = ((rect.width as f64) * 0.90) as i32;
-    // Cubre hasta 0.66 en Y para coincidir con el límite de `match_on_screen_augments`.
-    let ch = ((rect.height as f64) * 0.50) as i32;
     if cw <= 0 || ch <= 0 {
         return None;
     }
-
     let mut pixels = vec![0u8; (cw * ch * 4) as usize];
     unsafe {
         let hdc_screen = GetDC(None);
@@ -242,6 +237,35 @@ pub fn capture_and_ocr(rect: PhysRect) -> Option<Vec<OcrLine>> {
             return None;
         }
     }
+    Some(pixels)
+}
+
+#[cfg(not(windows))]
+pub fn capture_pixels(_: i32, _: i32, _: i32, _: i32) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(windows)]
+pub fn capture_and_ocr(rect: PhysRect) -> Option<Vec<OcrLine>> {
+    use windows::core::h;
+    use windows::Globalization::Language;
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Security::Cryptography::CryptographicBuffer;
+
+    if rect.width < 640 || rect.height < 400 {
+        return None;
+    }
+    let cx = rect.x + ((rect.width as f64) * 0.05) as i32;
+    let cy = rect.y + ((rect.height as f64) * 0.16) as i32;
+    let cw = ((rect.width as f64) * 0.90) as i32;
+    // Cubre hasta 0.66 en Y para coincidir con el límite de `match_on_screen_augments`.
+    let ch = ((rect.height as f64) * 0.50) as i32;
+    if cw <= 0 || ch <= 0 {
+        return None;
+    }
+
+    let pixels = capture_pixels(cx, cy, cw, ch)?;
 
     thread_local! {
         static OCR_ENGINE: std::cell::RefCell<Option<OcrEngine>> = const { std::cell::RefCell::new(None) };

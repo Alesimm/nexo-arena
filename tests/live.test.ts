@@ -202,7 +202,10 @@ describe('asistente de builds, composición y meta', () => {
       mkItem(3072, 'Sanguinaria', 3400, ['Damage']),
     ];
     const variants = recommendBuildVariants(jinx, items, [aatrox], 11, aatrox, 'Solo/Dúo');
-    expect(variants.length).toBeGreaterThanOrEqual(4);
+    // En clasificatoria solo rutas con respaldo; las experimentales quedan para ARAM y otros modos.
+    expect(variants).toHaveLength(2);
+    expect(recommendBuildVariants(jinx, items, [aatrox], 11, aatrox, 'Flexible')).toHaveLength(2);
+    expect(recommendBuildVariants(jinx, items, [aatrox], 12, undefined, 'ARAM').length).toBeGreaterThan(2);
     expect(variants[0].id).toBe('meta');
     expect(variants[1].id).toBe('counter');
     expect(variants[1].plan.core.some((c) => c.item.id === 3033)).toBe(true);

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { fetchLcuMe, matchPlayer, useBridge, type LcuMatchItem, type LcuMeProfile, type RiotRankInfo } from '../bridge/client';
-import { clearLastProfile, loadLastProfile, saveLastProfile } from '../core/profileCache';
+import { useMemo, useState } from 'react';
+import { fetchTrackerMatchDetail, matchPlayer, useBridge, type LcuMatchItem, type RiotRankInfo, type TrackerMatchItem } from '../bridge/client';
+import { useMyProfile } from '../bridge/profile';
 import { img, useChampions } from '../data/ddragon';
 import { SPELL_BY_KEY } from '../data/meta';
 import { savePlayer, useApp } from '../store/store';
@@ -126,54 +126,11 @@ export function MyProfilePage() {
   const app = useApp();
   const bridge = useBridge();
   const { data: champs } = useChampions();
-  const [cachedProfile] = useState(() => loadLastProfile());
-  const [profile, setProfile] = useState<LcuMeProfile | null>(cachedProfile);
-  const [savedAt, setSavedAt] = useState<number | null>(cachedProfile?.savedAt ?? null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { profile, loading, error, online: isOnline, refresh, forget: forgetAccount } = useMyProfile(app.settings.region);
   const [filter, setFilter] = useState<FilterMode>('all');
   const [subTab, setSubTab] = useState<SubTab>('overview');
   const [linkedMsg, setLinkedMsg] = useState<string | null>(null);
   const [selectedMatch, setSelectedMatch] = useState<LcuMatchItem | null>(null);
-  const loadReqIdRef = useRef(0);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const load = () => {
-    const reqId = ++loadReqIdRef.current;
-    setLoading(true);
-    setError(null);
-    fetchLcuMe()
-      .then((p) => {
-        if (!mountedRef.current || reqId !== loadReqIdRef.current) return;
-        const saved = saveLastProfile(p);
-        setProfile(p);
-        setSavedAt(saved.savedAt);
-      })
-      .catch((e: Error) => {
-        if (!mountedRef.current || reqId !== loadReqIdRef.current) return;
-        setError(e.message);
-      })
-      .finally(() => {
-        if (mountedRef.current && reqId === loadReqIdRef.current) setLoading(false);
-      });
-  };
-
-  const forgetAccount = () => {
-    clearLastProfile();
-    setProfile(null);
-    setSavedAt(null);
-  };
-
-  useEffect(() => {
-    if (bridge?.lcu.connected) load();
-  }, [bridge?.lcu.connected]);
 
   const filtered = useMemo(() => {
     if (!profile) return [];
@@ -208,8 +165,6 @@ export function MyProfilePage() {
     return { games: list.length, wins, losses: list.length - wins, wr: wins / list.length, kda: (k + a) / Math.max(1, d), topChamps };
   }, [filtered]);
 
-  const isOnline = Boolean(bridge?.lcu.connected);
-
   if (!bridge && !profile) {
     return (
       <Empty title="Disponible en la app de escritorio">
@@ -235,7 +190,7 @@ export function MyProfilePage() {
           title={bridge?.lcu.connected ? 'Listo para leer tu perfil de invocador' : 'Abre League of Legends'}
           action={
             bridge?.lcu.connected ? (
-              <Btn kind="primary" onClick={load} disabled={loading}>
+              <Btn kind="primary" onClick={() => void refresh(true)} disabled={loading}>
                 Cargar mi perfil
               </Btn>
             ) : undefined
@@ -285,8 +240,7 @@ export function MyProfilePage() {
               {tagLine && <span>#{tagLine}</span>}
             </h1>
             <small className="muted">
-              {isOnline ? 'Cliente conectado' : 'Última cuenta guardada · Cliente cerrado'} · {app.settings.region}
-              {!isOnline && savedAt ? ` · ${fmtAgo(savedAt)}` : ''}
+              {isOnline ? 'Cliente conectado' : 'LoL cerrado · datos públicos'} · {app.settings.region} · Actualizado {fmtAgo(profile.savedAt).toLowerCase()}
             </small>
           </div>
         </div>
@@ -301,8 +255,8 @@ export function MyProfilePage() {
               Olvidar cuenta
             </Btn>
           )}
-          {isOnline && (
-            <Btn small kind="primary" onClick={load} disabled={loading}>
+          {(
+            <Btn small kind="primary" onClick={() => void refresh(true)} disabled={loading}>
               {loading && <span className="btn-spin" aria-hidden="true" />}
               {loading ? 'Actualizando…' : 'Actualizar'}
             </Btn>
@@ -402,7 +356,7 @@ export function MyProfilePage() {
               </div>
             </div>
 
-            {loading ? (
+            {loading && !profile.matches.length ? (
               <div className="loading-panel compact" role="status" aria-live="polite">
                 <span className="btn-spin" aria-hidden="true" />
                 <span>Buscando historial de partidas…</span>
@@ -566,6 +520,7 @@ export function MyProfilePage() {
 
       {selectedMatch && (
         <MatchDetailModal
+          loadDetail={'createdAt' in selectedMatch ? () => fetchTrackerMatchDetail(selectedMatch.id, (selectedMatch as TrackerMatchItem).createdAt, app.settings.region, profile.riotId) : undefined}
           match={selectedMatch}
           queueLabel={QUEUE_NAME[selectedMatch.queueId] ?? selectedMatch.mode}
           champs={champs}

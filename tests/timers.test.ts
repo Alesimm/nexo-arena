@@ -5,12 +5,12 @@ import {
   computeJunglePath,
   computeLolHudGeometry,
   computeMapTimers,
-  computeNextBuyTarget,
   computeNextSkillKey,
   detectMapId,
   fmtTimer,
   nextCannonWaveSec,
 } from '../src/core/timers';
+import { computeBuyPlan } from '../src/core/buy';
 
 describe('timers y guía táctica del overlay', () => {
   it('calcula timers públicos en Grieta (Escurridizo, Dragón, Larvas, Heraldo, Barón)', () => {
@@ -67,8 +67,11 @@ describe('timers y guía táctica del overlay', () => {
     expect(computeNextSkillKey(6, ['Q', 'W', 'E', 'Q', 'Q'], ['Q', 'W', 'E'], { Q: 3, W: 1, E: 1, R: 0 })?.key).toBe('R');
     // En 1920x1080 con MinimapScale 1.56 el minimapa escala > 300 px y se invierte con FlipMiniMap.
     const gRight = computeLolHudGeometry(1920, 1080, { globalScale: 0.07, minimapScale: 1.56, minimapFlip: false });
-    expect(gRight.minimap.size).toBeGreaterThan(300);
-    expect(gRight.minimap.left).toBeGreaterThan(1500);
+    // Medido sobre una captura real a 1080p con estos mismos ajustes.
+    expect(gRight.minimap.size).toBeCloseTo(289, 0);
+    expect(gRight.minimap.left).toBeCloseTo(1617, 0);
+    expect(gRight.skillSlots.Q.left).toBeCloseTo(822, 0);
+    expect(gRight.skillSlots.R.left).toBeCloseTo(959, 0);
     const gLeft = computeLolHudGeometry(1920, 1080, { globalScale: 0.07, minimapScale: 1.56, minimapFlip: true });
     expect(gLeft.minimap.left).toBeLessThan(30);
 
@@ -102,20 +105,16 @@ describe('timers y guía táctica del overlay', () => {
       200: { id: 200, name: 'Capítulo Perdido', gold: 1200 },
       300: { id: 300, name: 'Eco de Luden', gold: 2850 },
     };
-    const buyReady = computeNextBuyTarget(1350, [100, 200, 300], [100], items);
-    expect(buyReady?.id).toBe(200);
-    expect(buyReady?.ready).toBe(true);
-    expect(buyReady?.remaining).toBe(0);
+    const base = { gameTime: 700, itemsById: items, coreIds: [100, 200, 300] };
+    expect(computeBuyPlan({ ...base, gold: 1350, ownedIds: [100] })).toMatchObject({ target: { id: 200 }, ready: true, remaining: 0 });
+    expect(computeBuyPlan({ ...base, gold: 1500, ownedIds: [100, 200] })).toMatchObject({ target: { id: 300 }, ready: false, remaining: 1350 });
 
-    const buyPending = computeNextBuyTarget(1500, [100, 200, 300], [100, 200], items);
-    expect(buyPending?.id).toBe(300);
-    expect(buyPending?.ready).toBe(false);
-    expect(buyPending?.remaining).toBe(1350);
-
-    const geom = computeLolHudGeometry(1920, 1080, { globalScale: 0.07, minimapScale: 1.56, minimapFlip: false });
-    expect(geom.minimap.inner.left).toBeGreaterThan(geom.minimap.left);
-    expect(geom.minimap.inner.top).toBeGreaterThan(geom.minimap.top);
-    expect(geom.minimap.inner.size).toBeLessThan(geom.minimap.size);
+    const detected = { aspect: 1920 / 1080, skills: { cx: 0.8, cy: 0.9, step: 0.05, size: 0.04 }, minimap: { left: 1.5, top: 0.7, size: 0.28, flip: false } };
+    const geom = computeLolHudGeometry(1920, 1080, { globalScale: 1, minimapScale: 1 }, detected);
+    expect(geom.skillSlots.W.left).toBeCloseTo(0.8 * 1080 - 27);
+    expect(geom.minimap.left).toBeCloseTo(1620);
+    // Si cambia la resolución, lo medido ya no vale y se vuelve al cálculo.
+    expect(computeLolHudGeometry(1280, 960, { globalScale: 1 }, detected).minimap.left).not.toBeCloseTo(1440);
   });
 
   it('muestra un solo objetivo superior y pasa de Larvas a Heraldo y Barón', () => {
@@ -141,8 +140,9 @@ describe('timers y guía táctica del overlay', () => {
       3: { id: 3, name: 'Objeto final', gold: 3000, from: ['2'] },
       4: { id: 4, name: 'Mejora', gold: 3500, from: ['3'] },
     };
-    expect(computeNextBuyTarget(0, [3], [1], items)?.cost).toBe(2600);
-    expect(computeNextBuyTarget(1700, [3], [2], items)).toMatchObject({ cost: 1700, ready: true });
-    expect(computeNextBuyTarget(0, [3], [4], items)).toBeNull();
+    const buy = (gold: number, ownedIds: number[]) => computeBuyPlan({ gold, ownedIds, gameTime: 700, coreIds: [3], itemsById: items });
+    expect(buy(0, [1])?.remaining).toBe(2600);
+    expect(buy(1700, [2])).toMatchObject({ remaining: 0, ready: true });
+    expect(buy(0, [4])).toBeNull();
   });
 });

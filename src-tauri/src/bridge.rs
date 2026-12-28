@@ -3,7 +3,7 @@ use crate::demo::{demo_clock, demo_game};
 use crate::parsers::{
     estimate_unranked_augment, norm_aug, num_u64, parse_champ_select, parse_eog, parse_history, parse_lcu_match_detail,
     parse_lcu_match_list, parse_lcu_ranked, parse_live, parse_lobby, parse_opgg_analysis, parse_opgg_aram_augments,
-    parse_opgg_game_detail, parse_opgg_lane_matchup, parse_opgg_leaderboard, parse_opgg_pro_match,
+    parse_active_player, parse_opgg_counters, parse_opgg_game_detail, parse_opgg_lane_matchup, parse_opgg_leaderboard, parse_opgg_pro_match,
     parse_opgg_summoner_matches, parse_opgg_summoner_profile, parse_opgg_synergies, parse_opgg_tier_list,
     parse_opgg_trending_leaders, resolve_queue_name, riot_id_of,
 };
@@ -1333,6 +1333,44 @@ impl BridgeEngine {
         if pathname == "/bridge/state" {
             return (200, self.snapshot());
         }
+        if pathname == "/bridge/live/fast" {
+            // Carril rápido del HUD: solo mi campeón, sin esperar al ciclo general de 1 s.
+            if self.inner.lock().unwrap().live.is_none() {
+                return (404, json!({ "error": "Sin partida en curso." }));
+            }
+            let (st, data) = self.live_get("/liveclientdata/activeplayer").await;
+            return match data.as_ref().filter(|_| st == 200).and_then(parse_active_player) {
+                Some(active) => (200, active),
+                None => (404, json!({ "error": "Sin partida en curso." })),
+            };
+        }
+        if pathname == "/bridge/meta/counters" {
+            let champ = params.get("champion").map(|s| s.trim().to_string()).unwrap_or_default();
+            if champ.is_empty() {
+                return (400, json!({ "error": "Falta el campeón." }));
+            }
+            let pos = match opgg_pos(params.get("position").map(|s| s.as_str()).unwrap_or("MID")) {
+                "all" => "MID".to_string(),
+                p => p.to_uppercase(),
+            };
+            let key = format!("counters:{champ}:{pos}");
+            let patch = self.inner.lock().unwrap().current_patch.clone();
+            if let CacheHit::Fresh(v) | CacheHit::Stale(v) = self.disk_cache.get(&key, 6 * 3600_000, 24 * 3600_000, patch.as_deref()) {
+                return (200, v);
+            }
+            // La guía trae todos los enfrentamientos del campeón; el rival indicado solo afecta a los consejos.
+            let foil = if champ.eq_ignore_ascii_case("Garen") { "Darius" } else { "Garen" };
+            let text = self.opgg_mcp_call("lol_get_lane_matchup_guide", json!({
+                "my_champion": opgg_champ(&champ),
+                "opponent_champion": opgg_champ(foil),
+                "position": pos,
+            })).await;
+            let Some(parsed) = text.as_deref().and_then(parse_opgg_counters) else {
+                return (404, json!({ "error": "Sin enfrentamientos disponibles." }));
+            };
+            self.disk_cache.set(&key, &parsed, patch.as_deref());
+            return (200, parsed);
+        }
         if pathname == "/bridge/demo" && method == "POST" {
             let on = body.as_ref().and_then(|b| b["on"].as_bool()).unwrap_or(false);
             let mut g = self.inner.lock().unwrap();
@@ -2179,6 +2217,10 @@ mod tests {
         // Se usa el primer destacado público del momento: ninguna identidad queda fija en el código.
         let rid = tr["players"][0]["riotId"].as_str().expect("riotId").to_string();
         let rid_q: String = url::form_urlencoded::byte_serialize(rid.as_bytes()).collect();
+        let (st_cnt, cnt) = eng.handle_request("GET", "/bridge/meta/counters", "champion=Darius&position=TOP", None).await;
+        assert_eq!(st_cnt, 200, "{cnt}");
+        assert!(cnt["counters"].as_object().unwrap().len() > 20);
+
         let (st_trk, trk) = eng.handle_request("GET", "/bridge/tracker/summoner", &format!("riotId={rid_q}&region=LAS"), None).await;
         assert_eq!(st_trk, 200);
         let t_matches = trk["matches"].as_array().expect("tracker matches");

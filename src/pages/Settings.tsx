@@ -43,7 +43,7 @@ import { LEGAL_LJJ } from './Misc';
 
 const SECTIONS = [
   { id: 'general', label: 'General', text: 'Región, inicio y partidas' },
-  { id: 'overlay', label: 'Overlay y HUD', text: 'Marcador, aumentos y calibración' },
+  { id: 'overlay', label: 'Overlay y HUD', text: 'Elementos, posición e importación' },
   { id: 'apariencia', label: 'Apariencia', text: 'Color, escala y lectura' },
   { id: 'sistema', label: 'Sistema y Datos', text: 'Actualizaciones, caché y copias' },
 ] as const;
@@ -242,77 +242,154 @@ function General() {
 
 // ───────── 2. Overlay y HUD ─────────
 
+type HudToggle = 'map' | 'skill' | 'buy' | 'tips' | 'jungle' | 'sound';
+
+/** Maqueta de la pantalla de juego: enseña qué se dibuja y dónde, y permite activarlo desde ahí. */
+function HudMock({ on, left, toggle }: { on: Record<HudToggle, boolean>; left: boolean; toggle: (id: HudToggle) => void }) {
+  const spot = (id: HudToggle, label: string, children: ReactNode) => (
+    <button type="button" className={cx('hm-spot', id, on[id] && 'on')} aria-pressed={on[id]} onClick={() => toggle(id)} title={`${on[id] ? 'Ocultar' : 'Mostrar'}: ${label}`}>
+      {children}
+    </button>
+  );
+  return (
+    <div className={cx('hud-mock', left && 'flip')}>
+      {spot('skill', 'Habilidad que toca subir', <>{['Q', 'W', 'E', 'R'].map((k) => <i key={k}>{k}</i>)}</>)}
+      {spot('buy', 'Próxima compra, CS y oro', <><b /><span /></>)}
+      {spot('tips', 'Cuándo volver a base', <span />)}
+      {spot('map', 'Tiempos del minimapa', <><em>5:49</em><em>2:49</em></>)}
+    </div>
+  );
+}
+
 function Overlay() {
-  const auto = useApp().settings.autoImport ?? defaultAutoImport();
   const { settings } = useApp();
+  const auto = settings.autoImport ?? defaultAutoImport();
   const desktop = useDesktop();
   const bridge = useBridge();
   const o = settings.overlay;
   const set = (change: Partial<OverlaySettings>) => saveSettings({ overlay: { ...o, ...change, opacity: 1 } });
   const off = !desktop || !o.enabled;
   const lolHud = desktop?.lolHud;
+  const measured = Boolean(lolHud?.detected?.skills && lolHud.detected.minimap);
 
-  const hasCalibration =
-    (o.minimapSide ?? 'right') !== 'right' ||
-    (o.skillOffsetX ?? 0) !== 0 ||
-    (o.skillOffsetY ?? 0) !== 0 ||
-    (o.minimapOffsetX ?? 0) !== 0 ||
-    (o.minimapOffsetY ?? 0) !== 0 ||
-    Boolean(o.riftStripPos);
+  const moved =
+    Object.keys(o.hudPos ?? {}).length > 0 || Boolean(o.skillOffsetX || o.skillOffsetY || o.minimapOffsetX || o.minimapOffsetY);
+  const resetPositions = () => set({ hudPos: {}, minimapOffsetX: 0, minimapOffsetY: 0, skillOffsetX: 0, skillOffsetY: 0 });
 
-  const timersOn = o.showMinimapTimers !== false && o.showTimers !== false;
-  const skillsOn = o.showSkillGlow !== false;
+  const on: Record<HudToggle, boolean> = {
+    map: o.showMinimapTimers !== false && o.showTimers !== false,
+    skill: o.showSkillGlow !== false,
+    buy: o.showCsGold !== false,
+    tips: o.showBackAdvice !== false,
+    jungle: o.showJunglePath !== false,
+    sound: o.objectiveSound === true,
+  };
+  const toggle = (id: HudToggle) => {
+    const v = !on[id];
+    if (id === 'map') set({ showTimers: v, showMinimapTimers: v });
+    else if (id === 'skill') set({ showSkillGlow: v, showSkillHint: v });
+    else if (id === 'buy') set({ showCsGold: v });
+    else if (id === 'tips') set({ showBackAdvice: v });
+    else if (id === 'jungle') set({ showJunglePath: v });
+    else set({ objectiveSound: v });
+  };
+  const HUD_ROWS: [HudToggle, string, string][] = [
+    ['map', 'Tiempos en el minimapa', 'Dragón, Larvas, Heraldo, Barón, inhibidores y curas de ARAM'],
+    ['skill', 'Habilidad que toca subir', 'Marca Q, W, E o R solo mientras tengas un punto sin gastar'],
+    ['buy', 'Próxima compra, CS y oro', 'Se adapta a tu inventario, al minuto y a los rivales'],
+    ['tips', 'Cuándo volver a base', 'Aparece solo cuando te compensa'],
+    ['jungle', 'Ruta de jungla', 'Primeros campamentos, hasta el minuto 3:20'],
+    ['sound', 'Sonido antes de objetivos', '30 segundos antes de Dragón y del foso superior'],
+  ];
 
   return (
     <>
-      {!desktop && (
-        <div className="notice warn">
-          El overlay funciona en la app de escritorio. Puedes dejar tus preferencias listas aquí.
-        </div>
-      )}
+      {!desktop && <div className="notice warn">El overlay funciona en la app de escritorio. Puedes dejar tus preferencias listas aquí.</div>}
 
-      {desktop && (
-        <div className="set-status-bar">
-          <div className={cx('set-status-pill', o.enabled && 'ok')}>
-            <span className="set-status-label">
-              <i aria-hidden="true" />
-              Overlay
-            </span>
-            <strong>{o.enabled ? 'Activado · Opacidad 100 %' : 'Desactivado'}</strong>
-          </div>
-          <div className={cx('set-status-pill', lolHud?.found && 'ok')}>
-            <span className="set-status-label">
-              <i aria-hidden="true" />
-              HUD de LoL detectado
-            </span>
-            <strong>
-              {lolHud?.found
-                ? `Escala ${Math.round(lolHud.globalScale * 100)}% · Mapa ${Math.round(lolHud.minimapScale * 100)}%`
-                : 'Valores estándar'}
-            </strong>
-          </div>
-          <div className={cx('set-status-pill', lolHud?.found && 'ok')}>
-            <span className="set-status-label">
-              <i aria-hidden="true" />
-              Minimapa
-            </span>
-            <strong>{lolHud?.minimapFlip || o.minimapSide === 'left' ? 'Izquierda' : 'Derecha'}</strong>
+      <section className={cx('ov-hero', o.enabled && 'on')}>
+        <div className="ov-hero-main">
+          <Switch label="Overlay en partida" hint="Con LoL en modo Sin bordes o Ventana." checked={o.enabled} onChange={(enabled) => set({ enabled })} />
+          <span className="ov-hero-state">
+            {!o.enabled ? 'Desactivado' : measured ? 'Anclado a tu HUD' : lolHud?.found ? 'Se ancla al entrar en partida' : 'Esperando a LoL'}
+          </span>
+        </div>
+        <div className="ov-keys">
+          <label>
+            <span>Abrir panel</span>
+            <select value={o.hotkey} onChange={(e) => set({ hotkey: e.target.value })} disabled={!o.enabled} aria-label="Atajo del panel">
+              {OVERLAY_HOTKEYS.map((h) => (
+                <option key={h} value={h}>
+                  {hotkeyLabel(h)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div>
+            <span>Mover elementos</span>
+            <kbd>Ctrl + Shift + M</kbd>
           </div>
         </div>
-      )}
+      </section>
 
-      <Group title="Al fijar campeón" hint="Se envía al cliente de LoL en cuanto confirmas tu pick. Desactivado hasta que lo actives.">
-        <div className="set-switches-grid">
+      <Group title="Qué ves en partida" hint="Toca un elemento en la pantalla o usa la lista.">
+        <div className="hud-config">
+          <HudMock on={on} left={o.minimapSide === 'left' || Boolean(lolHud?.minimapFlip)} toggle={toggle} />
+          <div className="set-list">
+            {HUD_ROWS.map(([id, label, hint]) => (
+              <Switch key={id} label={label} hint={hint} checked={on[id]} onChange={() => toggle(id)} />
+            ))}
+          </div>
+        </div>
+      </Group>
+
+      <Group
+        title="Posición"
+        hint="Habilidades y minimapa se anclan solos. Todo lo demás puedes ponerlo donde quieras."
+        actions={
+          <>
+            {moved && (
+              <Btn small kind="ghost" onClick={resetPositions}>
+                Restablecer
+              </Btn>
+            )}
+            <Btn small onClick={() => void previewHudOverlay(!desktop?.hudPreview)} disabled={!desktop}>
+              {desktop?.hudPreview ? 'Ocultar vista previa' : 'Vista previa'}
+            </Btn>
+            <Btn small kind="primary" onClick={() => void setHudMove(!desktop?.hudMoving)} disabled={!desktop}>
+              {desktop?.hudMoving ? 'Listo' : 'Mover elementos'}
+            </Btn>
+          </>
+        }
+      >
+        <details className="set-details plain">
+          <summary>Ajuste fino en píxeles</summary>
+          <div className="form-grid" style={{ marginTop: 12 }}>
+            {(
+              [
+                ['skillOffsetX', 'Habilidades, horizontal'],
+                ['skillOffsetY', 'Habilidades, vertical'],
+                ['minimapOffsetX', 'Minimapa, horizontal'],
+                ['minimapOffsetY', 'Minimapa, vertical'],
+              ] as const
+            ).map(([key, label]) => (
+              <Field key={key} label={`${label} · ${o[key] ?? 0} px`}>
+                <input type="range" min={-150} max={150} step={1} value={o[key] ?? 0} onChange={(e) => set({ [key]: Number(e.target.value) })} />
+              </Field>
+            ))}
+          </div>
+        </details>
+      </Group>
+
+      <Group title="Selección de campeones" hint="Al fijar campeón se envía a LoL lo que actives. También puedes importar cada página con un clic.">
+        <div className="set-list three">
           {(
             [
-              ['runes', 'Importar runas'],
-              ['items', 'Importar objetos'],
-              ['spells', 'Importar hechizos'],
+              ['runes', 'Runas'],
+              ['items', 'Objetos'],
+              ['spells', 'Hechizos'],
             ] as const
           ).map(([key, label]) => (
-            <div key={key} className="set-switch-cell">
-              <Switch label={label} checked={auto[key]} onChange={(v) => saveSettings({ autoImport: { ...auto, [key]: v } })} />
-            </div>
+            <Switch key={key} label={label} checked={auto[key]} onChange={(v) => saveSettings({ autoImport: { ...auto, [key]: v } })} />
           ))}
         </div>
         <Field label="Tecla de Destello" group>
@@ -327,246 +404,49 @@ function Overlay() {
         </Field>
       </Group>
 
-      <Group title="Control en partida" hint="Requiere League of Legends en modo ventana Sin bordes. Siempre con opacidad 100 %.">
+      <Group title="Aumentos, panel y barra superior">
         <Switch
-          label="Activar overlay sobre League of Legends"
-          hint="Ventana nativa siempre visible encima del juego, sin inyección ni lectura de memoria."
-          checked={o.enabled}
-          onChange={(enabled) => set({ enabled })}
-        />
-        <Field
-          label="Atajo para abrir y cerrar el panel 5v5"
-          hint={
-            desktop?.win32Hook
-              ? 'Respaldo nativo Win32 activo dentro del juego.'
-              : 'Disponible con League of Legends en primer plano.'
-          }
-        >
-          <select
-            value={o.hotkey}
-            onChange={(e) => set({ hotkey: e.target.value })}
-            disabled={!o.enabled}
-          >
-            {OVERLAY_HOTKEYS.map((h) => (
-              <option key={h} value={h}>
-                {hotkeyLabel(h)}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Switch
-          label="Calificar aumentos S–D en pantalla (ARAM Caos y Arena)"
-          hint="Detecta las 3 cartas al instante y dibuja su nivel sobre cada opción."
+          label="Calificar aumentos en ARAM Caos y Arena"
+          hint="Dibuja el nivel S–D sobre cada carta."
           checked={o.augmentOverlay !== false}
           onChange={(augmentOverlay) => set({ augmentOverlay })}
         />
-        <Switch
-          label="Mostrar barra superior compacta en partida (opcional)"
-          hint="Desactivada por defecto. Solo muestra marcador, oro y objetivos (los timers van en el minimapa)."
-          checked={o.autoShow}
-          onChange={(autoShow) => set({ autoShow })}
-          disabled={!o.enabled}
-        />
-        <div className="set-divider" />
-        <div className="row gap-s wrap center-y">
-          <small className="muted" style={{ marginRight: 4, fontWeight: 600 }}>
-            Probar ahora:
-          </small>
-          <Btn small kind="primary" disabled={off} onClick={() => setDemo(true).then(() => setOverlayMode('panel'))}>
-            Panel 5v5
-          </Btn>
-          <Btn small disabled={!desktop} onClick={() => void previewHudOverlay(!desktop?.hudPreview)}>
-            {desktop?.hudPreview ? 'Ocultar HUD' : 'HUD (QWER y minimapa)'}
-          </Btn>
-          <Btn small kind={desktop?.hudMoving ? 'primary' : 'default'} disabled={!desktop} onClick={() => void setHudMove(!desktop?.hudMoving)}>
-            {desktop?.hudMoving ? 'Guardar posiciones' : 'Editar posiciones HUD'}
-          </Btn>
-          {hasCalibration && (
-            <Btn
-              small
-              kind="ghost"
-              onClick={() =>
-                set({
-                  riftStripPos: null,
-                  minimapOffsetX: 0,
-                  minimapOffsetY: 0,
-                  skillOffsetX: 0,
-                  skillOffsetY: 0,
-                })
-              }
-            >
-              Restablecer posiciones
-            </Btn>
-          )}
-          <Btn small kind="ghost" disabled={!desktop} onClick={() => void previewAugmentOverlay(!desktop?.augments)}>
-            {desktop?.augments ? 'Ocultar aumentos' : 'Aumentos'}
-          </Btn>
-          <Btn small kind="ghost" disabled={off} onClick={() => setDemo(true).then(() => setOverlayMode('compact'))}>
-            Barra superior
-          </Btn>
-          <Btn small kind="ghost" disabled={!desktop} onClick={() => setOverlayMode('hidden').then(() => setDemo(false))}>
-            Ocultar{bridge?.demo ? ' demo' : ''}
-          </Btn>
-        </div>
-      </Group>
-
-      <Group title="Indicadores sobre el juego" hint="Los temporizadores se dibujan directamente sobre el minimapa y el aviso Q/W/E/R desaparece al subir la habilidad.">
-        <div className="set-switches-grid">
-          <div className="set-switch-cell">
-            <Switch
-              label="Timers sobre el minimapa"
-              checked={timersOn}
-              onChange={(v) => set({ showTimers: v, showMinimapTimers: v })}
-            />
-          </div>
-          <div className="set-switch-cell">
-            <Switch
-              label="Aviso de habilidad (Q/W/E/R)"
-              checked={skillsOn}
-              onChange={(v) => set({ showSkillGlow: v, showSkillHint: v })}
-            />
-          </div>
-          <div className="set-switch-cell">
-            <Switch
-              label="CS/min y oro (Grieta)"
-              checked={o.showCsGold !== false}
-              onChange={(showCsGold) => set({ showCsGold })}
-            />
-          </div>
-          <div className="set-switch-cell">
-            <Switch
-              label="Aviso de compra (Grieta)"
-              checked={o.showBackAdvice !== false}
-              onChange={(showBackAdvice) => set({ showBackAdvice })}
-            />
-          </div>
-          <div className="set-switch-cell">
-            <Switch
-              label="Ruta de jungla"
-              checked={o.showJunglePath !== false}
-              onChange={(showJunglePath) => set({ showJunglePath })}
-            />
-          </div>
-          <div className="set-switch-cell">
-            <Switch label="Sonido 30 s antes de Dragón y Barón" checked={o.objectiveSound === true} onChange={(objectiveSound) => set({ objectiveSound })} />
-          </div>
-          <div className="set-switch-cell">
-            <Switch label="Oro en barra superior" checked={o.showGold} onChange={(showGold) => set({ showGold })} />
-          </div>
-          <div className="set-switch-cell">
-            <Switch label="Objetivos en barra superior" checked={o.showObjectives} onChange={(showObjectives) => set({ showObjectives })} />
-          </div>
-        </div>
-      </Group>
-
-      <Group title="Posición y tamaño" hint="Las posiciones de habilidades y minimapa se leen automáticamente desde PersistedSettings.json de LoL.">
-        <div className="set-style-grid">
-          <Field label="Esquina de la barra superior" group>
+        <Switch label="Barra superior compacta" hint="Marcador, oro y objetivos." checked={o.autoShow} onChange={(autoShow) => set({ autoShow })} disabled={!o.enabled} />
+        {o.autoShow && (
+          <div className="set-style-grid">
             <div className="corner-pick" role="radiogroup" aria-label="Posición de la barra superior">
               {OVERLAY_CORNERS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  role="radio"
-                  aria-checked={o.corner === c}
-                  aria-label={CORNER_LABEL[c]}
-                  title={CORNER_LABEL[c]}
-                  className={cx(c, o.corner === c && 'on')}
-                  onClick={() => set({ corner: c })}
-                />
+                <button key={c} type="button" role="radio" aria-checked={o.corner === c} aria-label={CORNER_LABEL[c]} title={CORNER_LABEL[c]} className={cx(c, o.corner === c && 'on')} onClick={() => set({ corner: c })} />
               ))}
               <span>{CORNER_LABEL[o.corner]}</span>
             </div>
-          </Field>
-          <div className="col gap">
-            <Field label={`Tamaño de escala · ${Math.round(o.scale * 100)} %`} hint="La opacidad se mantiene siempre al 100 % para máxima legibilidad.">
-              <input
-                type="range"
-                min={0.85}
-                max={1.25}
-                step={0.05}
-                value={o.scale}
-                onChange={(e) => set({ scale: Number(e.target.value) })}
-              />
-            </Field>
-            <Field label="Lado del minimapa" group>
-              <Segmented
-                value={o.minimapSide ?? 'right'}
-                onChange={(minimapSide) => set({ minimapSide })}
-                options={[
-                  { value: 'right', label: 'Derecha' },
-                  { value: 'left', label: 'Izquierda' },
-                ]}
-              />
-            </Field>
+            <div className="set-list">
+              <Switch label="Oro de cada equipo" checked={o.showGold} onChange={(showGold) => set({ showGold })} />
+              <Switch label="Objetivos" checked={o.showObjectives} onChange={(showObjectives) => set({ showObjectives })} />
+            </div>
           </div>
+        )}
+        <Field label={`Tamaño del panel y la barra · ${Math.round(o.scale * 100)} %`}>
+          <input type="range" min={0.85} max={1.25} step={0.05} value={o.scale} onChange={(e) => set({ scale: Number(e.target.value) })} />
+        </Field>
+        <div className="set-divider" />
+        <div className="row gap-s wrap center-y">
+          <small className="muted">Probar sin partida:</small>
+          <Btn small disabled={off} onClick={() => setDemo(true).then(() => setOverlayMode('panel'))}>
+            Panel
+          </Btn>
+          <Btn small disabled={off} onClick={() => setDemo(true).then(() => setOverlayMode('compact'))}>
+            Barra superior
+          </Btn>
+          <Btn small disabled={!desktop} onClick={() => void previewAugmentOverlay(!desktop?.augments)}>
+            {desktop?.augments ? 'Ocultar aumentos' : 'Aumentos'}
+          </Btn>
+          {bridge?.demo && (
+            <Btn small kind="ghost" onClick={() => setOverlayMode('hidden').then(() => setDemo(false))}>
+              Terminar prueba
+            </Btn>
+          )}
         </div>
-
-        <details className="set-details">
-          <summary>Ajuste fino manual (opcional)</summary>
-          <div className="col gap" style={{ marginTop: 12 }}>
-            <div className="form-grid">
-              <Field label={`Habilidades X · ${o.skillOffsetX ?? 0} px`}>
-                <input
-                  type="range"
-                  min={-150}
-                  max={150}
-                  step={2}
-                  value={o.skillOffsetX ?? 0}
-                  onChange={(e) => set({ skillOffsetX: Number(e.target.value) })}
-                />
-              </Field>
-              <Field label={`Habilidades Y · ${o.skillOffsetY ?? 0} px`}>
-                <input
-                  type="range"
-                  min={-120}
-                  max={120}
-                  step={2}
-                  value={o.skillOffsetY ?? 0}
-                  onChange={(e) => set({ skillOffsetY: Number(e.target.value) })}
-                />
-              </Field>
-              <Field label={`Minimapa X · ${o.minimapOffsetX ?? 0} px`}>
-                <input
-                  type="range"
-                  min={-150}
-                  max={150}
-                  step={2}
-                  value={o.minimapOffsetX ?? 0}
-                  onChange={(e) => set({ minimapOffsetX: Number(e.target.value) })}
-                />
-              </Field>
-              <Field label={`Minimapa Y · ${o.minimapOffsetY ?? 0} px`}>
-                <input
-                  type="range"
-                  min={-150}
-                  max={150}
-                  step={2}
-                  value={o.minimapOffsetY ?? 0}
-                  onChange={(e) => set({ minimapOffsetY: Number(e.target.value) })}
-                />
-              </Field>
-            </div>
-            <div className="row end">
-              <Btn
-                small
-                kind="ghost"
-                disabled={!hasCalibration}
-                onClick={() =>
-                  set({
-                    minimapSide: 'right',
-                    skillOffsetX: 0,
-                    skillOffsetY: 0,
-                    minimapOffsetX: 0,
-                    minimapOffsetY: 0,
-                  })
-                }
-              >
-                Restablecer ajuste fino
-              </Btn>
-            </div>
-          </div>
-        </details>
       </Group>
     </>
   );

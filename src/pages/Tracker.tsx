@@ -11,7 +11,7 @@ import {
   type TrackerSummonerData,
   type TrackerTrendingPlayer,
 } from '../bridge/client';
-import { loadLastProfile } from '../core/profileCache';
+import { useMyProfile } from '../bridge/profile';
 import { REGIONS, ROLE_LABEL, ROLES } from '../core/types';
 import {
   buildGroupTrackerSummary,
@@ -1143,7 +1143,7 @@ function SearchTrackerView({
 export function TrackerPage() {
   const app = useApp();
   const { data: champs } = useChampions();
-  const cachedProfile = useMemo(() => loadLastProfile(), []);
+  const { profile: cachedProfile } = useMyProfile(app.settings.region);
   const hasGroupGames = app.games.length > 0 && app.players.length > 0;
   const hasLcuMatches = Boolean(cachedProfile?.matches?.length);
 
@@ -1204,7 +1204,7 @@ export function TrackerPage() {
               : source === 'multi'
                 ? 'Analiza hasta 10 jugadores de tu sala al mismo tiempo.'
                 : source === 'lcu' && cachedProfile
-                  ? `Cuenta local sincronizada: ${cachedProfile.riotId} · 100 % en tu PC`
+                  ? `Cuenta local sincronizada: ${cachedProfile.riotId} · se actualiza también con LoL cerrado`
                   : activePlayer
                     ? `Rendimiento local de ${playerName(activePlayer)} · sin servidores ni APIs pagas`
                     : 'Seguimiento de jugadores, partidas y evolución de Elo.'}

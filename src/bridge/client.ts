@@ -1,5 +1,6 @@
 import type { RecentGame } from '../core/playerTags';
 import { useSyncExternalStore } from 'react';
+import type { CounterMap } from '../core/picks';
 import { apiFetch } from './api';
 import type { GameSide, Player } from '../core/types';
 import { champFromLive, type ChampData } from '../data/ddragon';
@@ -413,6 +414,7 @@ export interface LaneMatchupGuide {
     play: number;
     win: number;
   } | null;
+  runePages?: NonNullable<LaneMatchupGuide['runes']>[];
   coreItems: number[];
   spells: number[];
 }
@@ -428,6 +430,36 @@ export async function fetchLaneMatchup(champion: string, opponent: string, posit
     const data = (await res.json()) as LaneMatchupGuide;
     setBounded(matchupClientCache, ckey, data, 30);
     return data;
+  } catch {
+    return null;
+  }
+}
+
+const counterClientCache = new Map<string, { at: number; data: CounterMap }>();
+
+/** Cómo le va a `champion` contra cada campeón en esa línea. */
+export async function fetchCounters(champion: string, position: string): Promise<CounterMap | null> {
+  const ckey = `${champion}:${position}`;
+  const hit = counterClientCache.get(ckey);
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.data;
+  try {
+    const res = await apiFetch(`/bridge/meta/counters?champion=${encodeURIComponent(champion)}&position=${encodeURIComponent(position)}`);
+    if (!res.ok) return null;
+    const { counters } = (await res.json()) as { counters: CounterMap };
+    setBounded(counterClientCache, ckey, counters, 40);
+    return counters;
+  } catch {
+    return null;
+  }
+}
+
+export type ActivePlayer = NonNullable<LiveGame['active']>;
+
+/** Oro, nivel y habilidades al instante (consulta directa al juego). `null` fuera de partida. */
+export async function fetchLiveFast(): Promise<ActivePlayer | null> {
+  try {
+    const res = await apiFetch('/bridge/live/fast', { cache: 'no-store' });
+    return res.ok ? ((await res.json()) as ActivePlayer) : null;
   } catch {
     return null;
   }
@@ -621,7 +653,7 @@ export async function fetchOpggPicks(position: string, ally?: string | null, all
 }
 
 export interface LcuMeProfile {
-  source: 'lcu';
+  source: 'lcu' | 'public';
   riotId: string;
   puuid: string | null;
   level: number | null;

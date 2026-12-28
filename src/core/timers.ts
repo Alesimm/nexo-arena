@@ -197,50 +197,6 @@ export function computeInhibTimers(
   return out;
 }
 
-export interface NextBuyTarget {
-  id: number;
-  name: string;
-  cost: number;
-  remaining: number;
-  ready: boolean;
-}
-
-/** Calcula el siguiente objeto real de la build recomendada que el jugador aún no posee. */
-export function computeNextBuyTarget(
-  gold: number,
-  recommendedIds: number[],
-  ownedIds: number[],
-  itemsById: Record<number, { id: number; name: string; gold: number; from?: string[] }> | undefined,
-): NextBuyTarget | null {
-  if (!itemsById || !recommendedIds.length) return null;
-  const inventory = ownedIds.filter((id) => id > 0);
-  // Un objeto ya cuenta si lo llevas o si llevas una mejora construida a partir de él.
-  const contains = (id: number, target: number, depth = 0): boolean =>
-    id === target || (depth < 5 && (itemsById[id]?.from ?? []).some((c) => contains(Number(c), target, depth + 1)));
-
-  for (const id of recommendedIds) {
-    if (!id || inventory.some((o) => contains(o, id))) continue;
-    const meta = itemsById[id];
-    if (!meta || !meta.gold || meta.gold < 250) continue;
-    // Descuenta los componentes que ya están en el inventario (cada uno una sola vez).
-    const pool = [...inventory];
-    const discount = (itemId: number, depth: number): number =>
-      (itemsById[itemId]?.from ?? []).reduce((sum, raw) => {
-        const comp = Number(raw);
-        const at = pool.indexOf(comp);
-        if (at >= 0) {
-          pool.splice(at, 1);
-          return sum + (itemsById[comp]?.gold ?? 0);
-        }
-        return depth < 5 ? sum + discount(comp, depth + 1) : sum;
-      }, 0);
-    const cost = Math.max(0, meta.gold - discount(id, 0));
-    const remaining = Math.max(0, cost - Math.max(0, Math.round(gold)));
-    return { id, name: meta.name, cost, remaining, ready: remaining === 0 };
-  }
-  return null;
-}
-
 /**
  * Aconseja cuándo volver a base según el oro disponible en mano, modo y rol.
  * En ARAM recuerda el oro acumulado (ya que solo se compra al morir).
@@ -397,65 +353,47 @@ export interface LolHudConfigInput {
   minimapFlip?: boolean;
 }
 
+/** Posiciones medidas en pantalla, en fracciones del alto de la ventana de LoL. */
+export interface DetectedHud {
+  aspect: number;
+  skills: { cx: number; cy: number; step: number; size: number } | null;
+  minimap: { left: number; top: number; size: number; flip: boolean } | null;
+}
+
 export interface LolHudGeometry {
   skillSlots: Record<SkillKey, { left: number; top: number; size: number }>;
-  minimap: {
-    left: number;
-    top: number;
-    size: number;
-    flip: boolean;
-    /** Área jugable interior (descontando el marco ornamental dorado de LoL). */
-    inner: { left: number; top: number; size: number };
-  };
+  /** Área jugable del minimapa, sin el marco. */
+  minimap: { left: number; top: number; size: number; flip: boolean };
 }
 
 /**
- * Calcula las coordenadas exactas en pantalla de las ranuras Q/W/E/R y del cuadrado del
- * minimapa a partir de la resolución real y `PersistedSettings.json` de League of Legends.
+ * Coordenadas de Q/W/E/R (centro) y del minimapa. Usa lo medido en pantalla cuando existe y,
+ * si no, lo calcula con la escala guardada por LoL (constantes medidas a 1080p, escala 7 % y mapa 156 %).
  */
-export function computeLolHudGeometry(vw: number, vh: number, cfg?: LolHudConfigInput | null): LolHudGeometry {
+export function computeLolHudGeometry(vw: number, vh: number, cfg?: LolHudConfigInput | null, detected?: DetectedHud | null): LolHudGeometry {
   const gs = Math.max(0, Math.min(1, cfg?.globalScale ?? 0.5));
   const ms = Math.max(0, Math.min(3, cfg?.minimapScale ?? 1));
-  const flip = Boolean(cfg?.minimapFlip);
   const hr = vh / 1080;
+  const valid = detected && Math.abs(detected.aspect - vw / vh) < 0.01 ? detected : null;
 
-  // Factor real de escala del panel inferior de LoL (0.0 -> ~0.58, 1.0 -> 1.0 en 1080p).
-  const hudFactor = (0.58 + 0.42 * gs) * hr;
-  const slotSize = Math.round(52 * hudFactor);
-  const slotStep = 61 * hudFactor;
-  // Centro del bloque Q/W/E/R en LoL está ligeramente a la izquierda del centro de pantalla
-  // porque el panel de retrato+stats es más ancho que el panel de objetos+oro.
-  const qwerCenterX = vw / 2 - 118 * hudFactor;
-  const qwerCenterY = vh - 102 * hudFactor;
+  const f = (0.667 + 0.333 * gs) * hr;
+  const sk = valid?.skills;
+  const cx = sk ? sk.cx * vh : vw / 2 - 100.6 * f;
+  const top = sk ? sk.cy * vh : vh - 102 * f;
+  const step = sk ? sk.step * vh : 66 * f;
+  const size = sk ? sk.size * vh : 58 * f;
+  const slot = (i: number) => ({ left: cx + (i - 1.5) * step, top, size });
 
-  const skillSlots: Record<SkillKey, { left: number; top: number; size: number }> = {
-    Q: { left: qwerCenterX - slotStep * 1.5, top: qwerCenterY, size: slotSize },
-    W: { left: qwerCenterX - slotStep * 0.5, top: qwerCenterY, size: slotSize },
-    E: { left: qwerCenterX + slotStep * 0.5, top: qwerCenterY, size: slotSize },
-    R: { left: qwerCenterX + slotStep * 1.5, top: qwerCenterY, size: slotSize },
-  };
-
-  // Minimapa: en 1080p scale 1.0 -> ~259px, scale 1.56 -> ~323px (medido sobre capturas reales).
-  const mmSize = Math.round(vh * (0.135 + 0.105 * ms));
-  const mmPad = Math.round(10 * hr);
-  const mmLeft = flip ? mmPad : vw - mmPad - mmSize;
-  const mmTop = vh - mmPad - mmSize;
-  // Descuenta el marco dorado exterior (~4.2% arriba/izq, ~2.2% abajo/der) para clavar los pines.
-  const insetLT = Math.round(mmSize * 0.042);
-  const insetRB = Math.round(mmSize * 0.022);
-
+  const flip = Boolean(cfg?.minimapFlip);
+  const mm = valid?.minimap && valid.minimap.flip === flip ? valid.minimap : null;
+  const mmSize = mm ? mm.size * vh : vh * (0.1038 + 0.105 * ms);
   return {
-    skillSlots,
+    skillSlots: { Q: slot(0), W: slot(1), E: slot(2), R: slot(3) },
     minimap: {
-      left: mmLeft,
-      top: mmTop,
+      left: mm ? mm.left * vh : flip ? 14 * hr : vw - 14 * hr - mmSize,
+      top: mm ? mm.top * vh : vh - 15 * hr - mmSize,
       size: mmSize,
       flip,
-      inner: {
-        left: mmLeft + insetLT,
-        top: mmTop + insetLT,
-        size: Math.max(80, mmSize - insetLT - insetRB),
-      },
     },
   };
 }

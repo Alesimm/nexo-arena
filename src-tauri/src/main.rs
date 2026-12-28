@@ -3,6 +3,7 @@
 mod bridge;
 mod cache;
 mod demo;
+mod hud_detect;
 mod overlay;
 mod parsers;
 mod updater;
@@ -23,7 +24,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use updater::{check_for_updates, download_update_asset, install_downloaded_update, UpdateState};
-use win32::{acquire_single_instance, capture_and_ocr, spawn_win32_watcher, Win32Event};
+use win32::{acquire_single_instance, capture_and_ocr, capture_pixels, spawn_win32_watcher, Win32Event};
 
 #[derive(Serialize)]
 struct ApiResponse {
@@ -107,6 +108,14 @@ fn same_player(a: &str, b: &str) -> bool {
     !a.is_empty() && (a.eq_ignore_ascii_case(b) || ((!a.contains('#') || !b.contains('#')) && base(a) == base(b)))
 }
 
+fn same_skills(a: &hud_detect::Skills, b: &hud_detect::Skills, same: impl Fn(f64, f64) -> bool) -> bool {
+    same(a.cx, b.cx) && same(a.cy, b.cy) && same(a.step, b.step)
+}
+
+fn same_map(a: &hud_detect::Minimap, b: &hud_detect::Minimap, same: impl Fn(f64, f64) -> bool) -> bool {
+    a.flip == b.flip && same(a.left, b.left) && same(a.size, b.size)
+}
+
 /// Aviso sonoro del sistema (no necesita archivos ni gesto del usuario en el WebView).
 fn play_alert_sound() {
     #[cfg(windows)]
@@ -137,8 +146,9 @@ fn resolve_user_data_dir() -> PathBuf {
 
 fn desktop_state_json(app: &AppHandle, ctx: &AppCtx) -> Value {
     let maximized = app.get_webview_window("main").and_then(|w| w.is_maximized().ok()).unwrap_or(false);
-    let lol_hud = ctx.bridge.read_lol_hud_config();
+    let mut lol_hud = ctx.bridge.read_lol_hud_config();
     let ov = ctx.overlay.lock().unwrap();
+    lol_hud["detected"] = ov.hud_detected.clone().unwrap_or(Value::Null);
     let up = ctx.updates.lock().unwrap();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -462,15 +472,7 @@ async fn api_request(
 
     if pathname == "/desktop/hud/move-rift" {
         let on = body.as_ref().and_then(|b| b["on"].as_bool()).unwrap_or(false);
-        let snap = {
-            let mut ov = ctx.overlay.lock().unwrap();
-            ov.hud_moving = on;
-            if on && !ov.in_game {
-                ov.hud_preview = true;
-            }
-            ov.programmatic_until = now_ms() + 350;
-            ov.snapshot(false, false)
-        };
+        let snap = ctx.overlay.lock().unwrap().set_hud_moving(on);
         dispatch_overlay_sync(&app, snap);
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
     }
@@ -680,6 +682,17 @@ fn main() {
                 let ctx = ah_win.state::<AppCtx>();
                 match ev {
                     Win32Event::Toggle => trigger_toggle(&ah_win, &ctx),
+                    Win32Event::ToggleMove => {
+                        let snap = {
+                            let mut ov = ctx.overlay.lock().unwrap();
+                            if !ov.in_game && !ov.hud_moving {
+                                return;
+                            }
+                            let on = !ov.hud_moving;
+                            ov.set_hud_moving(on)
+                        };
+                        dispatch_overlay_sync(&ah_win, snap);
+                    }
                     Win32Event::LolRect(r) => {
                         let snap = {
                             let mut ov = ctx.overlay.lock().unwrap();
@@ -835,6 +848,62 @@ fn main() {
                     if let Some(s) = snap_game {
                         dispatch_overlay_sync(&ah_poll, s);
                     }
+                }
+            });
+
+            // Mide la posición real de Q/W/E/R y del minimapa. Repite cada 4 s por si cambia la escala
+            // del HUD en plena partida; solo acepta un valor cuando dos lecturas seguidas coinciden.
+            let ah_hud = ah.clone();
+            std::thread::spawn(move || {
+                let mut prev = (None, None);
+                let mut wait_ms = 1000;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+                    let ctx = ah_hud.state::<AppCtx>();
+                    if ctx.stop_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let rect = {
+                        let mut ov = ctx.overlay.lock().unwrap();
+                        if !ov.in_game {
+                            ov.hud_detected = None;
+                            prev = (None, None);
+                        }
+                        let wants = ov.config.show_skill_glow || ov.config.show_minimap_timers;
+                        if ov.in_game && ov.lol_focused && ov.config.enabled && wants && !ov.hud_moving && ov.mode != "panel" { ov.lol_rect } else { None }
+                    };
+                    let Some(r) = rect else {
+                        wait_ms = 1000;
+                        continue;
+                    };
+                    let top = r.height * 52 / 100;
+                    let Some(px) = capture_pixels(r.x, r.y + top, r.width, r.height - top) else { continue };
+                    let strip = hud_detect::Strip { px: &px, width: r.width, height: r.height - top, top };
+                    let flip = ctx.bridge.read_lol_hud_config()["minimapFlip"].as_bool().unwrap_or(false);
+                    let now = (
+                        hud_detect::detect_skills(&strip, r.height),
+                        hud_detect::detect_minimap(&strip, r.height, flip).or_else(|| hud_detect::detect_minimap(&strip, r.height, !flip)),
+                    );
+                    let same = |a: f64, b: f64| (a - b).abs() <= 1.5;
+                    let skills = match (prev.0, now.0) {
+                        (Some(a), Some(b)) if same_skills(&a, &b, same) => Some(b),
+                        _ => None,
+                    };
+                    let map = match (prev.1, now.1) {
+                        (Some(a), Some(b)) if same_map(&a, &b, same) => Some(b),
+                        _ => None,
+                    };
+                    prev = now;
+                    let fresh = hud_detect::to_json(skills, map, r.width, r.height);
+                    let mut ov = ctx.overlay.lock().unwrap();
+                    let mut merged = ov.hud_detected.clone().filter(|d| d["aspect"] == fresh["aspect"]).unwrap_or_else(|| fresh.clone());
+                    for key in ["skills", "minimap"] {
+                        if fresh[key].is_object() {
+                            merged[key] = fresh[key].clone();
+                        }
+                    }
+                    wait_ms = if merged["skills"].is_object() && merged["minimap"].is_object() { 4000 } else { 1000 };
+                    ov.hud_detected = Some(merged);
                 }
             });
 

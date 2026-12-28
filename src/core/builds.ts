@@ -298,7 +298,7 @@ export function recommendItems(champ: Champ, allItems: MetaItem[], enemyChamps: 
 }
 
 /** Campeones con curación o robo de vida elevados frente a los que conviene Heridas Graves. */
-const HEAVY_HEALERS = new Set([
+export const HEAVY_HEALERS = new Set([
   'Aatrox', 'Briar', 'DrMundo', 'Fiora', 'Irelia', 'Kayn', 'Maokai', 'Milio', 'Nami', 'Nasus',
   'Olaf', 'RedKayn', 'Renekton', 'Senna', 'Sona', 'Soraka', 'Swain', 'Sylas', 'Trundle',
   'Vladimir', 'Volibear', 'Warwick', 'Yuumi', 'Zac',
@@ -522,11 +522,15 @@ export function recommendBuildVariants(
     ],
   };
 
+  // En clasificatoria solo se ofrecen rutas con respaldo; lo experimental queda para ARAM y modos especiales.
+  const casual = mapId === 12 || /arena|urf|aram|caos|rápida|personalizada|rotativ/i.test(queueTag);
   const out: BuildVariant[] = [
     { id: 'meta', label: mapId === 12 ? 'Meta ARAM' : `Meta ${queueTag}`, subtitle: `Ruta principal recomendada en ${queueTag}`, tag: 'Meta', plan: metaPlan },
-    { id: 'counter', label: 'Counter partida', subtitle: enemyChamps.length ? 'Adaptada a los rivales actuales' : 'Enfoque reactivo / defensivo', tag: 'Counter', plan: counterPlan },
   ];
-  for (const [id, label, sub, ids, tag, bootId] of stylePresets[arch]) {
+  if (enemyChamps.length || laneOpponent) {
+    out.push({ id: 'counter', label: 'Contra estos rivales', subtitle: 'Adaptada a la composición enemiga', tag: 'Counter', plan: counterPlan });
+  }
+  for (const [id, label, sub, ids, tag, bootId] of casual ? stylePresets[arch] : []) {
     const v = makeStyle(id, label, sub, ids, tag, bootId);
     if (v) out.push(v);
   }

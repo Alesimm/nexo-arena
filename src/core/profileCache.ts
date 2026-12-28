@@ -1,4 +1,4 @@
-import type { LcuMeProfile } from '../bridge/client';
+import type { LcuMeProfile, LcuMatchItem, TrackerSummonerData } from '../bridge/client';
 
 const KEY = 'nexo-arena/last-profile-v1';
 
@@ -37,4 +37,21 @@ export function clearLastProfile(): void {
   } catch {
     /* ignorar */
   }
+}
+
+/** Una misma partida llega con distinto identificador según la fuente: se compara por campeón, KDA e inicio. */
+const sameMatch = (a: LcuMatchItem, b: LcuMatchItem) =>
+  a.championKey === b.championKey && a.k === b.k && a.d === b.d && a.a === b.a && Math.abs(a.at - b.at) < 90 * 60_000;
+
+/** Pone al día la copia local con datos públicos cuando el cliente de LoL está cerrado. */
+export function mergePublicProfile(saved: LcuMeProfile, fresh: TrackerSummonerData): LcuMeProfile {
+  const added = fresh.matches.filter((m) => !saved.matches.some((old) => sameMatch(old, m)));
+  return {
+    ...saved,
+    source: added.length || fresh.solo || fresh.flex ? 'public' : saved.source,
+    level: fresh.level ?? saved.level,
+    solo: fresh.solo ?? saved.solo,
+    flex: fresh.flex ?? saved.flex,
+    matches: [...added, ...saved.matches].sort((a, b) => b.at - a.at).slice(0, 40),
+  };
 }

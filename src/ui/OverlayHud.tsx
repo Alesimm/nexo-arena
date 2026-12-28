@@ -1,0 +1,418 @@
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { fetchLiveFast, fetchOpggBuild, type ActivePlayer, type OpggBuildData } from '../bridge/client';
+import { csBenchmark, HEAVY_HEALERS } from '../core/builds';
+import { computeBuyPlan, type BuyPlan } from '../core/buy';
+import {
+  computeBackAdvice,
+  computeInhibTimers,
+  computeJunglePath,
+  computeLolHudGeometry,
+  computeMapTimers,
+  computeNextSkillKey,
+  detectMapId,
+  fmtTimer,
+} from '../core/timers';
+import type { HudWidget, OverlaySettings } from '../core/types';
+import { img, useChampions } from '../data/ddragon';
+import { useMetaData } from '../data/meta';
+import { playAlertSound, refreshDesktopState, setHudMove, useDesktop } from '../desktop';
+import { cx } from './kit';
+import { useLive } from './live';
+
+const FAST_POLL_MS = 150;
+
+const ARAM_RELIC_SPOTS = [
+  { id: 'relic-b1', x: 0.25, y: 0.74 },
+  { id: 'relic-b2', x: 0.4, y: 0.59 },
+  { id: 'relic-r1', x: 0.6, y: 0.41 },
+  { id: 'relic-r2', x: 0.75, y: 0.26 },
+];
+
+// Coordenadas de los fosos en el mapa de juego (9866, 4414) y (5007, 10471) sobre 14870.
+const PITS = {
+  dragon: { x: 0.664, y: 0.703 },
+  baron: { x: 0.337, y: 0.296 },
+};
+
+/** Oro, nivel y habilidades leídos cada 150 ms: el aviso aparece y desaparece sin esperar al ciclo de 1 s. */
+function useFastActive(enabled: boolean): ActivePlayer | null {
+  const [active, setActive] = useState<ActivePlayer | null>(null);
+  useEffect(() => {
+    if (!enabled) {
+      setActive(null);
+      return;
+    }
+    let alive = true;
+    let timer = 0;
+    let last = '';
+    const tick = async () => {
+      const next = await fetchLiveFast();
+      if (!alive) return;
+      if (next) {
+        const rounded = { ...next, gold: next.gold == null ? null : Math.floor(next.gold) };
+        const key = JSON.stringify(rounded);
+        if (key !== last) {
+          last = key;
+          setActive(rounded);
+        }
+      }
+      timer = window.setTimeout(tick, next ? FAST_POLL_MS : 1000);
+    };
+    void tick();
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [enabled]);
+  return active;
+}
+
+/** Reloj de partida continuo: el puente solo envía el tiempo una vez por segundo y con algo de retraso. */
+function useGameClock(reported: number | null): number | null {
+  const base = useRef<{ time: number; at: number } | null>(null);
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (reported == null) {
+      base.current = null;
+      return;
+    }
+    const now = performance.now();
+    const current = base.current ? base.current.time + (now - base.current.at) / 1000 : null;
+    // El dato recibido solo puede ir por detrás; una diferencia mayor es una pausa o un salto.
+    if (current == null || reported > current || current - reported > 2.5) base.current = { time: reported, at: now };
+  }, [reported]);
+  useEffect(() => {
+    if (reported == null) return;
+    const id = window.setInterval(() => redraw((n) => n + 1), 500);
+    return () => window.clearInterval(id);
+  }, [reported == null]); // eslint-disable-line react-hooks/exhaustive-deps
+  return base.current ? base.current.time + (performance.now() - base.current.at) / 1000 : reported;
+}
+
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(Math.max(min, max), v));
+
+/** Arrastre escuchando en la ventana: el elemento cambia de contenedor al moverse y perdería sus propios eventos. */
+function startDrag(e: ReactPointerEvent<HTMLElement>, onMove: (dx: number, dy: number) => void, onEnd: (dx: number, dy: number) => void) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const { clientX, clientY } = e;
+  const move = (ev: PointerEvent) => onMove(Math.round(ev.clientX - clientX), Math.round(ev.clientY - clientY));
+  const end = (ev: PointerEvent) => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', end);
+    window.removeEventListener('pointercancel', end);
+    onEnd(Math.round(ev.clientX - clientX), Math.round(ev.clientY - clientY));
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+}
+
+const WIDGET_LABEL: Record<HudWidget, string> = { stats: 'CS y oro', buy: 'Próxima compra', tips: 'Consejo' };
+
+function BuyWidget({ plan, version }: { plan: BuyPlan; version: string }) {
+  const icon = (id: number, size: number) => <img key={id} src={img.item(version, id)} width={size} height={size} alt="" />;
+  if (plan.kind === 'starter') {
+    return (
+      <div className="hud-buy ready">
+        <span className="hud-buy-parts">{plan.buyNow.map((it, i) => <span key={`${it.id}-${i}`}>{icon(it.id, 24)}</span>)}</span>
+        <span className="hud-buy-copy">
+          <strong>Compra inicial</strong>
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className={cx('hud-buy', plan.ready && 'ready')}>
+      <span className="hud-ring" style={{ '--p': `${Math.round(plan.progress * 100)}%` } as CSSProperties}>
+        {icon(plan.target.id, 28)}
+      </span>
+      <span className="hud-buy-copy">
+        <strong>{plan.target.name}</strong>
+        <small>{plan.ready ? 'Ya te alcanza' : `Faltan ${plan.remaining}`}</small>
+      </span>
+      {!plan.ready && plan.buyNow.length > 0 && <span className="hud-buy-parts">{plan.buyNow.map((it, i) => <span key={`${it.id}-${i}`}>{icon(it.id, 20)}</span>)}</span>}
+    </div>
+  );
+}
+
+const PREVIEW_PLAN: BuyPlan = {
+  kind: 'item',
+  target: { id: 6655, name: 'Próximo objeto', gold: 2800 },
+  buyNow: [{ id: 1026, name: '', gold: 850 }],
+  remaining: 1150,
+  progress: 0.58,
+  ready: false,
+  reason: '',
+};
+
+export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; onUpdate: (change: Partial<OverlaySettings>) => void }) {
+  const desktop = useDesktop();
+  const { bridge, view } = useLive();
+  const { data: champs } = useChampions();
+  const version = champs?.version ?? null;
+  const { data: meta } = useMetaData(version);
+  const [build, setBuild] = useState<OpggBuildData | null>(null);
+  const [vp, setVp] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  const [drag, setDrag] = useState<{ id: 'map' | 'skill' | HudWidget; dx: number; dy: number; from?: { x: number; y: number } } | null>(null);
+
+  useEffect(() => {
+    void refreshDesktopState();
+    const id = window.setInterval(() => void refreshDesktopState(), 1000);
+    const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
+
+  const isMoving = Boolean(desktop?.hudMoving);
+  const isPreview = !view && (Boolean(desktop?.hudPreview) || isMoving);
+  const fast = useFastActive(Boolean(view && !view.demo));
+  const clock = useGameClock(view && !view.demo ? view.live.gameTime : null);
+  const gameTime = clock ?? view?.live.gameTime ?? 265;
+
+  const rows = view ? view.pairs.flatMap((p) => [p.blue, p.red]).filter((r): r is NonNullable<typeof r> => Boolean(r)) : [];
+  const me = view?.me ?? rows[0];
+  const champ = me?.champ;
+  const queueName = bridge?.lcu.queueName ?? null;
+  const mapId = detectMapId(view?.live.gameMode, queueName);
+  const isAram = mapId === 12;
+  const isArena = String(view?.live.gameMode ?? '').toUpperCase() === 'CHERRY' || String(queueName ?? '').toUpperCase().includes('ARENA');
+  const isRift = !isAram && !isArena;
+  const position = me?.p.position ?? 'MID';
+  const role = position.toUpperCase();
+  const mode = queueName ?? (isAram ? 'ARAM' : 'Solo/Dúo');
+
+  const champId = champ?.id;
+  const champKey = champ?.key;
+  useEffect(() => {
+    setBuild(null);
+    if (!champId) return;
+    let alive = true;
+    let retry = 0;
+    const load = () =>
+      void fetchOpggBuild(champId, position, mode, champKey).then((res) => {
+        if (!alive) return;
+        if (res) setBuild(res);
+        else retry = window.setTimeout(load, 15_000);
+      });
+    load();
+    return () => {
+      alive = false;
+      window.clearTimeout(retry);
+    };
+  }, [champId, champKey, position, mode]);
+
+  const teams = view ? [view.live.teams.blue, view.live.teams.red] : [];
+  const objs = view?.live.objectives;
+  const timers = isArena
+    ? []
+    : computeMapTimers({
+        gameTime,
+        mapId,
+        heraldsTaken: teams.reduce((n, t) => n + t.heralds, 0),
+        grubsTaken: teams.reduce((n, t) => n + t.grubs, 0),
+        soulTaken: teams.some((t) => t.dragons.filter((d) => d !== 'Elder').length >= 4),
+        lastDragonKillAt: objs?.lastDragonKillAt ?? null,
+        lastBaronKillAt: objs?.lastBaronKillAt ?? null,
+      });
+
+  // Aviso sonoro una vez por aparición, 30 s antes de Dragón y del objetivo superior.
+  const warned = useRef(new Set<string>());
+  const dueKey =
+    overlay.objectiveSound === true && view && !isAram
+      ? timers
+          .filter((t) => ['dragon', 'grubs', 'herald', 'baron'].includes(t.id) && t.remainingSec > 20 && t.remainingSec <= 30)
+          .map((t) => `${t.id}:${Math.round((gameTime + t.remainingSec) / 10)}`)
+          .join('|')
+      : '';
+  useEffect(() => {
+    const fresh = dueKey.split('|').filter((k) => k && !warned.current.has(k));
+    if (!fresh.length) return;
+    fresh.forEach((k) => warned.current.add(k));
+    void playAlertSound();
+  }, [dueKey]);
+
+  if (!view && !isPreview) return null;
+
+  const editing = isMoving || isPreview;
+  const lolHud = desktop?.lolHud;
+  const flip = overlay.minimapSide === 'left' || Boolean(lolHud?.detected?.minimap?.flip ?? lolHud?.minimapFlip);
+  const geom = computeLolHudGeometry(
+    vp.w,
+    vp.h,
+    { globalScale: lolHud?.globalScale ?? 0.5, minimapScale: lolHud?.minimapScale ?? 1, minimapFlip: flip },
+    lolHud?.detected,
+  );
+  const shift = (id: 'map' | 'skill') => (drag?.id === id ? drag : { dx: 0, dy: 0 });
+  const skillX = (overlay.skillOffsetX ?? 0) + shift('skill').dx;
+  const skillY = shift('skill').dy - (overlay.skillOffsetY ?? 0);
+  const mapLeft = geom.minimap.left + (overlay.minimapOffsetX ?? 0) + shift('map').dx;
+  const mapTop = geom.minimap.top - (overlay.minimapOffsetY ?? 0) + shift('map').dy;
+
+  const active = fast ?? view?.live.active ?? null;
+  const level = active?.level ?? me?.p.level ?? 1;
+  const gold = active?.gold ?? (isPreview ? 1450 : 0);
+  const order = build?.skills?.order.length ? build.skills.order : null;
+  const priority = build?.skills?.priority.length === 3 ? build.skills.priority : undefined;
+  // Con datos reales solo se muestra si queda un punto por gastar.
+  const nextSkill = editing ? { key: 'Q' as const, urgentR: false } : computeNextSkillKey(level, order, priority, active?.abilities, champ?.id);
+
+  const myTeam = me?.p.team ?? 100;
+  const plan = isPreview
+    ? PREVIEW_PLAN
+    : !isArena && build && meta
+      ? computeBuyPlan({
+          gold,
+          gameTime,
+          mapId,
+          ownedIds: (me?.p.items ?? []).flatMap((it) => Array.from({ length: Math.max(1, it.count) }, () => it.id)),
+          starterIds: build.starter?.ids,
+          coreIds: build.core?.ids ?? [],
+          bootsId: build.boots?.ids[0],
+          situationalIds: build.extraItems,
+          enemies: rows
+            .filter((r) => r.p.team !== myTeam && r.champ)
+            .map((r) => ({ tags: r.champ!.tags, magic: r.champ!.info.magic, attack: r.champ!.info.attack, kills: r.p.k ?? 0, healer: HEAVY_HEALERS.has(r.champ!.id) })),
+          itemsById: meta.itemsById,
+        })
+      : null;
+
+  const cs = isPreview ? { current: 7.2, status: 'ahead' as const, target: 6.8 } : isRift ? csBenchmark(role, gameTime, me?.p.cs) : null;
+  const back = isRift && overlay.showBackAdvice !== false && view ? computeBackAdvice({ gameTime, gold, mapId, role }) : null;
+  const jungle = isRift && overlay.showJunglePath !== false && role === 'JUNGLE' && gameTime < 200 ? computeJunglePath(champ?.tags ?? []) : null;
+  // El consejo solo ocupa pantalla cuando pide hacer algo.
+  const tip = jungle ? jungle.steps.slice(0, 3).join(' › ') : back && back.tone !== 'info' ? back.headline : null;
+
+  const widgets: Partial<Record<HudWidget, ReactNode>> = {};
+  if (overlay.showCsGold !== false) {
+    if (cs) {
+      widgets.stats = (
+        <div className="hud-stats">
+          <span className={cx('hud-dot', cs.status)} title={`Objetivo ${cs.target.toFixed(1)}`} />
+          <b>{cs.current.toFixed(1)}</b> CS/min
+          <i />
+          <b>{gold}</b> oro
+        </div>
+      );
+    }
+    if (plan && version) widgets.buy = <BuyWidget plan={plan} version={version} />;
+  }
+  if (tip || (isPreview && overlay.showBackAdvice !== false)) widgets.tips = <div className="hud-tip">{tip ?? 'Buen momento para volver a base'}</div>;
+  if (isMoving) {
+    widgets.stats ??= <div className="hud-stats"><b>7,2</b> CS/min</div>;
+    if (version) widgets.buy ??= <BuyWidget plan={PREVIEW_PLAN} version={version} />;
+    widgets.tips ??= <div className="hud-tip">Consejo de compra o ruta</div>;
+  }
+
+  const dragWidget = (id: HudWidget) => (e: ReactPointerEvent<HTMLElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    const from = { x: box.left, y: box.top };
+    startDrag(
+      e,
+      (dx, dy) => setDrag({ id, dx, dy, from }),
+      (dx, dy) => {
+        const x = clamp(from.x + dx, 4, vp.w - box.width - 4) / vp.w;
+        const y = clamp(from.y + dy, 4, vp.h - box.height - 4) / vp.h;
+        onUpdate({ hudPos: { ...overlay.hudPos, [id]: { x, y } } });
+        setDrag(null);
+      },
+    );
+  };
+  const dragOffset = (id: 'map' | 'skill') => (e: ReactPointerEvent<HTMLElement>) =>
+    startDrag(
+      e,
+      (dx, dy) => setDrag({ id, dx, dy }),
+      (dx, dy) => {
+        onUpdate(
+          id === 'map'
+            ? { minimapOffsetX: (overlay.minimapOffsetX ?? 0) + dx, minimapOffsetY: (overlay.minimapOffsetY ?? 0) - dy }
+            : { skillOffsetX: (overlay.skillOffsetX ?? 0) + dx, skillOffsetY: (overlay.skillOffsetY ?? 0) - dy },
+        );
+        setDrag(null);
+      },
+    );
+
+  const renderWidget = (id: HudWidget, style?: CSSProperties) =>
+    widgets[id] ? (
+      <div key={id} className={cx('hud-widget', isMoving && 'moving', drag?.id === id && 'dragging')} style={style} onPointerDown={isMoving ? dragWidget(id) : undefined}>
+        {isMoving && <span className="hud-label">{WIDGET_LABEL[id]}</span>}
+        {widgets[id]}
+      </div>
+    ) : null;
+
+  const placed = (id: HudWidget): { x: number; y: number } | null => {
+    if (drag?.id === id && drag.from) return { x: drag.from.x + drag.dx, y: drag.from.y + drag.dy };
+    const saved = overlay.hudPos?.[id];
+    return saved ? { x: saved.x * vp.w, y: saved.y * vp.h } : null;
+  };
+  const order3: HudWidget[] = ['tips', 'stats', 'buy'];
+  // Deja libre la columna de botones de voz, cámara y ajustes que LoL pega al minimapa.
+  const gap = 100 * (vp.h / 1080);
+  const dockStyle: CSSProperties = geom.minimap.flip ? { left: geom.minimap.left + geom.minimap.size + gap, alignItems: 'flex-start' } : { right: vp.w - geom.minimap.left + gap };
+
+  const slot = nextSkill ? geom.skillSlots[nextSkill.key] : null;
+  const pin = (id: string, pos: { x: number; y: number }, label: string, status: string, extra = '') => (
+    <span key={id} className={cx('hud-pin', status, extra)} style={{ left: `${pos.x * 100}%`, top: `${pos.y * 100}%` }}>
+      {label}
+    </span>
+  );
+  const timeLabel = (sec: number) => (sec <= 1 ? 'Listo' : fmtTimer(sec));
+  const dragon = timers.find((t) => t.id === 'dragon');
+  const pit = timers.find((t) => t.id === 'baron' || t.id === 'herald' || t.id === 'grubs');
+  const showMap = overlay.showMinimapTimers !== false && overlay.showTimers !== false && !isArena;
+
+  return (
+    <div className="ov-hud-layer">
+      {isMoving && (
+        <div className="hud-edit-bar">
+          <span>Arrastra cada elemento a su sitio</span>
+          <button
+            type="button"
+            onClick={() => onUpdate({ hudPos: {}, minimapOffsetX: 0, minimapOffsetY: 0, skillOffsetX: 0, skillOffsetY: 0 })}
+          >
+            Restablecer
+          </button>
+          <button type="button" className="primary" onClick={() => void setHudMove(false)}>
+            Listo
+          </button>
+        </div>
+      )}
+
+      {overlay.showSkillGlow !== false && nextSkill && slot && (
+        <div
+          className={cx('hud-skill', nextSkill.urgentR && 'ult', isMoving && 'moving')}
+          style={{ left: slot.left + skillX, top: slot.top + skillY, width: slot.size, height: slot.size }}
+          onPointerDown={isMoving ? dragOffset('skill') : undefined}
+        >
+          {isMoving && <span className="hud-label">Habilidad</span>}
+        </div>
+      )}
+
+      {showMap && (
+        <div
+          className={cx('hud-map', isMoving && 'moving')}
+          style={{ left: mapLeft, top: mapTop, width: geom.minimap.size, height: geom.minimap.size }}
+          onPointerDown={isMoving ? dragOffset('map') : undefined}
+        >
+          {isMoving && <span className="hud-label">Minimapa</span>}
+          {isAram && timers[0] && ARAM_RELIC_SPOTS.map((spot) => pin(spot.id, spot, timers[0].remainingSec <= 1 ? '' : fmtTimer(timers[0].remainingSec), timers[0].status, 'heal'))}
+          {!isAram && dragon && pin('dragon', PITS.dragon, timeLabel(dragon.remainingSec), dragon.status)}
+          {!isAram && pit && pin('pit', PITS.baron, timeLabel(pit.remainingSec), pit.status)}
+          {isRift && computeInhibTimers(gameTime, objs?.inhibsDown).map((inh) => pin(inh.id, inh, fmtTimer(inh.remainingSec), '', inh.team === 200 ? 'red' : 'blue'))}
+        </div>
+      )}
+
+      <div className="hud-dock" style={dockStyle}>
+        {order3.filter((id) => !placed(id)).map((id) => renderWidget(id))}
+      </div>
+      {order3.map((id) => {
+        const pos = placed(id);
+        return pos ? renderWidget(id, { position: 'fixed', left: pos.x, top: pos.y }) : null;
+      })}
+    </div>
+  );
+}

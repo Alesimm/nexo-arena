@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  fetchCounters,
   fetchLcuMe,
   fetchModeEvals,
   fetchOpggPicks,
@@ -11,10 +12,12 @@ import {
   type RiotAccountScout,
 } from '../bridge/client';
 import { teamComposition } from '../core/builds';
+import { compositionFit, counterEdge, guessLaneOpponent, type CounterMap } from '../core/picks';
 import { classifyQueueMode, LANE_ROLE } from '../core/live';
 import { loadLastProfile, saveLastProfile } from '../core/profileCache';
 import { ROLES, ROLE_LABEL } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
+import { useMetaData } from '../data/meta';
 import { useApp } from '../store/store';
 import { BlitzBuildBoard } from './BlitzBuildBoard';
 import { cx, Segmented, tierBadge } from './kit';
@@ -62,6 +65,8 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
   const app = useApp();
   const { data: champs } = useChampions();
   const version = champs?.version ?? null;
+  const { data: meta } = useMetaData(version);
+  const [counters, setCounters] = useState<{ key: string; map: CounterMap } | null>(null);
   const meSlot = cs.myTeam.find((m) => cs.localCellId != null && m.cellId === cs.localCellId);
   const autoRole = meSlot?.position ? (LANE_ROLE[meSlot.position] ?? 'MID') : 'MID';
   const modeInfo = useMemo(
@@ -245,8 +250,22 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
     if (!champs) return undefined;
     if (vsKey) return champs.byKey[vsKey];
     const matchingEnemy = cs.theirTeam.find((m) => m.championKey && LANE_ROLE[m.position ?? ''] === role);
-    return matchingEnemy?.championKey ? champs.byKey[matchingEnemy.championKey] : enemyPicks[0];
-  }, [champs, vsKey, cs.theirTeam, role, enemyPicks]);
+    return matchingEnemy?.championKey ? champs.byKey[matchingEnemy.championKey] : guessLaneOpponent(enemyPicks, role, meta?.recsByChampKey);
+  }, [champs, vsKey, cs.theirTeam, role, enemyPicks, meta]);
+
+  const vsCounterKey = viewMode === 'rift' && vsChamp ? `${vsChamp.id}:${role}` : null;
+  useEffect(() => {
+    if (!vsCounterKey) return;
+    let alive = true;
+    const [id, pos] = vsCounterKey.split(':');
+    void fetchCounters(id, pos).then((map) => {
+      if (alive && map) setCounters({ key: vsCounterKey, map });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [vsCounterKey]);
+  const vsCounters = counters && counters.key === vsCounterKey ? counters.map : null;
 
   const unavailableKeys = useMemo(() => {
     const s = new Set<string>([...cs.bans.myTeam, ...cs.bans.theirTeam]);
@@ -310,6 +329,18 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
         }
       }
 
+      const edge = counterEdge(vsCounters, champ.key);
+      if (edge && vsChamp) {
+        score += edge.edge * 320;
+        if (edge.edge >= 0.008) reasons.unshift(`${(edge.winRate * 100).toFixed(1)}% contra ${vsChamp.name}`);
+        else if (edge.edge <= -0.012) reasons.push(`Sufre contra ${vsChamp.name}`);
+      }
+      const fit = compositionFit(champ, enemyPicks);
+      if (fit) {
+        score += fit.points;
+        reasons.push(fit.reason);
+      }
+
       const synWr = synMap.get(champ.id);
       if (synWr && synWr >= 0.51 && mode !== 'mains') {
         score += (synWr - 0.5) * 90;
@@ -331,7 +362,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
 
       out.push({
         champ,
-        score: Math.min(98, Math.max(45, Math.round(score))),
+        score,
         tier: entry.tier,
         winRate: entry.winRate,
         games: entry.play,
@@ -341,8 +372,12 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
         reasons,
       });
     }
-    return out.sort((a, b) => b.score - a.score).slice(0, 6);
-  }, [tierEntries, synEntries, allyPicks, unavailableKeys, personalByKey, mode, anchorAlly, role]);
+    // Se ordena con la puntuación exacta y solo se redondea lo que se enseña.
+    return out
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6)
+      .map((p) => ({ ...p, score: Math.min(98, Math.max(30, Math.round(p.score))) }));
+  }, [tierEntries, synEntries, allyPicks, unavailableKeys, personalByKey, mode, anchorAlly, role, vsCounters, vsChamp, enemyPicks]);
 
   if (!champs || !version) return <p className="muted">Cargando campeones y estadísticas del parche…</p>;
 
@@ -634,8 +669,22 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
 
           <div className="csug-sugs-head">
             <div>
-              <h3>Recomendados para ti ({ROLE_LABEL[role]})</h3>
-              <p className="muted">Cruza el meta actual de tu línea, tus estadísticas personales, sinergias aliadas y composición.</p>
+              <h3>{vsChamp ? `Mejores picks contra ${vsChamp.name}` : `Recomendados para ti (${ROLE_LABEL[role]})`}</h3>
+              <p className="muted">
+                {enemyPicks.length
+                  ? 'Se recalcula con cada pick rival: enfrentamiento directo, composición enemiga, meta y tu historial.'
+                  : 'Meta de tu línea, tu historial y sinergias. Se ajustará cuando los rivales empiecen a elegir.'}
+              </p>
+              {enemyPicks.length > 0 && (
+                <div className="csug-enemies">
+                  {enemyPicks.map((c) => (
+                    <button key={c.key} type="button" className={cx(vsChamp?.key === c.key && 'on')} onClick={() => setVsKey(c.key)} title={`Marcar a ${c.name} como tu rival de línea`}>
+                      <img src={img.square(version, c.id)} width={30} height={30} alt={c.name} />
+                    </button>
+                  ))}
+                  <small className="muted">{vsChamp ? `Rival de línea: ${vsChamp.name}` : 'Toca a tu rival de línea'}</small>
+                </div>
+              )}
             </div>
             <div className="segmented">
               <button type="button" className={cx(mode === 'balanced' && 'on')} onClick={() => setMode('balanced')}>

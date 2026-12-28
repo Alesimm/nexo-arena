@@ -197,6 +197,10 @@ export type OverlayCorner = (typeof OVERLAY_CORNERS)[number];
 /** Atajos que se ofrecen para abrir el overlay (formato de acelerador de Electron). */
 export const OVERLAY_HOTKEYS = ['Control+Shift+Space', 'F9', 'F8', 'Insert', 'Alt+Z', 'Shift+Tab', 'Control+Shift+O'] as const;
 
+export type HudWidget = 'stats' | 'buy' | 'tips';
+
+export const HUD_GEOMETRY = 2;
+
 export interface OverlaySettings {
   enabled: boolean;
   /** Muestra calificaciones D–S directamente sobre las 3 cartas de aumentos en ARAM Caos / Arena. */
@@ -235,8 +239,10 @@ export interface OverlaySettings {
   /** Ajuste horizontal/vertical (px) para el panel de timers del minimapa. */
   minimapOffsetX?: number;
   minimapOffsetY?: number;
-  /** Posición personalizada en pantalla (px) del chip CS/min y oro en Grieta. */
-  riftStripPos?: { x: number; y: number } | null;
+  /** Posición elegida para cada elemento del HUD, en fracciones de la pantalla. */
+  hudPos?: Partial<Record<HudWidget, { x: number; y: number }>>;
+  /** Versión de la geometría: al corregirla se descartan los desvíos manuales que compensaban la anterior. */
+  hudGeometry?: number;
 }
 
 export interface MatchDefaults {
@@ -313,6 +319,8 @@ export const defaultSettings = (): Settings => ({
     skillOffsetY: 0,
     minimapOffsetX: 0,
     minimapOffsetY: 0,
+    hudPos: {},
+    hudGeometry: HUD_GEOMETRY,
   },
 });
 
@@ -345,6 +353,9 @@ export function mergeSettings(saved: Partial<Settings> | undefined): Settings {
     overlay: {
       ...base.overlay,
       ...saved?.overlay,
+      ...(saved?.overlay?.hudGeometry === HUD_GEOMETRY
+        ? {}
+        : { skillOffsetX: 0, skillOffsetY: 0, minimapOffsetX: 0, minimapOffsetY: 0, hudPos: {}, hudGeometry: HUD_GEOMETRY }),
       autoShow: isPreV4 ? false : (saved?.overlay?.autoShow ?? false),
       opacity: 1,
     },

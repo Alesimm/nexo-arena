@@ -11,8 +11,12 @@ import {
 } from '../bridge/client';
 import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, teamComposition, type BuildPlan, type BuildVariant } from '../core/builds';
 import { img, loadAbilities, useChampions, type Champ, type ChampAbility } from '../data/ddragon';
-import { RUNE_ICON, SPELL_BY_KEY, useMetaData, type MetaItem } from '../data/meta';
+import { orderSpells } from '../core/autoImport';
+import { buildRuneOptions, runePerks, type RuneOption } from '../core/runes';
+import { SPELL_BY_KEY, useMetaData, type MetaItem } from '../data/meta';
+import { useApp } from '../store/store';
 import { cx, tierBadge } from './kit';
+import { RunePicker } from './RunePicker';
 
 export { tierBadge };
 
@@ -30,8 +34,9 @@ function fmtProAgo(iso?: string): string {
 
 /**
  * Vista detallada de Builds:
- * - Izquierda: estilos de juego (meta real, alto elo, variante experimental), Pro / Alto Elo Builds y runas.
- * - Derecha: iniciales, orden de compra con progresión, objetos completos, situacionales, aumentos ARAM y matriz 1–18.
+ * - Izquierda: estilos de juego (meta real, alto elo, rutas para ARAM y modos especiales) y builds de jugadores de alto nivel.
+ * - Centro: páginas de runas por estilo de juego, importables con un clic.
+ * - Derecha: hechizos, iniciales, orden de compra con progresión, objetos completos, situacionales, aumentos ARAM y matriz 1–18.
  */
 export function BlitzBuildBoard({
   champ,
@@ -70,8 +75,17 @@ export function BlitzBuildBoard({
   const [matchup, setMatchup] = useState<LaneMatchupGuide | null>(null);
   const [abilities, setAbilities] = useState<ChampAbility[] | null>(null);
   const [exportMsg, setExportMsg] = useState<{ text: string; tone: 'ok' | 'warn' } | null>(null);
-  const [exporting, setExporting] = useState<'runes' | 'items' | 'spells' | null>(null);
+  const [exporting, setExporting] = useState<'items' | 'spells' | null>(null);
+  const [runeId, setRuneId] = useState<string | null>(null);
+  const [runeBusy, setRuneBusy] = useState<string | null>(null);
+  const [runeImported, setRuneImported] = useState<string | null>(null);
+  const flashKey = useApp().settings.autoImport?.flashKey ?? 'F';
   const version = champs?.version ?? null;
+
+  useEffect(() => {
+    setRuneId(null);
+    setRuneImported(null);
+  }, [champ.id, mapId]);
 
   useEffect(() => {
     if (!laneOpponent || mapId === 12) {
@@ -266,71 +280,41 @@ export function BlitzBuildBoard({
     if (sortTab === 'common') return main.slice().sort((a, b) => (b.games ?? 0) - (a.games ?? 0));
     return main;
   }, [variants, sortTab]);
+  const runeOptions = useMemo(
+    () => buildRuneOptions({ matchup: mapId === 12 ? null : matchup, opponentName: laneOpponent?.name, build: opgg, meta, champKey: champ.key, mapId, position }),
+    [matchup, laneOpponent?.name, opgg, meta, champ.key, mapId, position],
+  );
   const csGoal = gameTime != null && mapId === 11 ? csBenchmark(position, gameTime, currentCs) : null;
 
   if (!meta || !plan || !version) {
     return <p className="muted">{error ? `No se pudieron cargar los datos de builds (${error}).` : 'Cargando objetos, runas y habilidades del parche actual…'}</p>;
   }
 
-  const useMatchupRunes = Boolean(matchup?.runes?.primaryIds?.length);
-  const useOpggRunes = !useMatchupRunes && active?.id === 'opgg' && Boolean(opgg?.runes);
-  const primaryStyle = useMatchupRunes
-    ? meta.stylesById[matchup!.runes!.primaryStyleId]
-    : useOpggRunes
-      ? meta.stylesById[opgg!.runes!.primaryStyleId]
-      : runeRec
-        ? meta.stylesById[runeRec.primaryPerkStyleId]
-        : null;
-  const secondaryStyle = useMatchupRunes
-    ? meta.stylesById[matchup!.runes!.secondaryStyleId]
-    : useOpggRunes
-      ? meta.stylesById[opgg!.runes!.secondaryStyleId]
-      : runeRec
-        ? meta.stylesById[runeRec.secondaryPerkStyleId]
-        : null;
-  const primaryRunes = useMatchupRunes
-    ? matchup!.runes!.primaryIds.map((id) => meta.runesById[id]).filter(Boolean)
-    : useOpggRunes
-      ? opgg!.runes!.primaryIds.map((id) => meta.runesById[id]).filter(Boolean)
-      : runeRec
-        ? runeRec.perkIds.slice(0, 4).map((id) => meta.runesById[id]).filter(Boolean)
-        : [];
-  const secondaryRunes = useMatchupRunes
-    ? matchup!.runes!.secondaryIds.map((id) => meta.runesById[id]).filter(Boolean)
-    : useOpggRunes
-      ? opgg!.runes!.secondaryIds.map((id) => meta.runesById[id]).filter(Boolean)
-      : runeRec
-        ? runeRec.perkIds.slice(4, 6).map((id) => meta.runesById[id]).filter(Boolean)
-        : [];
-  const keystone = primaryRunes[0] ?? null;
-  const rawSpellIds = useMatchupRunes && matchup?.spells?.length ? matchup.spells : active?.id === 'opgg' && opgg?.spells.length ? opgg.spells : runeRec?.summonerSpellIds ?? [];
+  const rawSpellIds = opgg?.spells.length ? opgg.spells : (runeRec?.summonerSpellIds ?? []);
   const spells = rawSpellIds.map((id) => SPELL_BY_KEY[id]).filter(Boolean);
   const abilityBySlot = (slot: 'Q' | 'W' | 'E' | 'R') => abilities?.find((a) => a.slot === slot);
   const sumTier = opgg?.summary ? tierBadge(opgg.summary.tier) : null;
 
-  const canExportRunes = Boolean(primaryStyle && secondaryStyle && primaryRunes.length >= 4 && secondaryRunes.length >= 2);
-  const handleExportRunes = async () => {
-    if (!primaryStyle || !secondaryStyle) return;
-    setExporting('runes');
+  const canImport = Boolean(bridge?.lcu.connected);
+  const pickRunes = async (option: RuneOption) => {
+    setRuneId(option.id);
+    if (!canImport) {
+      showExportNote('Abre League of Legends para importar las runas.', 'warn');
+      return;
+    }
+    setRuneBusy(option.id);
     try {
-      const selectedPerkIds = useMatchupRunes
-        ? [...matchup!.runes!.primaryIds, ...matchup!.runes!.secondaryIds, ...(matchup!.runes!.statModIds?.length === 3 ? matchup!.runes!.statModIds : [5008, 5008, 5001])]
-        : useOpggRunes
-          ? [...opgg!.runes!.primaryIds, ...opgg!.runes!.secondaryIds, ...(opgg!.runes!.statModIds?.length === 3 ? opgg!.runes!.statModIds : [5008, 5008, 5001])]
-          : runeRec
-            ? runeRec.perkIds.slice(0, 9)
-            : [];
       await importRunesToLcu({
         name: `VeyraLoL · ${champ.name}`,
-        primaryStyleId: primaryStyle.id,
-        subStyleId: secondaryStyle.id,
-        selectedPerkIds,
+        primaryStyleId: option.primaryStyleId,
+        subStyleId: option.secondaryStyleId,
+        selectedPerkIds: runePerks(option),
       });
-      showExportNote(`✓ Runas de ${champ.name} aplicadas en LoL`, 'ok');
+      setRuneImported(option.id);
     } catch (e) {
       showExportNote((e as Error).message, 'warn');
     } finally {
-      setExporting(null);
+      setRuneBusy(null);
     }
   };
 
@@ -357,10 +341,11 @@ export function BlitzBuildBoard({
   };
 
   const handleExportSpells = async () => {
-    if (rawSpellIds.length < 2) return;
+    const pair = orderSpells(rawSpellIds, flashKey);
+    if (!pair) return;
     setExporting('spells');
     try {
-      await importSpellsToLcu(rawSpellIds[0], rawSpellIds[1]);
+      await importSpellsToLcu(pair[0], pair[1]);
       showExportNote('✓ Hechizos aplicados en selección', 'ok');
     } catch (e) {
       showExportNote((e as Error).message, 'warn');
@@ -373,13 +358,13 @@ export function BlitzBuildBoard({
     <section
       className={cx('blitz-shell', compact && 'compact')}
       style={{
-        backgroundImage: `linear-gradient(90deg, #111218 28%, #111218e8 56%, #111218b5 100%), url(${img.splash(champ.id)})`,
+        backgroundImage: `linear-gradient(90deg, #111218 28%, #111218f2 60%, #111218d6 100%), url(${img.splash(champ.id)})`,
       }}
     >
       <header className="blitz-top">
         <div className="row gap center-y">
           <span className="csug-thumb">
-            <img src={img.square(version, champ.id)} width={44} height={44} alt={champ.name} style={{ borderRadius: 10 }} />
+            <img src={img.square(version, champ.id)} width={34} height={34} alt={champ.name} style={{ borderRadius: 10 }} />
             {sumTier && <b className={cx('csug-tbadge', sumTier.cls)}>{sumTier.label}</b>}
           </span>
           <div>
@@ -402,17 +387,6 @@ export function BlitzBuildBoard({
           </div>
         </div>
         <div className="row gap-s wrap center-y">
-          <button type="button" className="btn sm" disabled={!canExportRunes || exporting !== null} onClick={() => void handleExportRunes()} title="Crea y activa esta página de runas en tu cliente de LoL">
-            {exporting === 'runes' ? 'Exportando…' : 'Exportar Runas'}
-          </button>
-          <button type="button" className="btn sm" disabled={exporting !== null} onClick={() => void handleExportItems()} title="Guarda este conjunto de objetos en la tienda de tu cliente de LoL">
-            {exporting === 'items' ? 'Guardando…' : 'Exportar Objetos'}
-          </button>
-          {bridge?.champSelect && rawSpellIds.length >= 2 && (
-            <button type="button" className="btn sm primary" disabled={exporting !== null} onClick={() => void handleExportSpells()} title="Aplica los hechizos recomendados en selección de campeones">
-              {exporting === 'spells' ? 'Aplicando…' : 'Hechizos'}
-            </button>
-          )}
           {headerRight}
         </div>
       </header>
@@ -492,62 +466,50 @@ export function BlitzBuildBoard({
             </div>
           )}
 
-          {(runeRec || useOpggRunes || useMatchupRunes) && (
-            <div className="blitz-box">
-              <div className="row between center-y">
-                <div className="blitz-sec-label">Runas y hechizos</div>
-                {useMatchupRunes && laneOpponent && <small className="scout-tag info">vs {laneOpponent.name}</small>}
-              </div>
-              <div className="rune-tree-visual">
-                <div className="rune-tree-col">
-                  {primaryStyle && (
-                    <span className="rune-style-head" title={primaryStyle.name}>
-                      <img src={RUNE_ICON(primaryStyle.icon)} width={18} height={18} alt={primaryStyle.name} />
-                      <small>{primaryStyle.name}</small>
-                    </span>
-                  )}
-                  <div className="rune-icon-row">
-                    {primaryRunes.map((r, i) => (
-                      <span key={r.id} className={cx('rune-node', i === 0 && 'keystone')} title={r.name}>
-                        <img src={RUNE_ICON(r.icon)} width={i === 0 ? 34 : 24} height={i === 0 ? 34 : 24} alt={r.name} />
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                <div className="rune-tree-col">
-                  {secondaryStyle && (
-                    <span className="rune-style-head" title={secondaryStyle.name}>
-                      <img src={RUNE_ICON(secondaryStyle.icon)} width={18} height={18} alt={secondaryStyle.name} />
-                      <small>{secondaryStyle.name}</small>
-                    </span>
-                  )}
-                  <div className="rune-icon-row">
-                    {secondaryRunes.map((r) => (
-                      <span key={r.id} className="rune-node" title={r.name}>
-                        <img src={RUNE_ICON(r.icon)} width={24} height={24} alt={r.name} />
-                      </span>
-                    ))}
-                    {spells.map((sp) => (
-                      <img key={sp.id} src={img.spell(version, sp.id)} width={24} height={24} alt={sp.name} title={sp.name} className="rune-spell-img" />
-                    ))}
-                  </div>
-                </div>
-              </div>
-              {keystone && <small className="muted">Clave: <strong style={{ color: 'var(--text)' }}>{keystone.name}</strong></small>}
-            </div>
-          )}
         </aside>
 
+        <div className="blitz-center">
+          <div className="blitz-head">
+            <h3>Runas</h3>
+            <small className="muted">{canImport ? 'Clic en un estilo para importarlo' : 'Abre LoL para importarlas'}</small>
+          </div>
+          {runeOptions.length > 0 ? (
+            <RunePicker options={runeOptions} selectedId={runeId} busyId={runeBusy} importedId={runeImported} canImport={canImport} meta={meta} onPick={(o) => void pickRunes(o)} />
+          ) : (
+            <p className="muted">{loadingOpgg ? 'Buscando las mejores páginas…' : 'Sin páginas de runas para esta combinación.'}</p>
+          )}
+        </div>
+
         <div className="blitz-right">
-          <div className="blitz-row">
-            <div className="row between center-y">
-              <span className="blitz-sec-label">Objetos iniciales</span>
-              {mapId === 12 && <span className="scout-tag info">Filtrado para ARAM</span>}
+          {spells.length > 0 && (
+            <div className="blitz-row">
+              <div className="blitz-head">
+                <h3>Hechizos</h3>
+                <button type="button" className="btn ghost sm" disabled={exporting !== null || !bridge?.champSelect} onClick={() => void handleExportSpells()} title="Disponible durante la selección de campeones">
+                  {exporting === 'spells' ? 'Aplicando…' : 'Aplicar'}
+                </button>
+              </div>
+              <div className="blitz-icons">
+                {spells.map((sp) => (
+                  <span key={sp.id} className="blitz-icon" title={sp.name}>
+                    <img src={img.spell(version, sp.id)} width={34} height={34} alt={sp.name} />
+                  </span>
+                ))}
+              </div>
             </div>
+          )}
+          <div className="blitz-row">
+            <div className="blitz-head">
+              <h3>Objetos</h3>
+              <button type="button" className="btn ghost sm" disabled={exporting !== null || !canImport} onClick={() => void handleExportItems()} title="Guarda este conjunto en la tienda de LoL">
+                {exporting === 'items' ? 'Guardando…' : 'Importar'}
+              </button>
+            </div>
+            <span className="blitz-sec-label">Iniciales</span>
             <div className="blitz-icons">
               {plan.starting.map((it, i) => (
                 <span key={`${it.id}-${i}`} className="blitz-icon" title={`${it.name} (${it.gold} oro)`}>
-                  <img src={img.item(version, it.id)} width={40} height={40} alt={it.name} />
+                  <img src={img.item(version, it.id)} width={34} height={34} alt={it.name} />
                 </span>
               ))}
             </div>
@@ -560,7 +522,7 @@ export function BlitzBuildBoard({
                 {plan.buildOrder.map((it, i) => (
                   <span key={`${it.id}-${i}`} className="blitz-order-step">
                     <span className="blitz-icon" title={`${it.name} (${it.gold} oro)`}>
-                      <img src={img.item(version, it.id)} width={38} height={38} alt={it.name} />
+                      <img src={img.item(version, it.id)} width={34} height={34} alt={it.name} />
                     </span>
                     {i < plan.buildOrder.length - 1 && <span className="blitz-arrow" aria-hidden="true">›</span>}
                   </span>
@@ -574,7 +536,7 @@ export function BlitzBuildBoard({
             <div className="blitz-icons">
               {plan.completed.map((it, i) => (
                 <span key={`${it.id}-${i}`} className="blitz-icon lg" title={`${it.name} (${it.gold} oro)`}>
-                  <img src={img.item(version, it.id)} width={44} height={44} alt={it.name} />
+                  <img src={img.item(version, it.id)} width={34} height={34} alt={it.name} />
                   <small>{it.gold}</small>
                 </span>
               ))}
@@ -583,17 +545,20 @@ export function BlitzBuildBoard({
 
           {plan.situational.length > 0 && (
             <div className="blitz-row">
-              <span className="blitz-sec-label">Objetos situacionales (pasa el ratón para ver cuándo comprarlos)</span>
+              <span className="blitz-sec-label">Situacionales</span>
               <div className="blitz-icons">
                 {plan.situational.map(({ item, reason }) => (
                   <span key={item.id} className="blitz-icon" title={`${item.name} (${item.gold} oro) — ${reason}`}>
-                    <img src={img.item(version, item.id)} width={38} height={38} alt={item.name} />
+                    <img src={img.item(version, item.id)} width={34} height={34} alt={item.name} />
                   </span>
                 ))}
               </div>
             </div>
           )}
 
+        </div>
+
+        <div className="blitz-wide">
           {mapId === 12 && opgg?.augments && opgg.augments.length > 0 && (
             <div className="blitz-row">
               <span className="blitz-sec-label">Aumentos recomendados (ARAM Caos)</span>
@@ -642,7 +607,7 @@ export function BlitzBuildBoard({
                 </div>
               </div>
 
-              {!compact && (
+              {(
                 <div className="ab-grid" role="table" aria-label="Orden de subida de habilidades del nivel 1 al 18">
                   <div className="ab-grid-head">
                     <span />

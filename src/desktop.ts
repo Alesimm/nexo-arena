@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { apiFetch } from './bridge/api';
+import type { DetectedHud } from './core/timers';
 import type { AppState, OverlaySettings } from './core/types';
 
 /** Lo que la app de escritorio sabe hacer además de la web: el overlay y su atajo global. */
@@ -62,6 +63,8 @@ export interface DesktopState {
     globalScale: number;
     minimapScale: number;
     minimapFlip: boolean;
+    /** Posiciones medidas sobre la propia partida, si ya se encontraron. */
+    detected?: DetectedHud | null;
   } | null;
   /** Estado del comprobador de actualizaciones en GitHub Releases. */
   updates?: UpdateState | null;
