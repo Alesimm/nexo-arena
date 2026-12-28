@@ -1,5 +1,6 @@
 use futures_util::StreamExt;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,6 +21,8 @@ pub struct UpdateState {
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
     pub asset_size: u64,
+    /// SHA-256 publicado por GitHub para el instalador (hexadecimal en minúsculas).
+    pub asset_sha256: Option<String>,
     pub download_progress: u8,
     pub downloaded_path: Option<String>,
     pub checked_at: Option<u64>,
@@ -42,6 +45,7 @@ impl UpdateState {
             asset_name: None,
             asset_url: None,
             asset_size: 0,
+            asset_sha256: None,
             download_progress: 0,
             downloaded_path: None,
             checked_at: None,
@@ -97,6 +101,11 @@ fn allowed_update_url(raw: &str) -> bool {
         }
     }
     false
+}
+
+fn parse_sha256_digest(raw: &str) -> Option<String> {
+    let hex = raw.strip_prefix("sha256:")?.trim().to_lowercase();
+    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then_some(hex)
 }
 
 fn build_download_client(cur_ver: &str) -> reqwest::Client {
@@ -192,6 +201,7 @@ pub async fn check_for_updates(state_lock: Arc<Mutex<UpdateState>>, client: reqw
                     .filter(|u| allowed_update_url(u))
                     .map(|x| x.to_string());
                 s.asset_size = exe_asset.and_then(|a| a["size"].as_u64()).unwrap_or(0);
+                s.asset_sha256 = exe_asset.and_then(|a| a["digest"].as_str()).and_then(parse_sha256_digest);
                 s.download_progress = 0;
                 s.downloaded_path = None;
                 s.checked_at = Some(now);
@@ -232,9 +242,14 @@ pub async fn check_for_updates(state_lock: Arc<Mutex<UpdateState>>, client: reqw
 }
 
 pub async fn download_update_asset(state_lock: Arc<Mutex<UpdateState>>, _client: reqwest::Client) {
-    let (asset_url, asset_name, asset_size, cur_ver) = {
+    let (asset_url, asset_name, asset_size, expected_sha, cur_ver) = {
         let mut s = state_lock.lock().unwrap();
         if s.status == "downloading" {
+            return;
+        }
+        if s.asset_url.is_some() && s.asset_sha256.is_none() {
+            s.status = "error".to_string();
+            s.error = Some("La publicación no incluye una huella SHA-256; descarga el instalador desde GitHub.".to_string());
             return;
         }
         let Some(url) = s.asset_url.clone().filter(|u| allowed_update_url(u)) else {
@@ -245,7 +260,7 @@ pub async fn download_update_asset(state_lock: Arc<Mutex<UpdateState>>, _client:
         s.download_progress = 0;
         s.error = None;
         s.message = Some(format!("Descargando {name}…"));
-        (url, name, s.asset_size, s.current_version.clone())
+        (url, name, s.asset_size, s.asset_sha256.clone(), s.current_version.clone())
     };
 
     let safe_name: String = PathBuf::from(&asset_name)
@@ -295,6 +310,7 @@ pub async fn download_update_asset(state_lock: Arc<Mutex<UpdateState>>, _client:
     };
 
     let mut received: u64 = 0;
+    let mut hasher = Sha256::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         match chunk {
@@ -306,6 +322,7 @@ pub async fn download_update_asset(state_lock: Arc<Mutex<UpdateState>>, _client:
                     s.error = Some(format!("Error de escritura: {e}"));
                     return;
                 }
+                hasher.update(&bytes);
                 received += bytes.len() as u64;
                 if total > 0 {
                     let pct = ((received * 100) / total).min(99) as u8;
@@ -330,6 +347,15 @@ pub async fn download_update_asset(state_lock: Arc<Mutex<UpdateState>>, _client:
         let mut s = state_lock.lock().unwrap();
         s.status = "error".to_string();
         s.error = Some("Archivo descargado incompleto. Intenta descargar nuevamente.".to_string());
+        return;
+    }
+
+    let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if expected_sha.as_deref() != Some(actual.as_str()) {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        let mut s = state_lock.lock().unwrap();
+        s.status = "error".to_string();
+        s.error = Some("La huella del instalador no coincide con la publicada. Se descartó la descarga.".to_string());
         return;
     }
 
@@ -393,7 +419,15 @@ pub fn install_downloaded_update(state_lock: &Arc<Mutex<UpdateState>>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed_update_url, compare_versions, is_nsis_installer_path};
+    use super::{allowed_update_url, compare_versions, is_nsis_installer_path, parse_sha256_digest};
+
+    #[test]
+    fn accepts_only_sha256_digests() {
+        let ok = format!("sha256:{}", "AB".repeat(32));
+        assert_eq!(parse_sha256_digest(&ok), Some("ab".repeat(32)));
+        assert_eq!(parse_sha256_digest("md5:abcd"), None);
+        assert_eq!(parse_sha256_digest("sha256:zz"), None);
+    }
 
     #[test]
     fn compares_semver_versions() {

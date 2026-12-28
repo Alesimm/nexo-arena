@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { startWindowDrag } from '../bridge/api';
 import { fetchOpggBuild, PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
 import { classifyMatchWorth, clock, csPerMin } from '../core/live';
@@ -17,7 +17,7 @@ import {
 import { OVERLAY_CORNERS, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
 import { useMetaData } from '../data/meta';
-import { focusMainWindow, previewHudOverlay, pushOverlayConfig, refreshDesktopState, resetOverlayPos, setCompactMove, setHudMove, setOverlayMode, useDesktop } from '../desktop';
+import { focusMainWindow, previewHudOverlay, pushOverlayConfig, refreshDesktopState, resetOverlayPos, setCompactMove, setHudMove, setOverlayMode, playAlertSound, useDesktop } from '../desktop';
 import { saveSettings, useApp } from '../store/store';
 import { Avatar, playerName, WinBar } from '../ui/bits';
 import { BlitzBuildBoard } from '../ui/BlitzBuildBoard';
@@ -69,7 +69,8 @@ export function LivePage() {
     setAutoDone(autoKey);
     scoutRiotAccounts(list, app.settings.region)
       .then((res) => setScouts(res.results))
-      .catch(() => null);
+      // Si falla (cliente ocupado o sin red) se vuelve a intentar al cabo de 20 s.
+      .catch(() => window.setTimeout(() => setAutoDone(null), 20_000));
   }, [autoKey, autoDone, view, app.settings.region]);
 
   if (!bridge) {
@@ -354,9 +355,10 @@ function OverlayAugments({ scale, opacity = 1 }: { scale: number; opacity?: numb
   return (
     <div className="ov-aug-strip" style={{ zoom: scale, opacity }}>
       {augs.cards.map((c) => {
-        const extra = c as typeof c & { verdict?: string; performance?: number; score?: number; lowSample?: boolean; estimated?: boolean };
-        const tierTxt = extra.estimated ? `Tier ${extra.tierLabel} · Est.` : `Tier ${extra.tierLabel}`;
-        const verdictTxt = extra.verdict || (extra.score ? `${extra.score} pts` : '');
+        const extra = c as typeof c & { verdict?: string; lowSample?: boolean; estimated?: boolean };
+        const unsure = extra.estimated || extra.lowSample;
+        const tierTxt = unsure ? 'Sin muestra' : `Tier ${extra.tierLabel}`;
+        const verdictTxt = unsure ? '' : (extra.verdict ?? '');
         return (
           <div
             key={`${c.slot}-${c.id}`}
@@ -366,10 +368,7 @@ function OverlayAugments({ scale, opacity = 1 }: { scale: number; opacity?: numb
             {ver && augs.championId && <img src={img.square(ver, augs.championId)} width={18} height={18} alt="" />}
             <span className="ov-aug-copy">
               <b>{tierTxt}</b>
-              <small>
-                {!extra.estimated && extra.performance ? `${extra.performance.toFixed(0)} pts · ` : ''}
-                {verdictTxt || augs.championName || ''}
-              </small>
+              <small>{verdictTxt || augs.championName || ''}</small>
             </span>
             {c.bestPick && <em className="ov-aug-best">MEJOR</em>}
           </div>
@@ -461,7 +460,8 @@ function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; onUpdate:
   const isAram = mapId === 12;
   const role = (focusRow?.p.position ?? 'MID').toUpperCase();
   const isJungle = !isAram && role === 'JUNGLE';
-  const buildKey = champ ? `${champ.id}:${role}:${mapId}` : null;
+  const queueName = bridge?.lcu.queueName ?? null;
+  const buildKey = champ ? `${champ.id}:${role}:${mapId}:${queueName}` : null;
 
   useEffect(() => {
     if (!champ || !buildKey) {
@@ -471,8 +471,9 @@ function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; onUpdate:
       return;
     }
     let alive = true;
-    const modeParam = isAram ? 'ARAM' : 'RANKED';
-    void fetchOpggBuild(champ.id, isAram ? 'ALL' : role || 'MID', modeParam)
+    // Mismos parámetros que el panel de build: una sola descarga y el mismo orden de habilidades.
+    const modeParam = queueName ?? (isAram ? 'ARAM' : 'Solo/Dúo');
+    void fetchOpggBuild(champ.id, focusRow?.p.position ?? 'MID', modeParam, champ.key)
       .then((res) => {
         if (!alive || !res) return;
         if (res.skills) {
@@ -492,7 +493,37 @@ function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; onUpdate:
     return () => {
       alive = false;
     };
-  }, [buildKey, champ, isAram, role]);
+  }, [buildKey, champ, isAram, role, queueName]);
+
+  const isArenaMode = String(view?.live.gameMode ?? '').toUpperCase() === 'CHERRY' || String(bridge?.lcu.queueName ?? '').toUpperCase().includes('ARENA');
+  const objs = view?.live.objectives;
+  const timers = isArenaMode
+    ? []
+    : computeMapTimers({
+        gameTime: view?.live.gameTime ?? 265,
+        mapId,
+        heraldsTaken: !isAram && view ? view.live.teams.blue.heralds + view.live.teams.red.heralds : 0,
+        grubsTaken: !isAram && view ? view.live.teams.blue.grubs + view.live.teams.red.grubs : 0,
+        soulTaken: !isAram && view ? [view.live.teams.blue, view.live.teams.red].some((team) => team.dragons.filter((d) => d !== 'Elder').length >= 4) : false,
+        lastDragonKillAt: objs?.lastDragonKillAt ?? null,
+        lastBaronKillAt: objs?.lastBaronKillAt ?? null,
+      });
+
+  // Aviso sonoro una vez por aparición, 30 s antes de Dragón y del objetivo superior.
+  const warned = useRef(new Set<string>());
+  const soundOn = overlay.objectiveSound === true && Boolean(view) && !isAram;
+  const dueKey = soundOn
+    ? timers
+        .filter((t) => ['dragon', 'grubs', 'herald', 'baron'].includes(t.id) && t.remainingSec > 20 && t.remainingSec <= 30)
+        .map((t) => `${t.id}:${Math.round(((view?.live.gameTime ?? 0) + t.remainingSec) / 10)}`)
+        .join('|')
+    : '';
+  useEffect(() => {
+    const fresh = dueKey.split('|').filter((k) => k && !warned.current.has(k));
+    if (!fresh.length) return;
+    fresh.forEach((k) => warned.current.add(k));
+    void playAlertSound();
+  }, [dueKey]);
 
   const showSkill = overlay.showSkillGlow !== false || isPreview || isMoving;
   const showMinimap = (overlay.showMinimapTimers !== false && overlay.showTimers !== false) || isPreview || isMoving;
@@ -501,7 +532,6 @@ function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; onUpdate:
   const showJungle = !isAram && overlay.showJunglePath !== false && isJungle;
   if (!showSkill && !showMinimap && !showCs && !showBack && !showJungle) return null;
 
-  const isArenaMode = String(view?.live.gameMode ?? '').toUpperCase() === 'CHERRY' || String(bridge?.lcu.queueName ?? '').toUpperCase().includes('ARENA');
   const lolHud = desktop?.lolHud;
   const effectiveFlip = overlay.minimapSide === 'left' || (overlay.minimapSide !== 'right' && Boolean(lolHud?.minimapFlip));
   const geom = computeLolHudGeometry(vp.w, vp.h, {
@@ -524,20 +554,6 @@ function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; onUpdate:
     isPreview || isMoving
       ? { key: 'R' as const, urgentR: true, reason: isMoving ? 'Mover Q/W/E/R' : 'Vista previa · Niv. 6' }
       : computeNextSkillKey(level, skillOrder, skillPriority, abilities, champ?.id);
-
-  const objs = view?.live.objectives;
-  const timers = isArenaMode
-    ? []
-    : computeMapTimers({
-        gameTime,
-        mapId,
-        dragonsTaken: !isAram && view ? view.live.teams.blue.dragons.length + view.live.teams.red.dragons.length : 0,
-        baronsTaken: !isAram && view ? view.live.teams.blue.barons + view.live.teams.red.barons : 0,
-        heraldsTaken: !isAram && view ? view.live.teams.blue.heralds + view.live.teams.red.heralds : 0,
-        lastDragonKillAt: objs?.lastDragonKillAt ?? null,
-        lastBaronKillAt: objs?.lastBaronKillAt ?? null,
-        lastHeraldKillAt: objs?.lastHeraldKillAt ?? null,
-      });
 
   const aramTimer = isAram ? timers[0] : null;
   const dragonTimer = !isAram ? timers.find((t) => t.id === 'dragon') : null;
@@ -668,7 +684,7 @@ function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; onUpdate:
               style={{ left: `${SR_PIT_SPOTS.dragon.x * 100}%`, top: `${SR_PIT_SPOTS.dragon.y * 100}%` }}
             >
               <PinIcon kind="dragon" />
-              <span>{dragonTimer.remainingSec <= 1 ? '✓' : fmtTimer(dragonTimer.remainingSec)}</span>
+              <span>{dragonTimer.remainingSec <= 1 ? 'Listo' : fmtTimer(dragonTimer.remainingSec)}</span>
             </div>
           )}
           {!isAram && baronTimer && (
@@ -677,7 +693,7 @@ function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; onUpdate:
               style={{ left: `${SR_PIT_SPOTS.baron.x * 100}%`, top: `${SR_PIT_SPOTS.baron.y * 100}%` }}
             >
               <PinIcon kind="baron" />
-              <span>{baronTimer.remainingSec <= 1 ? '✓' : fmtTimer(baronTimer.remainingSec)}</span>
+              <span>{baronTimer.remainingSec <= 1 ? 'Listo' : fmtTimer(baronTimer.remainingSec)}</span>
             </div>
           )}
           {!isAram &&
@@ -747,7 +763,11 @@ function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; onUpdate:
             )}
             {nextBuy ? (
               <span className={cx('ov-rift-pill buy', nextBuy.ready && 'ready')} title={`${nextBuy.name} (${nextBuy.cost}g)`}>
-                {nextBuy.ready ? `✓ ${shortItemName(nextBuy.name)}` : `${nextBuy.remaining}g → ${shortItemName(nextBuy.name)}`}
+                {champs && <img src={img.item(champs.version, nextBuy.id)} width={22} height={22} alt="" />}
+                <span>
+                  <strong>{shortItemName(nextBuy.name)}</strong>
+                  <small>{nextBuy.ready ? 'Ya puedes comprarlo' : `Faltan ${nextBuy.remaining} de oro`}</small>
+                </span>
               </span>
             ) : (
               (isPreview || isMoving) && (
@@ -955,10 +975,6 @@ export function OverlayPage({ mode }: { mode: string }) {
             </Btn>
           </div>
           <div className="row gap wrap center-y">
-            <label className="row gap-s center-y" style={{ fontSize: 12 }}>
-              <span className="muted">Opacidad {Math.round(overlay.opacity * 100)}%</span>
-              <input type="range" min={0.4} max={1} step={0.05} value={overlay.opacity} onChange={(e) => updateOverlay({ opacity: Number(e.target.value) })} style={{ width: 90 }} />
-            </label>
             <Btn small kind={overlay.showGold ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showGold: !overlay.showGold })}>
               Oro: {overlay.showGold ? 'Sí' : 'No'}
             </Btn>
@@ -977,11 +993,8 @@ export function OverlayPage({ mode }: { mode: string }) {
             <Btn small kind={overlay.showJunglePath !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showJunglePath: overlay.showJunglePath === false })}>
               Jungla: {overlay.showJunglePath !== false ? 'Sí' : 'No'}
             </Btn>
-            <Btn small kind={overlay.showSkillHint !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showSkillHint: overlay.showSkillHint === false })}>
-              Habilidad: {overlay.showSkillHint !== false ? 'Sí' : 'No'}
-            </Btn>
-            <Btn small kind={overlay.showSkillGlow !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showSkillGlow: overlay.showSkillGlow === false })}>
-              Brillo Q/W/E/R: {overlay.showSkillGlow !== false ? 'Sí' : 'No'}
+            <Btn small kind={overlay.showSkillGlow !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showSkillGlow: overlay.showSkillGlow === false, showSkillHint: overlay.showSkillGlow === false })}>
+              Sugerencia Q/W/E/R: {overlay.showSkillGlow !== false ? 'Sí' : 'No'}
             </Btn>
             <Btn small kind={overlay.showMinimapTimers !== false ? 'primary' : 'ghost'} onClick={() => updateOverlay({ showMinimapTimers: overlay.showMinimapTimers === false })}>
               Minimapa: {overlay.showMinimapTimers !== false ? 'Sí' : 'No'}

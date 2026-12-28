@@ -87,6 +87,14 @@ export interface ChampState {
 
 let shared: ChampState = { data: null, error: null };
 
+// La app vive días en la bandeja: cada 3 h se olvida la caché para recoger un parche nuevo.
+if (typeof window !== 'undefined') {
+  window.setInterval(() => {
+    cache.clear();
+    shared = { data: null, error: null };
+  }, 3 * 3_600_000);
+}
+
 export function useChampions(): ChampState {
   const [st, setSt] = useState<ChampState>(shared);
   useEffect(() => {

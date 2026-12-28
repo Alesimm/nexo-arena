@@ -8,7 +8,9 @@ import { LivePage, OverlayPage } from './pages/Live';
 import { saveSettings, useApp } from './store/store';
 import { applyTheme } from './theme';
 import { useRoom } from './net/p2pRoom';
+import { AutoImport } from './ui/AutoImport';
 import { ChampDatalist } from './ui/bits';
+import { CommandPalette } from './ui/CommandPalette';
 import { ConfirmHost, cx, navigate, useRoute } from './ui/kit';
 import { SplashScreen } from './ui/SplashScreen';
 import { UpdateBanner } from './ui/UpdateBanner';
@@ -27,6 +29,7 @@ const PlayerProfilePage = lazy(() => import('./pages/Players').then((m) => ({ de
 const RoulettesPage = lazy(() => import('./pages/Roulettes').then((m) => ({ default: m.RoulettesPage })));
 const RoomPage = lazy(() => import('./pages/Room').then((m) => ({ default: m.RoomPage })));
 const TrackerPage = lazy(() => import('./pages/Tracker').then((m) => ({ default: m.TrackerPage })));
+const AnalysisPage = lazy(() => import('./pages/Analysis').then((m) => ({ default: m.AnalysisPage })));
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })));
 
 const icon = (d: ReactNode) => (
@@ -38,6 +41,7 @@ const icon = (d: ReactNode) => (
 const COMPANION_NAV: { path: string; label: string; icon: ReactNode }[] = [
   { path: '', label: 'Inicio', icon: icon(<path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z" />) },
   { path: 'vivo', label: 'En vivo', icon: icon(<path d="M3 12h4l3-8 4 16 3-8h4" />) },
+  { path: 'analisis', label: 'Análisis', icon: icon(<path d="M4 19h16M7 16v-5m5 5V6m5 10v-8" />) },
   { path: 'tracker', label: 'Tracker', icon: icon(<path d="M4 17l5-5 4 4 7-8M20 8h-5M20 8v5" />) },
   { path: 'builds', label: 'Builds', icon: icon(<path d="M12 2l2.6 6.2 6.4.6-4.8 4.2 1.4 6.4L12 16l-5.6 3.4 1.4-6.4L3 8.8l6.4-.6z" />) },
   { path: 'perfil', label: 'Mi perfil', icon: icon(<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 9c0-3.5 3.1-6 7-6s7 2.5 7 6" />) },
@@ -53,7 +57,7 @@ const ARENA_NAV: { path: string; label: string; icon: ReactNode }[] = [
   { path: 'ruletas', label: 'Ruletas', icon: icon(<path d="M12 3v18m9-9H3m15.4-6.4L5.6 18.4m12.8 0L5.6 5.6M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z" />) },
 ];
 
-const COMPANION_ROUTES = new Set(['vivo', 'tracker', 'builds', 'perfil']);
+const COMPANION_ROUTES = new Set(['vivo', 'analisis', 'tracker', 'builds', 'perfil']);
 const ARENA_ROUTES = new Set(['partida', 'torneos', 'salas', 'jugadores', 'clasificacion', 'ruletas']);
 
 function page(route: string[]): ReactNode {
@@ -65,6 +69,8 @@ function page(route: string[]): ReactNode {
       return <BuildsPage />;
     case 'perfil':
       return <MyProfilePage />;
+    case 'analisis':
+      return <AnalysisPage />;
     case 'tracker':
       return <TrackerPage />;
     case 'partida':
@@ -211,6 +217,14 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
     wasInCs.current = inChampSelect;
   }, [inGame, inChampSelect, autoOpenLive]);
 
+  // Al llegar el resultado de una partida recién jugada se ofrece su análisis.
+  const resultId = bridge?.result?.gameId ?? null;
+  const wasResult = useRef(resultId);
+  useEffect(() => {
+    if (resultId && resultId !== wasResult.current && autoOpenLive && appMode === 'companion' && current === 'vivo') navigate('analisis');
+    wasResult.current = resultId;
+  }, [resultId, autoOpenLive, appMode, current]);
+
   // Sincroniza el icono maximizar/restaurar al redimensionar la ventana sin marco.
   useEffect(() => {
     if (!hasDesktop) return;
@@ -292,6 +306,9 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
           ))}
         </nav>
         <div className="topbar-right">
+          <button type="button" className="search-hint" title="Búsqueda rápida" onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))}>
+            Ctrl K
+          </button>
           {desktop && (
             <button
               type="button"
@@ -348,6 +365,8 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
         <footer className="foot">{LEGAL_API_SHORT}</footer>
       </main>
       <ChampDatalist />
+      <CommandPalette />
+      <AutoImport />
       <ConfirmHost />
       <UpdateBanner />
       {zoomToast != null && (

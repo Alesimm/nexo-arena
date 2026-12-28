@@ -101,6 +101,22 @@ fn set_autostart(enabled: bool) -> bool {
     }
 }
 
+/// Compara Riot IDs tolerando que una de las dos fuentes omita la etiqueta `#TAG`.
+fn same_player(a: &str, b: &str) -> bool {
+    let base = |s: &str| s.split('#').next().unwrap_or("").trim().to_lowercase();
+    !a.is_empty() && (a.eq_ignore_ascii_case(b) || ((!a.contains('#') || !b.contains('#')) && base(a) == base(b)))
+}
+
+/// Aviso sonoro del sistema (no necesita archivos ni gesto del usuario en el WebView).
+fn play_alert_sound() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+        use windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK;
+        let _ = MessageBeep(MB_ICONASTERISK);
+    }
+}
+
 fn resolve_user_data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -133,8 +149,6 @@ fn desktop_state_json(app: &AppHandle, ctx: &AppCtx) -> Value {
         "hudMoving": ov.hud_moving,
         "lolHud": lol_hud,
         "updates": *up,
-        "hotkeyOk": ov.config.enabled,
-        "shortcutOk": true,
         "win32Hook": cfg!(windows),
         "lolFocused": ov.lol_focused,
         "autostart": ctx.autostart.load(Ordering::Relaxed),
@@ -320,6 +334,11 @@ async fn api_request(
             }
         }
         return Ok(ApiResponse { status: 400, body: json!({ "error": "URL no permitida." }) });
+    }
+
+    if pathname == "/desktop/sound" {
+        play_alert_sound();
+        return Ok(ApiResponse { status: 200, body: json!({ "ok": true }) });
     }
 
     if pathname == "/desktop/overlay/config" {
@@ -519,9 +538,17 @@ fn main() {
     let user_dir = resolve_user_data_dir();
     let backup_file = user_dir.join("app-state.json");
     let bridge = BridgeEngine::new(user_dir.clone());
-    let overlay = Arc::new(Mutex::new(OverlayState::default()));
+    let overlay_file = resolve_user_data_dir().join("overlay.json");
+    let mut overlay_state = OverlayState::default();
+    if let Some(saved) = std::fs::read_to_string(&overlay_file).ok().and_then(|raw| serde_json::from_str(&raw).ok()) {
+        overlay_state.restore(saved);
+    }
+    let overlay = Arc::new(Mutex::new(overlay_state));
     let updates = Arc::new(Mutex::new(UpdateState::new(env!("CARGO_PKG_VERSION").to_string())));
-    let hotkey_sync = Arc::new(Mutex::new((false, "Control+Shift+Space".to_string())));
+    let hotkey_sync = {
+        let ov = overlay.lock().unwrap();
+        Arc::new(Mutex::new((ov.config.enabled, ov.config.hotkey.clone())))
+    };
     let stop_flag = Arc::new(AtomicBool::new(false));
     let autostart = Arc::new(AtomicBool::new(query_autostart()));
 
@@ -704,17 +731,25 @@ fn main() {
             // Vigilante de estado de partida y aumentos (cada 1.5 s)
             let ah_poll = ah.clone();
             tauri::async_runtime::spawn(async move {
+                let overlay_file = resolve_user_data_dir().join("overlay.json");
+                let mut last_saved = String::new();
                 loop {
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                     let ctx = ah_poll.state::<AppCtx>();
                     if ctx.stop_flag.load(Ordering::Relaxed) {
                         break;
                     }
+                    let saved = ctx.overlay.lock().unwrap().to_saved();
+                    if let Ok(text) = serde_json::to_string(&saved) {
+                        if text != last_saved && std::fs::write(&overlay_file, &text).is_ok() {
+                            last_saved = text;
+                        }
+                    }
                     let snap = ctx.bridge.snapshot();
                     let now_live = snap["live"].is_object() && !snap["demo"].as_bool().unwrap_or(false);
                     let gm = snap["live"]["gameMode"].as_str().unwrap_or("").to_uppercase();
                     let qn = snap["lcu"]["queueName"].as_str().unwrap_or("").to_uppercase();
-                    let aug_mode = now_live && (gm == "KIWI" || gm == "CHERRY" || gm == "ARAM" || qn.contains("CAOS") || qn.contains("ARENA") || qn.contains("ARAM"));
+                    let aug_mode = now_live && (gm == "KIWI" || gm == "CHERRY" || qn.contains("CAOS") || qn.contains("ARENA"));
 
                     let (need_aug_champ, snap_aug_hide): (Option<(String, String, String)>, Option<overlay::OverlaySnapshot>) = {
                         let mut ov = ctx.overlay.lock().unwrap();
@@ -724,8 +759,7 @@ fn main() {
                             let ps = snap["live"]["players"].as_array();
                             let me_player = ps.and_then(|arr| {
                                 arr.iter()
-                                    .find(|p| !me_id.is_empty() && p["riotId"].as_str() == Some(me_id))
-                                    .or_else(|| arr.first())
+                                    .find(|p| !me_id.is_empty() && same_player(p["riotId"].as_str().unwrap_or(""), me_id))
                             });
                             if let Some(mp) = me_player {
                                 let cname = mp["championName"].as_str().unwrap_or("").to_string();
@@ -761,13 +795,23 @@ fn main() {
                         let br = ctx.bridge.clone();
                         let ah_aug = ah_poll.clone();
                         tauri::async_runtime::spawn(async move {
-                            if let Some((champ, augs)) = br.get_augments_for_champion(&cname, &craw).await {
+                            // Reintenta con espera creciente: un fallo puntual de red no deja la partida sin aumentos.
+                            for wait_s in [0u64, 5, 15, 45] {
+                                tokio::time::sleep(std::time::Duration::from_secs(wait_s)).await;
                                 let ctx = ah_aug.state::<AppCtx>();
+                                if ctx.overlay.lock().unwrap().live_aug_raw.as_deref() != Some(raw_key.as_str()) {
+                                    return;
+                                }
+                                let Some((champ, augs)) = br.get_augments_for_champion(&cname, &craw).await else { continue };
+                                if augs.is_empty() {
+                                    continue;
+                                }
                                 let mut ov = ctx.overlay.lock().unwrap();
                                 if ov.live_aug_raw.as_deref() == Some(raw_key.as_str()) {
                                     ov.live_aug_champ = Some(champ);
                                     ov.live_augments = augs;
                                 }
+                                return;
                             }
                         });
                     }
@@ -777,7 +821,6 @@ fn main() {
                         if now_live != ov.in_game {
                             ov.in_game = now_live;
                             if !now_live {
-                                ov.lol_rect = None;
                                 Some(ov.apply_mode_state("hidden"))
                             } else if ov.mode != "panel" {
                                 Some(ov.apply_mode_state("auto"))

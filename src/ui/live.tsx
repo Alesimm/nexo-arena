@@ -1,13 +1,14 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { recentTags } from '../core/playerTags';
+import { useMemo, type ReactNode } from 'react';
 import { matchPlayer, useBridge, type BridgeState, type ChampSelectState, type LiveGame, type LivePlayer, type RiotAccountScout, type TeamTotals } from '../bridge/client';
-import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, recommendMetaChampions, teamComposition } from '../core/builds';
+import { recommendMetaChampions, teamComposition } from '../core/builds';
 import { clock, csPerMin, fmtGold, goldLead, killShare, LANE_ROLE, lanePairs, winChance, type LanePair } from '../core/live';
 import { scoutPlayer, type ScoutTag } from '../core/scouting';
 import { detectMapId } from '../core/timers';
 import { computeStats } from '../core/stats';
 import type { Player } from '../core/types';
 import { champFromLive, img, useChampions, type Champ } from '../data/ddragon';
-import { RUNE_ICON, SPELL_BY_KEY, useMetaData } from '../data/meta';
+import { useMetaData } from '../data/meta';
 import { useApp } from '../store/store';
 import { playerName } from './bits';
 import { cx, pct, RoleIcon } from './kit';
@@ -572,7 +573,9 @@ export function ChampSelectBoard({ cs, dense, scouts }: { cs: ChampSelectState; 
     const champ = m.championKey && champs ? champs.byKey[m.championKey] : undefined;
     const pStats = player ? stats.get(player.id) : undefined;
     const role = m.position ? (LANE_ROLE[m.position] ?? m.position) : null;
-    const tags = scoutPlayer(player, pStats, champ?.id, role);
+    const recent = m.riotId ? scouts?.[m.riotId.toLowerCase()]?.recent : undefined;
+    const history = recentTags(recent, champ?.key).map((t) => ({ label: t.label, title: t.title, tone: t.tone === 'bad' ? ('warn' as const) : t.tone === 'warn' ? ('warn' as const) : t.tone }));
+    const tags = [...history, ...scoutPlayer(player, pStats, champ?.id, role)].slice(0, 4);
     const isMe = cs.localCellId != null && m.cellId === cs.localCellId;
     return (
       <div className={cx('lb-cell', side, isMe && 'me', !m.completed && champ && 'cs-hover')}>
@@ -585,7 +588,7 @@ export function ChampSelectBoard({ cs, dense, scouts }: { cs: ChampSelectState; 
         </span>
         <span className="lb-who">
           <strong>
-            {player ? playerName(player) : m.riotId ? m.riotId.split('#')[0] : side === 'blue' ? 'Aliado' : 'Rival'}
+            {player ? playerName(player) : m.riotId ? m.riotId.split('#')[0] : m.hidden ? 'Nombre oculto' : side === 'blue' ? 'Aliado' : 'Rival'}
             {isMe && <em>tú</em>}
           </strong>
           <small>
@@ -668,201 +671,5 @@ export function ChampSelectBoard({ cs, dense, scouts }: { cs: ChampSelectState; 
         </div>
       )}
     </section>
-  );
-}
-
-/** Asistente estilo Blitz/Porofessor: múltiples builds, counters, runas oficiales, CS objetivo y balance AD/AP. */
-export function BuildAssistant({
-  champ,
-  enemyChamps,
-  allyChamps,
-  laneOpponent,
-  mapId = 11,
-  position,
-  gameTime,
-  currentCs,
-}: {
-  champ: Champ;
-  enemyChamps: Champ[];
-  allyChamps: Champ[];
-  laneOpponent?: Champ;
-  mapId?: number;
-  position?: string | null;
-  gameTime?: number;
-  currentCs?: number;
-}) {
-  const { data: champs } = useChampions();
-  const { data: meta, error } = useMetaData(champs?.version ?? null);
-  const [variantId, setVariantId] = useState<string>('meta');
-  const version = champs?.version ?? null;
-  const variants = useMemo(() => (meta ? recommendBuildVariants(champ, meta.items, enemyChamps, mapId, laneOpponent) : []), [champ, meta, enemyChamps, mapId, laneOpponent]);
-  const activeVariant = variants.find((v) => v.id === variantId) ?? variants[0] ?? null;
-  const plan = activeVariant?.plan ?? null;
-  const tips = useMemo(() => analyzeMatchup(champ, laneOpponent, enemyChamps, mapId), [champ, laneOpponent, enemyChamps, mapId]);
-  const runeRec = useMemo(() => (meta ? pickRuneRecommendation(meta.recsByChampKey[champ.key], mapId, position) : null), [meta, champ.key, mapId, position]);
-  const myComp = useMemo(() => teamComposition(allyChamps), [allyChamps]);
-  const enemyComp = useMemo(() => teamComposition(enemyChamps), [enemyChamps]);
-  const csGoal = gameTime != null && mapId === 11 ? csBenchmark(position, gameTime, currentCs) : null;
-
-  if (!meta || !plan || !version) {
-    return <p className="muted">{error ? `No se pudieron cargar los datos de meta (${error}).` : 'Cargando objetos y runas del parche actual…'}</p>;
-  }
-
-  const primaryStyle = runeRec ? meta.stylesById[runeRec.primaryPerkStyleId] : null;
-  const secondaryStyle = runeRec ? meta.stylesById[runeRec.secondaryPerkStyleId] : null;
-  const keystone = runeRec ? meta.runesById[runeRec.perkIds[0]] : null;
-  const otherRunes = runeRec ? runeRec.perkIds.slice(1, 6).map((id) => meta.runesById[id]).filter(Boolean) : [];
-  const spells = runeRec ? runeRec.summonerSpellIds.map((id) => SPELL_BY_KEY[id]).filter(Boolean) : [];
-
-  return (
-    <div className="assist-grid">
-      <div className="assist-card">
-        <div className="assist-head">
-          <img src={img.square(version, champ.id)} width={36} height={36} alt={champ.name} />
-          <div>
-            <strong>
-              {champ.name} · {plan.archetype}
-            </strong>
-            <small className="muted">
-              Parche {version} · {mapId === 12 ? 'ARAM' : 'Grieta del Invocador'}
-              {activeVariant ? ` · ${activeVariant.subtitle}` : ''}
-            </small>
-          </div>
-        </div>
-
-        <div className="segmented">
-          {variants.map((v) => (
-            <button key={v.id} type="button" className={cx(v.id === activeVariant?.id && 'on')} onClick={() => setVariantId(v.id)}>
-              {v.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="assist-block">
-          <span className="field-label">Objetos recomendados (Botas + Core)</span>
-          <div className="assist-items">
-            {plan.boots && (
-              <div className="assist-item" title={plan.boots.reason}>
-                <img src={img.item(version, plan.boots.item.id)} width={34} height={34} alt={plan.boots.item.name} />
-                <span>
-                  <strong>{plan.boots.item.name}</strong>
-                  <small>
-                    {plan.boots.item.gold} oro · {plan.boots.reason}
-                  </small>
-                </span>
-              </div>
-            )}
-            {plan.core.map(({ item, reason }) => (
-              <div key={item.id} className="assist-item" title={reason}>
-                <img src={img.item(version, item.id)} width={34} height={34} alt={item.name} />
-                <span>
-                  <strong>{item.name}</strong>
-                  <small>
-                    {item.gold} oro · {reason}
-                  </small>
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {plan.situational.length > 0 && (
-          <div className="assist-block">
-            <span className="field-label">Situacionales según el equipo rival</span>
-            <div className="assist-items">
-              {plan.situational.map(({ item, reason }) => (
-                <div key={item.id} className="assist-item">
-                  <img src={img.item(version, item.id)} width={32} height={32} alt={item.name} />
-                  <span>
-                    <strong>{item.name}</strong>
-                    <small>{reason}</small>
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="assist-card">
-        {tips.length > 0 && (
-          <div className="assist-block">
-            <span className="field-label">Counters y lectura de la partida</span>
-            <ul className="assist-tips">
-              {tips.map((t) => (
-                <li key={t.label}>
-                  <span className={cx('scout-tag', t.tone)}>{t.label}</span>
-                  <small className="muted">{t.detail}</small>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {runeRec && (
-          <div className="assist-block">
-            <span className="field-label">Runas y hechizos meta oficiales (Riot)</span>
-            <div className="row gap wrap center-y">
-              {keystone && (
-                <span className="meta-pill">
-                  <img src={RUNE_ICON(keystone.icon)} width={26} height={26} alt={keystone.name} />
-                  <strong>{keystone.name}</strong>
-                  {primaryStyle && <small>{primaryStyle.name}</small>}
-                </span>
-              )}
-              {secondaryStyle && (
-                <span className="meta-pill">
-                  <img src={RUNE_ICON(secondaryStyle.icon)} width={20} height={20} alt={secondaryStyle.name} />
-                  <small>Secundaria: {secondaryStyle.name}</small>
-                </span>
-              )}
-              {spells.map((sp) => (
-                <span key={sp.id} className="meta-pill">
-                  <img src={img.spell(version, sp.id)} width={22} height={22} alt={sp.name} />
-                  <small>{sp.name}</small>
-                </span>
-              ))}
-            </div>
-            {otherRunes.length > 0 && (
-              <div className="row gap-s wrap">
-                {otherRunes.map((r) => (
-                  <span key={r.id} className="scout-tag info" title={r.name}>
-                    {r.name}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {csGoal && (
-          <div className="assist-block">
-            <span className="field-label">Meta de súbditos (CS/min)</span>
-            <p className="muted">
-              Tu ritmo: <strong>{csGoal.current.toFixed(1)}/min</strong> · Objetivo del rol: <strong>{csGoal.target.toFixed(1)}/min</strong>{' '}
-              <span className={cx('scout-tag', csGoal.status === 'ahead' ? 'good' : csGoal.status === 'behind' ? 'warn' : 'info')}>
-                {csGoal.diff >= 0 ? `+${csGoal.diff.toFixed(1)}` : csGoal.diff.toFixed(1)}/min
-              </span>
-            </p>
-          </div>
-        )}
-
-        {(allyChamps.length > 0 || enemyChamps.length > 0) && (
-          <div className="assist-block">
-            <span className="field-label">Balance de daño (AD vs AP)</span>
-            {allyChamps.length > 0 && (
-              <p className="muted">
-                <strong>Tu equipo:</strong> {myComp.label} ({myComp.adPct}% AD · {myComp.apPct}% AP)
-              </p>
-            )}
-            {enemyChamps.length > 0 && (
-              <p className="muted">
-                <strong>Rivales:</strong> {enemyComp.label} ({enemyComp.adPct}% AD · {enemyComp.apPct}% AP · {enemyComp.tankCount} tanque{enemyComp.tankCount === 1 ? '' : 's'})
-              </p>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
   );
 }

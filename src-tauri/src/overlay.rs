@@ -7,7 +7,7 @@ use tauri::{
 };
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct OverlayConfig {
     pub enabled: bool,
     pub augment_overlay: bool,
@@ -94,6 +94,32 @@ impl Default for OverlayState {
             live_aug_champ: None,
             live_augments: vec![],
             config: OverlayConfig::default(),
+        }
+    }
+}
+
+/// Lo que sobrevive a un reinicio: ajustes del overlay y posiciones de sus ventanas.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavedOverlay {
+    pub compact_pos: Option<(i32, i32)>,
+    pub panel_pos: Option<(i32, i32)>,
+    pub panel_size: Option<(u32, u32)>,
+    pub config: Option<OverlayConfig>,
+}
+
+impl OverlayState {
+    pub fn to_saved(&self) -> SavedOverlay {
+        SavedOverlay { compact_pos: self.compact_pos, panel_pos: self.panel_pos, panel_size: self.panel_size, config: Some(self.config.clone()) }
+    }
+
+    pub fn restore(&mut self, saved: SavedOverlay) {
+        self.compact_pos = saved.compact_pos;
+        self.panel_pos = saved.panel_pos;
+        self.panel_size = saved.panel_size;
+        if let Some(mut config) = saved.config {
+            config.opacity = 1.0;
+            self.config = config;
         }
     }
 }

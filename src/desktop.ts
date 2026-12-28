@@ -65,10 +65,6 @@ export interface DesktopState {
   } | null;
   /** Estado del comprobador de actualizaciones en GitHub Releases. */
   updates?: UpdateState | null;
-  /** true si el atajo está activo (por Electron o por respaldo Win32). */
-  hotkeyOk: boolean;
-  /** true si Electron registró el acelerador sin conflicto con otros programas. */
-  shortcutOk?: boolean;
   /** true si el vigilante de respaldo Win32 está activo (funciona incluso dentro de LoL). */
   win32Hook?: boolean;
   /** true si League of Legends está en primer plano ahora mismo. */
@@ -119,6 +115,7 @@ export const pushTrayConfig = (closeToTray: boolean) => call('tray/config', { cl
 export const setAutostart = (enabled: boolean) => call('autostart', { enabled }).then(set);
 export const openExternalUrl = (url: string) => call('open-url', { url });
 export const quitApp = () => call('quit', {});
+export const playAlertSound = () => call('sound', {});
 export const setOverlayMode = (mode: OverlayMode | 'auto') => call('overlay/mode', { mode }).then(set);
 export const setCompactMove = (on: boolean) => call('overlay/move-compact', { on }).then(set);
 export const resetOverlayPos = () => call('overlay/reset-pos', {}).then(set);

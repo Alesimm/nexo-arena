@@ -1,3 +1,4 @@
+import { defaultAutoImport } from '../core/autoImport';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   clearAllCaches,
@@ -242,6 +243,7 @@ function General() {
 // ───────── 2. Overlay y HUD ─────────
 
 function Overlay() {
+  const auto = useApp().settings.autoImport ?? defaultAutoImport();
   const { settings } = useApp();
   const desktop = useDesktop();
   const bridge = useBridge();
@@ -299,6 +301,32 @@ function Overlay() {
         </div>
       )}
 
+      <Group title="Al fijar campeón" hint="Se envía al cliente de LoL en cuanto confirmas tu pick. Desactivado hasta que lo actives.">
+        <div className="set-switches-grid">
+          {(
+            [
+              ['runes', 'Importar runas'],
+              ['items', 'Importar objetos'],
+              ['spells', 'Importar hechizos'],
+            ] as const
+          ).map(([key, label]) => (
+            <div key={key} className="set-switch-cell">
+              <Switch label={label} checked={auto[key]} onChange={(v) => saveSettings({ autoImport: { ...auto, [key]: v } })} />
+            </div>
+          ))}
+        </div>
+        <Field label="Tecla de Destello" group>
+          <Segmented
+            value={auto.flashKey}
+            onChange={(flashKey) => saveSettings({ autoImport: { ...auto, flashKey } })}
+            options={[
+              { value: 'D', label: 'D' },
+              { value: 'F', label: 'F' },
+            ]}
+          />
+        </Field>
+      </Group>
+
       <Group title="Control en partida" hint="Requiere League of Legends en modo ventana Sin bordes. Siempre con opacidad 100 %.">
         <Switch
           label="Activar overlay sobre League of Legends"
@@ -309,18 +337,15 @@ function Overlay() {
         <Field
           label="Atajo para abrir y cerrar el panel 5v5"
           hint={
-            desktop && o.enabled && !desktop.hotkeyOk
-              ? 'Otro programa usa este atajo: prueba F9 o F8.'
-              : desktop?.win32Hook
-                ? 'Respaldo nativo Win32 activo dentro del juego.'
-                : 'Disponible con League of Legends en primer plano.'
+            desktop?.win32Hook
+              ? 'Respaldo nativo Win32 activo dentro del juego.'
+              : 'Disponible con League of Legends en primer plano.'
           }
         >
           <select
             value={o.hotkey}
             onChange={(e) => set({ hotkey: e.target.value })}
             disabled={!o.enabled}
-            aria-invalid={Boolean(desktop && o.enabled && !desktop.hotkeyOk)}
           >
             {OVERLAY_HOTKEYS.map((h) => (
               <option key={h} value={h}>
@@ -421,6 +446,9 @@ function Overlay() {
               checked={o.showJunglePath !== false}
               onChange={(showJunglePath) => set({ showJunglePath })}
             />
+          </div>
+          <div className="set-switch-cell">
+            <Switch label="Sonido 30 s antes de Dragón y Barón" checked={o.objectiveSound === true} onChange={(objectiveSound) => set({ objectiveSound })} />
           </div>
           <div className="set-switch-cell">
             <Switch label="Oro en barra superior" checked={o.showGold} onChange={(showGold) => set({ showGold })} />

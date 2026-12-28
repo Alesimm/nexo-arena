@@ -7,19 +7,18 @@ import {
   computeMapTimers,
   computeNextBuyTarget,
   computeNextSkillKey,
-  computeSkillHint,
   detectMapId,
   fmtTimer,
   nextCannonWaveSec,
 } from '../src/core/timers';
 
 describe('timers y guía táctica del overlay', () => {
-  it('calcula timers públicos en Grieta (Escurridizo, Dragón, Larvas, Heraldo, Atakhan, Barón)', () => {
-    const t = computeMapTimers({ gameTime: 180, mapId: 11 });
+  it('calcula timers públicos en Grieta (Escurridizo, Dragón, Larvas, Heraldo, Barón)', () => {
+    const t = computeMapTimers({ gameTime: 145, mapId: 11 });
     expect(t.find((x) => x.id === 'scuttle')?.remainingSec).toBe(30);
     expect(t.find((x) => x.id === 'scuttle')?.status).toBe('soon');
-    expect(t.find((x) => x.id === 'dragon')?.remainingSec).toBe(120);
-    expect(t.find((x) => x.id === 'baron')?.remainingSec).toBe(1320);
+    expect(t.find((x) => x.id === 'dragon')?.remainingSec).toBe(155);
+    expect(t.find((x) => x.id === 'grubs')?.remainingSec).toBe(335);
   });
 
   it('calcula exactamente la cura de ARAM (primera 2:00, luego cada 1:30)', () => {
@@ -36,8 +35,9 @@ describe('timers y guía táctica del overlay', () => {
 
   it('calcula consejo de back y oleada de cañón en Grieta y reset en ARAM', () => {
     expect(fmtTimer(125)).toBe('2:05');
-    expect(nextCannonWaveSec(100)).toBe(25);
-    expect(nextCannonWaveSec(125)).toBe(0);
+    expect(nextCannonWaveSec(60)).toBe(30);
+    expect(nextCannonWaveSec(180)).toBe(0);
+    expect(nextCannonWaveSec(900)).toBeNull();
 
     const stay = computeBackAdvice({ gameTime: 220, gold: 600, mapId: 11, role: 'MID' });
     expect(stay.tone).toBe('info');
@@ -55,10 +55,7 @@ describe('timers y guía táctica del overlay', () => {
   it('sugiere ruta de jungla según arquetipo y prioridad de R en niveles 6/11/16', () => {
     expect(computeJunglePath(['Assassin']).title).toContain('agresiva');
     expect(computeJunglePath(['Tank']).title).toContain('seguro');
-    expect(computeJunglePath(['Fighter']).steps).toContain('Escurridizo 3:30');
-
-    expect(computeSkillHint(6, ['Q', 'W', 'E']).urgentR).toBe(true);
-    expect(computeSkillHint(4, ['Q', 'W', 'E']).headline).toContain('Q');
+    expect(computeJunglePath(['Fighter']).steps).toContain('Escurridizo 2:55');
 
     expect(computeNextSkillKey(6, ['Q', 'W', 'E', 'Q', 'Q', 'W'])?.key).toBe('R');
     expect(computeNextSkillKey(6, ['Q', 'W', 'E', 'Q', 'Q', 'W'])?.urgentR).toBe(true);
@@ -88,12 +85,9 @@ describe('timers y guía táctica del overlay', () => {
       gameTime: 600,
       mapId: 11,
       dragonsTaken: 1,
-      baronsTaken: 1,
       lastDragonKillAt: 420,
-      lastBaronKillAt: 500,
     });
     expect(evTimers.find((x) => x.id === 'dragon')?.remainingSec).toBe(120); // 420 + 300 - 600
-    expect(evTimers.find((x) => x.id === 'baron')?.remainingSec).toBe(260); // 500 + 360 - 600
 
     const inhibs = computeInhibTimers(500, [
       { structure: 'Inhib_T200_L1', team: 200, lane: 'MID', killedAt: 350 },
@@ -122,5 +116,33 @@ describe('timers y guía táctica del overlay', () => {
     expect(geom.minimap.inner.left).toBeGreaterThan(geom.minimap.left);
     expect(geom.minimap.inner.top).toBeGreaterThan(geom.minimap.top);
     expect(geom.minimap.inner.size).toBeLessThan(geom.minimap.size);
+  });
+
+  it('muestra un solo objetivo superior y pasa de Larvas a Heraldo y Barón', () => {
+    const pit = (gameTime: number, extra = {}) =>
+      computeMapTimers({ gameTime, mapId: 11, ...extra }).filter((x) => ['grubs', 'herald', 'baron'].includes(x.id));
+    expect(pit(300).map((x) => x.id)).toEqual(['grubs']);
+    expect(pit(600, { grubsTaken: 3 }).map((x) => x.id)).toEqual(['herald']);
+    expect(pit(900).map((x) => x.id)).toEqual(['herald']);
+    expect(pit(960, { heraldsTaken: 1 })[0]).toMatchObject({ id: 'baron', remainingSec: 240 });
+    expect(pit(1190).map((x) => x.id)).toEqual(['baron']);
+    expect(pit(1400, { lastBaronKillAt: 1300 })[0].remainingSec).toBe(260);
+  });
+
+  it('usa el tiempo del Dragón Ancestral cuando ya hay alma', () => {
+    const t = computeMapTimers({ gameTime: 1900, mapId: 11, lastDragonKillAt: 1800, soulTaken: true });
+    expect(t.find((x) => x.id === 'dragon')).toMatchObject({ label: 'Dragón Ancestral', remainingSec: 260 });
+  });
+
+  it('descuenta los componentes propios y reconoce mejoras ya compradas', () => {
+    const items = {
+      1: { id: 1, name: 'Componente', gold: 400 },
+      2: { id: 2, name: 'Intermedio', gold: 1300, from: ['1', '1'] },
+      3: { id: 3, name: 'Objeto final', gold: 3000, from: ['2'] },
+      4: { id: 4, name: 'Mejora', gold: 3500, from: ['3'] },
+    };
+    expect(computeNextBuyTarget(0, [3], [1], items)?.cost).toBe(2600);
+    expect(computeNextBuyTarget(1700, [3], [2], items)).toMatchObject({ cost: 1700, ready: true });
+    expect(computeNextBuyTarget(0, [3], [4], items)).toBeNull();
   });
 });

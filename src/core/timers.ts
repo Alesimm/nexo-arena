@@ -28,12 +28,6 @@ export interface JunglePathPlan {
   note: string;
 }
 
-export interface SkillHint {
-  headline: string;
-  detail: string;
-  urgentR: boolean;
-}
-
 /**
  * Determina el mapa real (`12` = ARAM / ARAM Caos / Abismo; `11` = Grieta / Ranked / Normal).
  * Evita mostrar timers de Dragón/Jungla/CS en ARAM Caos o curas de ARAM en Ranked.
@@ -51,12 +45,37 @@ export function detectMapId(gameMode?: string | null, queueName?: string | null)
   return 11;
 }
 
-/** Calcula segundos hasta la próxima oleada de cañón en Grieta (cada 90 s desde ~2:05). */
+/**
+ * Tiempos oficiales de la Grieta (parche 26.1, temporada 2026). Todo en segundos.
+ * Si Riot cambia un valor en una temporada nueva, se ajusta solo aquí.
+ */
+export const RIFT = {
+  firstWave: 30,
+  waveEvery: 30,
+  firstCannonWave: 3,
+  /** A partir de aquí cambia el ritmo de oleadas y dejamos de predecir el cañón. */
+  cannonPredictUntil: 840,
+  scuttle: 175,
+  dragon: 300,
+  dragonRespawn: 300,
+  elderRespawn: 360,
+  grubs: 480,
+  grubsGone: 885,
+  herald: 900,
+  heraldGone: 1185,
+  baron: 1200,
+  baronRespawn: 360,
+  inhibRespawn: 300,
+} as const;
+
+/** Segundos hasta que salga de base la próxima oleada con cañón (null cuando ya no es predecible). */
 export function nextCannonWaveSec(gameTime: number): number | null {
-  if (gameTime < 0) return null;
-  if (gameTime < 125) return Math.ceil(125 - gameTime);
-  const elapsed = (gameTime - 125) % 90;
-  return elapsed === 0 ? 0 : Math.ceil(90 - elapsed);
+  if (gameTime < 0 || gameTime >= RIFT.cannonPredictUntil) return null;
+  const every = RIFT.waveEvery * RIFT.firstCannonWave;
+  const first = RIFT.firstWave + RIFT.waveEvery * (RIFT.firstCannonWave - 1);
+  if (gameTime <= first) return Math.ceil(first - gameTime);
+  const elapsed = (gameTime - first) % every;
+  return elapsed === 0 ? 0 : Math.ceil(every - elapsed);
 }
 
 /** Formatea una cuenta regresiva en `m:ss`. */
@@ -82,9 +101,11 @@ export function computeMapTimers(input: {
   dragonsTaken?: number;
   baronsTaken?: number;
   heraldsTaken?: number;
+  grubsTaken?: number;
+  /** true cuando algún equipo ya tiene el alma del dragón (cuatro elementales). */
+  soulTaken?: boolean;
   lastDragonKillAt?: number | null;
   lastBaronKillAt?: number | null;
-  lastHeraldKillAt?: number | null;
 }): MapTimerItem[] {
   const t = Math.max(0, input.gameTime);
   if (input.mapId === 12) {
@@ -109,41 +130,30 @@ export function computeMapTimers(input: {
 
   const timers: MapTimerItem[] = [];
   if (t < 240) {
-    timers.push(makeSpawnTimer('scuttle', 'Escurridizo', t, 210, 'Aparición inicial en el río (3:30)'));
+    timers.push(makeSpawnTimer('scuttle', 'Escurridizo', t, RIFT.scuttle, 'Aparición inicial en el río (2:55)'));
   }
+
+  // Dragón: elemental hasta que un equipo consigue el alma; después, Dragón Ancestral.
+  const elder = Boolean(input.soulTaken);
+  const dragonLabel = elder ? 'Dragón Ancestral' : 'Dragón';
   if (input.lastDragonKillAt != null && input.lastDragonKillAt > 0) {
-    // Respawn oficial exacto de Dragón: 5:00 (300 s) tras la última baja real.
-    const spawnAt = input.lastDragonKillAt + 300;
-    timers.push(makeSpawnTimer('dragon', 'Dragón', t, spawnAt, 'Respawn exacto 5:00 tras la última caída'));
-  } else if ((input.dragonsTaken ?? 0) === 0 || t < 360) {
-    timers.push(makeSpawnTimer('dragon', 'Primer Dragón', t, 300, 'Controla visión 45 s antes (5:00)'));
+    const wait = elder ? RIFT.elderRespawn : RIFT.dragonRespawn;
+    timers.push(makeSpawnTimer('dragon', dragonLabel, t, input.lastDragonKillAt + wait, `Reaparece ${fmtTimer(wait)} después de la última caída`));
   } else {
-    timers.push({
-      id: 'dragon-ref',
-      label: 'Dragones',
-      remainingSec: 0,
-      progress: 1,
-      status: 'upcoming',
-      detail: `${input.dragonsTaken} eliminados · Respawn 5:00 tras caída`,
-    });
+    timers.push(makeSpawnTimer('dragon', 'Primer Dragón', t, RIFT.dragon, 'Controla la visión antes de las 5:00'));
   }
-  if (t < 960) {
-    timers.push(makeSpawnTimer('grubs', 'Larvas del Vacío', t, 360, 'Objetivo temprano de placas (6:00)'));
-    timers.push(makeSpawnTimer('herald', 'Heraldo', t, 960, 'Presión de torres medias (16:00)'));
-  }
-  if (t < 1500) {
-    timers.push(makeSpawnTimer('atakhan', 'Atakhan', t, 1200, 'Objetivo mayor de mitad de partida (20:00)'));
-  }
-  if (input.lastBaronKillAt != null && input.lastBaronKillAt > 0) {
-    // Respawn oficial exacto de Barón Nashor: 6:00 (360 s) tras la última baja real.
-    const spawnAt = input.lastBaronKillAt + 360;
-    timers.push(makeSpawnTimer('baron', 'Barón Nashor', t, spawnAt, 'Respawn exacto 6:00 tras la última caída'));
+
+  // Foso superior: un único objetivo vigente en cada momento (Larvas → Heraldo → Barón).
+  const grubsDone = (input.grubsTaken ?? 0) >= 3;
+  const heraldDone = (input.heraldsTaken ?? 0) > 0;
+  if (t < RIFT.grubsGone && !grubsDone) {
+    timers.push(makeSpawnTimer('grubs', 'Larvas del Vacío', t, RIFT.grubs, 'Aparecen una sola vez (8:00)'));
+  } else if (t < RIFT.heraldGone && !heraldDone) {
+    timers.push(makeSpawnTimer('herald', 'Heraldo', t, RIFT.herald, 'Aparece una sola vez (15:00)'));
+  } else if (input.lastBaronKillAt != null && input.lastBaronKillAt > 0) {
+    timers.push(makeSpawnTimer('baron', 'Barón Nashor', t, input.lastBaronKillAt + RIFT.baronRespawn, 'Reaparece 6:00 después de la última caída'));
   } else {
-    timers.push(
-      (input.baronsTaken ?? 0) === 0
-        ? makeSpawnTimer('baron', 'Barón Nashor', t, 1500, 'Objetivo clave para cerrar partidas (25:00)')
-        : { id: 'baron-ref', label: 'Barón Nashor', remainingSec: 0, progress: 1, status: 'upcoming', detail: `${input.baronsTaken} eliminados · Respawn 6:00` },
-    );
+    timers.push(makeSpawnTimer('baron', 'Barón Nashor', t, RIFT.baron, 'Objetivo clave para cerrar partidas (20:00)'));
   }
   return timers;
 }
@@ -178,7 +188,7 @@ export function computeInhibTimers(
   if (!inhibsDown?.length) return [];
   const out: InhibTimerPin[] = [];
   for (const inh of inhibsDown) {
-    const remainingSec = inh.killedAt + 300 - gameTime;
+    const remainingSec = inh.killedAt + RIFT.inhibRespawn - gameTime;
     if (remainingSec <= 0) continue;
     const teamKey = inh.team === 200 ? '200' : '100';
     const pt = INHIB_COORDS[teamKey][inh.lane] ?? INHIB_COORDS[teamKey].MID;
@@ -200,17 +210,33 @@ export function computeNextBuyTarget(
   gold: number,
   recommendedIds: number[],
   ownedIds: number[],
-  itemsById: Record<number, { id: number; name: string; gold: number }> | undefined,
+  itemsById: Record<number, { id: number; name: string; gold: number; from?: string[] }> | undefined,
 ): NextBuyTarget | null {
   if (!itemsById || !recommendedIds.length) return null;
-  const owned = new Set(ownedIds.filter((id) => id > 0));
+  const inventory = ownedIds.filter((id) => id > 0);
+  // Un objeto ya cuenta si lo llevas o si llevas una mejora construida a partir de él.
+  const contains = (id: number, target: number, depth = 0): boolean =>
+    id === target || (depth < 5 && (itemsById[id]?.from ?? []).some((c) => contains(Number(c), target, depth + 1)));
+
   for (const id of recommendedIds) {
-    if (!id || owned.has(id)) continue;
+    if (!id || inventory.some((o) => contains(o, id))) continue;
     const meta = itemsById[id];
     if (!meta || !meta.gold || meta.gold < 250) continue;
-    const g = Math.max(0, Math.round(gold));
-    const remaining = Math.max(0, meta.gold - g);
-    return { id, name: meta.name, cost: meta.gold, remaining, ready: remaining === 0 };
+    // Descuenta los componentes que ya están en el inventario (cada uno una sola vez).
+    const pool = [...inventory];
+    const discount = (itemId: number, depth: number): number =>
+      (itemsById[itemId]?.from ?? []).reduce((sum, raw) => {
+        const comp = Number(raw);
+        const at = pool.indexOf(comp);
+        if (at >= 0) {
+          pool.splice(at, 1);
+          return sum + (itemsById[comp]?.gold ?? 0);
+        }
+        return depth < 5 ? sum + discount(comp, depth + 1) : sum;
+      }, 0);
+    const cost = Math.max(0, meta.gold - discount(id, 0));
+    const remaining = Math.max(0, cost - Math.max(0, Math.round(gold)));
+    return { id, name: meta.name, cost, remaining, ready: remaining === 0 };
   }
   return null;
 }
@@ -252,7 +278,7 @@ export function computeBackAdvice(input: {
     };
   }
   if (g >= earlyTarget && input.gameTime >= 210) {
-    const waveTip = cannon != null && cannon <= 25 ? `Llega oleada de cañón en ${cannon} s: pícala y backea.` : 'Buen pico de poder (componente clave + botas).';
+    const waveTip = cannon != null && cannon <= 25 ? `Sale oleada de cañón en ${cannon} s: empújala y vuelve.` : 'Buen pico de poder (componente clave + botas).';
     return {
       tone: 'good',
       headline: `Buen back · ${g} oro`,
@@ -265,7 +291,7 @@ export function computeBackAdvice(input: {
   return {
     tone: 'info',
     headline: `Quédate en línea · faltan ${missing} oro`,
-    detail: cannon != null ? `Próxima oleada de cañón en ${fmtTimer(cannon)}. Mantén farm y visión.` : 'Sigue farmeando hasta tu próximo pico de oro.',
+    detail: cannon != null ? `Próxima oleada de cañón sale en ${fmtTimer(cannon)}. Mantén farm y visión.` : 'Sigue farmeando hasta tu próximo pico de oro.',
     targetGold: earlyTarget,
     cannonInSec: cannon,
   };
@@ -278,21 +304,21 @@ export function computeJunglePath(tags: string[] = []): JunglePathPlan {
   if (isAssassin) {
     return {
       title: 'Ruta agresiva (Nivel 3 rápido)',
-      steps: ['Mejora Roja', 'Krugs', 'Rapaces', 'Escurridizo / Gank 3:00–3:30'],
+      steps: ['Mejora Roja', 'Krugs', 'Rapaces', 'Escurridizo / Gank 2:55–3:15'],
       note: 'Busca presión temprana o invasión ligera si tu línea cercana tiene empuje.',
     };
   }
   if (isTank) {
     return {
       title: 'Full Clear seguro (Escudo / Engage)',
-      steps: ['Mejora Azul', 'Sapo', 'Lobos', 'Rapaces', 'Mejora Roja', 'Krugs', 'Escurridizo 3:30'],
-      note: 'Prioriza nivel 4 sin forzar peleas tempranas antes del escurridizo.',
+      steps: ['Mejora Azul', 'Sapo', 'Lobos', 'Rapaces', 'Mejora Roja', 'Krugs', 'Escurridizo 2:55'],
+      note: 'Prioriza nivel 4 sin forzar peleas tempranas antes de disputar el escurridizo.',
     };
   }
   return {
     title: 'Full Clear estándar (Nivel 4)',
-    steps: ['Mejora Roja', 'Krugs', 'Rapaces', 'Lobos', 'Mejora Azul', 'Sapo', 'Escurridizo 3:30'],
-    note: 'Termina antes de las 3:30 para disputar el escurridizo con vida y smite.',
+    steps: ['Mejora Roja', 'Krugs', 'Rapaces', 'Lobos', 'Mejora Azul', 'Sapo', 'Escurridizo 2:55'],
+    note: 'Ten presente las 2:55 para disputar el escurridizo con vida y smite.',
   };
 }
 
@@ -431,25 +457,5 @@ export function computeLolHudGeometry(vw: number, vh: number, cfg?: LolHudConfig
         size: Math.max(80, mmSize - insetLT - insetRB),
       },
     },
-  };
-}
-
-/** Recordatorio de qué habilidad subir según nivel actual y prioridad del campeón. */
-export function computeSkillHint(level: number | null | undefined, priority: ('Q' | 'W' | 'E')[] = ['Q', 'W', 'E']): SkillHint {
-  const lv = Math.max(1, level ?? 1);
-  const urgentR = lv === 6 || lv === 11 || lv === 16;
-  const maxOrder = priority.join(' › ');
-  if (urgentR) {
-    return {
-      headline: `¡Sube tu R (Definitiva) · Nivel ${lv}!`,
-      detail: `Luego continúa maximizando: ${maxOrder}`,
-      urgentR: true,
-    };
-  }
-  const focus = lv <= 9 ? priority[0] : lv <= 13 ? priority[1] : priority[2];
-  return {
-    headline: `Prioridad ahora: ${focus} (${maxOrder})`,
-    detail: lv < 6 ? `Próximo pico fuerte: R en nivel 6 (faltan ${6 - lv}).` : `Maximiza ${maxOrder} y sube R en 6 / 11 / 16.`,
-    urgentR: false,
   };
 }

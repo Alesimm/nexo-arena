@@ -1,3 +1,4 @@
+import { defaultAutoImport, type AutoImportSettings } from './autoImport';
 // Modelo de dominio. Todo gira en torno a partidas personalizadas de League of Legends.
 
 export const ROLES = ['TOP', 'JUNGLE', 'MID', 'ADC', 'SUPPORT'] as const;
@@ -224,6 +225,8 @@ export interface OverlaySettings {
   showSkillGlow?: boolean;
   /** Dibuja temporizadores click-through (Curas de ARAM / Dragón / Heraldo / Barón) sobre la zona del minimapa. */
   showMinimapTimers?: boolean;
+  /** Aviso sonoro 30 s antes de Dragón y del objetivo superior. */
+  objectiveSound?: boolean;
   /** Lado del minimapa dentro de League of Legends. */
   minimapSide?: 'right' | 'left';
   /** Ajuste horizontal/vertical (px) para el brillo Q/W/E/R en resoluciones no estándar. */
@@ -267,6 +270,8 @@ export interface Settings {
   autoCheckUpdates?: boolean;
   match: MatchDefaults;
   overlay: OverlaySettings;
+  /** Importación automática al fijar campeón (todo desactivado por defecto). */
+  autoImport?: AutoImportSettings;
 }
 
 export const defaultSettings = (): Settings => ({
@@ -284,6 +289,7 @@ export const defaultSettings = (): Settings => ({
   closeToTray: true,
   autoCheckUpdates: true,
   match: { teamSize: 5, balance: 'balanced', roleMode: 'preference', gameMode: GAME_MODES[0] },
+  autoImport: defaultAutoImport(),
   overlay: {
     enabled: false,
     augmentOverlay: true,
@@ -301,6 +307,7 @@ export const defaultSettings = (): Settings => ({
     showSkillHint: true,
     showSkillGlow: true,
     showMinimapTimers: true,
+    objectiveSound: false,
     minimapSide: 'right',
     skillOffsetX: 0,
     skillOffsetY: 0,
@@ -334,6 +341,7 @@ export function mergeSettings(saved: Partial<Settings> | undefined): Settings {
     uiScale: upgradedScale,
     visualStyle: 'v4',
     match: { ...base.match, ...saved?.match },
+    autoImport: { ...defaultAutoImport(), ...saved?.autoImport },
     overlay: {
       ...base.overlay,
       ...saved?.overlay,

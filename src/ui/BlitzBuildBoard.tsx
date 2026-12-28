@@ -206,22 +206,6 @@ export function BlitzBuildBoard({
           ),
         );
       }
-      // Variante alternativa / experimental combinando el core con objetos secundarios del parche.
-      const altExtras = opgg.extraItems.filter((cid) => !opgg.core!.ids.includes(cid) && cid !== opgg.boots?.ids[0]);
-      if (altExtras.length >= 2) {
-        const expIds = [opgg.core.ids[0], altExtras[0], altExtras[1]].filter((x): x is number => Boolean(x));
-        list.push(
-          buildFromCore(
-            expIds,
-            opgg.boots?.ids[0],
-            'experimental',
-            'Alternativa / Experimental',
-            'Combinación menos popular probada en el parche actual',
-            undefined,
-            undefined,
-          ),
-        );
-      }
       for (const [idx, pro] of (opgg.proBuilds ?? []).entries()) {
         const proItems = pro.items.map((cid) => byId[cid]).filter((x): x is MetaItem => Boolean(x));
         if (proItems.length < 2) continue;
@@ -232,7 +216,7 @@ export function BlitzBuildBoard({
             `pro-${idx}`,
             `Pro · ${pro.name}`,
             `${pro.tier} ${pro.lp} PL · ${pro.k}/${pro.d}/${pro.a} (${pro.win ? 'Victoria' : 'Derrota'})`,
-            pro.win ? 100 : undefined,
+            undefined,
             undefined,
           ),
         );

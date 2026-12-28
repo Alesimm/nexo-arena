@@ -1,3 +1,4 @@
+import { detectPremades, recentTags } from '../core/playerTags';
 import { useState } from 'react';
 import type { RiotAccountScout } from '../bridge/client';
 import { csPerMin, fmtGold, killShare, LANE_ROLE } from '../core/live';
@@ -69,6 +70,11 @@ function buildPorofessorTags(row: LiveRow, scout: RiotAccountScout | undefined, 
     tags.push({ label: 'Vulnerable', tone: 'bad', title: 'Suele morir con frecuencia; oportunidad de emboscada' });
   }
 
+  // El historial real del cliente tiene prioridad sobre las heurísticas en vivo.
+  const history = recentTags(scout?.recent, row.champ?.key);
+  const alreadyMain = tags.some((t) => t.label.startsWith('OTP') || t.label.startsWith('Main'));
+  tags.unshift(...history.filter((h) => !(alreadyMain && h.label === 'Especialista') && !tags.some((t) => t.label === h.label)));
+
   for (const t of row.tags) {
     if (tags.length >= 4) break;
     if (!tags.some((x) => x.label === t.label)) tags.push({ label: t.label, tone: t.tone, title: t.title });
@@ -132,6 +138,13 @@ export function PorofessorCards({
     const adP = Math.round((ad / tot) * 100);
     return { ad: adP, ap: 100 - adP };
   };
+
+  // Cada equipo se evalúa por separado; los grupos del lado rojo siguen la numeración del azul.
+  const teamGroups = (rows: LiveRow[]) =>
+    detectPremades(rows.filter((r) => r.p.riotId).map((r) => ({ riotId: r.p.riotId, recent: scouts?.[r.p.riotId.toLowerCase()]?.recent })));
+  const premades = teamGroups(leftRows);
+  const offset = Math.max(0, ...Object.values(premades));
+  for (const [key, group] of Object.entries(teamGroups(rightRows))) premades[key] = group + offset;
 
   const renderCard = (row: LiveRow, side: 'blue' | 'red', teamKills: number) => {
     const key = `${side}-${row.p.riotId || row.champ?.id || ''}`;
@@ -211,13 +224,18 @@ export function PorofessorCards({
                 {row.p.level != null && <b>{row.p.level}</b>}
               </span>
             </div>
-            <div className="pf-kda" title={cs ? 'KDA medio de temporada con este campeón' : 'KDA en esta partida'}>
-              <span className="k">{cs ? cs.avgK.toFixed(1) : (row.p.k ?? 0)}</span>
+            <div className="pf-kda" title="KDA en esta partida">
+              <span className="k">{row.p.k ?? 0}</span>
               <i>/</i>
-              <span className="d">{cs ? cs.avgD.toFixed(1) : (row.p.d ?? 0)}</span>
+              <span className="d">{row.p.d ?? 0}</span>
               <i>/</i>
-              <span className="a">{cs ? cs.avgA.toFixed(1) : (row.p.a ?? 0)}</span>
+              <span className="a">{row.p.a ?? 0}</span>
             </div>
+            {cs && (
+              <span className="pf-kda-season" title="KDA medio de temporada con este campeón">
+                Media {cs.avgK.toFixed(1)}/{cs.avgD.toFixed(1)}/{cs.avgA.toFixed(1)}
+              </span>
+            )}
             <small className="pf-sub">
               {cs ? `${Math.round(cs.winRate * 100)}% (${cs.play}P)` : `${row.p.cs ?? 0} CS${rate != null ? ` · ${rate.toFixed(1)}/m` : ''}`}
             </small>
@@ -269,8 +287,13 @@ export function PorofessorCards({
         </div>
 
         {/* Etiquetas limpias sin solapamiento */}
-        {tags.length > 0 && (
+        {(tags.length > 0 || premades[row.p.riotId.toLowerCase()]) && (
           <div className="pf-tags">
+            {premades[row.p.riotId.toLowerCase()] && (
+              <span className="pf-pill premade" title="Comparten varias partidas recientes en el mismo historial">
+                Grupo {premades[row.p.riotId.toLowerCase()]}
+              </span>
+            )}
             {tags.map((t) => (
               <span key={t.label} className={cx('pf-pill', t.tone)} title={t.title}>
                 {t.label}

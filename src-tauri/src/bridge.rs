@@ -80,16 +80,44 @@ fn opgg_pos(pos: &str) -> &'static str {
     }
 }
 
-fn find_lockfile() -> Option<(u16, String, String)> {
+/// Carpetas candidatas de League of Legends: variable `LOL_PATH`, metadatos del Riot Client y rutas habituales.
+fn lol_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Ok(p) = std::env::var("LOL_PATH") {
         if !p.trim().is_empty() {
             dirs.push(PathBuf::from(p));
         }
     }
-    dirs.push(PathBuf::from("C:/Riot Games/League of Legends"));
-    dirs.push(PathBuf::from("D:/Riot Games/League of Legends"));
-    dirs.push(PathBuf::from("E:/Riot Games/League of Legends"));
+    let program_data = std::env::var("ProgramData").unwrap_or_else(|_| "C:/ProgramData".into());
+    let meta = PathBuf::from(program_data).join("Riot Games/Metadata/league_of_legends.live/league_of_legends.live.product_settings.yaml");
+    if let Some(dir) = std::fs::read_to_string(meta).ok().and_then(|raw| install_path_from_yaml(&raw)) {
+        dirs.push(dir);
+    }
+    for drive in ["C", "D", "E", "F"] {
+        dirs.push(PathBuf::from(format!("{drive}:/Riot Games/League of Legends")));
+    }
+    dirs
+}
+
+fn install_path_from_yaml(raw: &str) -> Option<PathBuf> {
+    raw.lines()
+        .find_map(|l| l.trim().strip_prefix("product_install_full_path:"))
+        .map(|v| v.trim().trim_matches(['"', '\'']))
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Resumen compacto de las últimas partidas de un jugador, para las etiquetas de scouting.
+fn recent_games(history: Option<&Value>, puuid: &str) -> Vec<Value> {
+    let Some(h) = history else { return vec![] };
+    parse_lcu_match_list(h, Some(puuid))
+        .into_iter()
+        .map(|m| json!({ "id": m["id"], "at": m["at"], "queueId": m["queueId"], "championKey": m["championKey"], "win": m["win"], "k": m["k"], "d": m["d"], "a": m["a"] }))
+        .collect()
+}
+
+fn find_lockfile() -> Option<(u16, String, String)> {
+    let dirs = lol_dirs();
     for dir in dirs {
         let file = dir.join("lockfile");
         if let Ok(raw) = std::fs::read_to_string(&file) {
@@ -188,7 +216,6 @@ pub struct BridgeInner {
     pub live_last_ok_at: Option<u64>,
     pub last_error: Option<String>,
     pub demo_started_at: Option<u64>,
-    pub last_polled_at: u64,
     last_game: Option<LastGame>,
     dismissed_ids: HashSet<String>,
     session_puuids: HashMap<String, String>,
@@ -266,7 +293,6 @@ impl BridgeEngine {
             live_last_ok_at: None,
             last_error: None,
             demo_started_at: None,
-            last_polled_at: now_ms(),
             last_game: None,
             dismissed_ids: HashSet::new(),
             session_puuids: HashMap::new(),
@@ -299,19 +325,26 @@ impl BridgeEngine {
     }
 
     async fn ensure_current_patch(&self) -> Option<String> {
-        if let Some(p) = self.inner.lock().unwrap().current_patch.clone() {
-            return Some(p);
+        static CHECKED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        const TTL_MS: u64 = 3 * 3_600_000;
+        let cached = self.inner.lock().unwrap().current_patch.clone();
+        if cached.is_some() && now_ms().saturating_sub(CHECKED_AT.load(std::sync::atomic::Ordering::Relaxed)) < TTL_MS {
+            return cached;
         }
+        CHECKED_AT.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         let vers = self
             .public_client
             .get("https://ddragon.leagueoflegends.com/api/versions.json")
             .send()
             .await
-            .ok()?
-            .json::<Vec<String>>()
-            .await
-            .ok()?;
-        let ver = vers.into_iter().next()?;
+            .ok();
+        let vers = match vers {
+            Some(r) => r.json::<Vec<String>>().await.ok(),
+            None => None,
+        };
+        let Some(ver) = vers.and_then(|v| v.into_iter().next()) else {
+            return cached;
+        };
         if !ver.is_empty() {
             self.inner.lock().unwrap().current_patch = Some(ver.clone());
             return Some(ver);
@@ -349,13 +382,7 @@ impl BridgeEngine {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
             loop {
-                let should_tick = {
-                    let g = eng.inner.lock().unwrap();
-                    now_ms().saturating_sub(g.last_polled_at) < 15_000
-                };
-                if should_tick {
-                    eng.tick().await;
-                }
+                eng.tick().await;
                 let delay = {
                     let g = eng.inner.lock().unwrap();
                     if g.live.is_some() || g.champ_select.is_some() {
@@ -618,7 +645,7 @@ impl BridgeEngine {
                 let gid = g.last_game.as_ref().and_then(|lg| lg.game_id.clone());
                 let tries = g.last_game.as_ref().map(|lg| lg.history_tries).unwrap_or(99);
                 let have = gid.as_deref().map(|id| g.dismissed_ids.contains(id) || g.result.as_ref().and_then(|r| r["gameId"].as_str()) == Some(id)).unwrap_or(true);
-                if !have && tries < 5 {
+                if !have && tries < 30 {
                     if let Some(ref mut lg) = g.last_game {
                         lg.history_tries += 1;
                     }
@@ -646,7 +673,7 @@ impl BridgeEngine {
             if g.live.is_none() && !have_recent_live {
                 let gid = g.last_game.as_ref().and_then(|lg| lg.game_id.clone());
                 let have = gid.as_deref().map(|id| g.dismissed_ids.contains(id) || g.result.as_ref().and_then(|r| r["gameId"].as_str()) == Some(id)).unwrap_or(false);
-                let ready = !connected || gid.is_none() || g.last_game.as_ref().map(|lg| lg.history_tries >= 5).unwrap_or(false);
+                let ready = !connected || gid.is_none() || g.last_game.as_ref().map(|lg| lg.history_tries >= 30).unwrap_or(false);
                 if !have && ready {
                     if let Some(ref mut lg) = g.last_game {
                         if let Some(ll) = lg.last_live.take() {
@@ -709,21 +736,28 @@ impl BridgeEngine {
     }
 
     pub fn read_lol_hud_config(&self) -> Value {
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        if let Ok(p) = std::env::var("LOL_PATH") {
-            if !p.trim().is_empty() {
-                dirs.push(PathBuf::from(p));
+        static HUD_CACHE: std::sync::Mutex<Option<(PathBuf, std::time::SystemTime, Value)>> = std::sync::Mutex::new(None);
+        let mut dirs = lol_dirs();
+        if let Some(parent) = self.inner.lock().unwrap().lockfile_path.as_deref().and_then(|lf| Path::new(lf).parent()) {
+            dirs.insert(0, parent.to_path_buf());
+        }
+        let found = dirs.iter().map(|d| d.join("Config").join("PersistedSettings.json")).find_map(|f| {
+            let modified = std::fs::metadata(&f).and_then(|m| m.modified()).ok()?;
+            Some((f, modified))
+        });
+        if let (Some((file, modified)), Some((cf, cm, value))) = (found.as_ref(), HUD_CACHE.lock().unwrap().as_ref()) {
+            if cf == file && cm == modified {
+                return value.clone();
             }
         }
-        if let Some(lf) = self.inner.lock().unwrap().lockfile_path.clone() {
-            if let Some(parent) = Path::new(&lf).parent() {
-                dirs.push(parent.to_path_buf());
-            }
+        let value = Self::parse_hud_config(dirs);
+        if let Some((file, modified)) = found {
+            *HUD_CACHE.lock().unwrap() = Some((file, modified, value.clone()));
         }
-        dirs.push(PathBuf::from("C:/Riot Games/League of Legends"));
-        dirs.push(PathBuf::from("D:/Riot Games/League of Legends"));
-        dirs.push(PathBuf::from("E:/Riot Games/League of Legends"));
+        value
+    }
 
+    fn parse_hud_config(dirs: Vec<PathBuf>) -> Value {
         for dir in dirs {
             let file = dir.join("Config").join("PersistedSettings.json");
             let Ok(raw) = std::fs::read_to_string(&file) else { continue };
@@ -780,8 +814,7 @@ impl BridgeEngine {
     }
 
     pub fn snapshot(&self) -> Value {
-        let mut g = self.inner.lock().unwrap();
-        g.last_polled_at = now_ms();
+        let g = self.inner.lock().unwrap();
         let has_key = read_env_key(&g.root).is_some();
         let diag = json!({
             "lockfilePath": g.lockfile_path,
@@ -1416,7 +1449,9 @@ impl BridgeEngine {
             }
             let augs = self.fetch_opgg_augments_bilingual(ck).await;
             let val = Value::Array(augs);
-            insert_bounded(&mut self.inner.lock().unwrap().build_cache, key, val.clone(), 80);
+            if val.as_array().is_some_and(|a| !a.is_empty()) {
+                insert_bounded(&mut self.inner.lock().unwrap().build_cache, key, val.clone(), 80);
+            }
             return (200, json!({ "augments": val }));
         }
         if pathname == "/bridge/meta/build" {
@@ -1757,11 +1792,14 @@ impl BridgeEngine {
                             v["riotId"] = json!(r_orig);
                             return Some((low, v));
                         }
-                        let (st, j) = eng.lcu_get(&format!("/lol-ranked/v1/ranked-stats/{}", url::form_urlencoded::byte_serialize(puuid.as_bytes()).collect::<String>())).await;
+                        let enc: String = url::form_urlencoded::byte_serialize(puuid.as_bytes()).collect();
+                        let ranked_path = format!("/lol-ranked/v1/ranked-stats/{enc}");
+                        let recent_path = format!("/lol-match-history/v1/products/lol/{enc}/matches?begIndex=0&endIndex=19");
+                        let ((st, j), (hs, hj)) = tokio::join!(eng.lcu_get(&ranked_path), eng.lcu_get(&recent_path));
                         if st == 200 {
                             if let Some(jv) = j {
                                 let rk = parse_lcu_ranked(&jv);
-                                let entry = json!({ "riotId": r_orig, "level": null, "solo": rk["solo"], "flex": rk["flex"], "champMastery": null, "topMastery": [], "source": "lcu" });
+                                let entry = json!({ "riotId": r_orig, "level": null, "solo": rk["solo"], "flex": rk["flex"], "champMastery": null, "topMastery": [], "source": "lcu", "recent": recent_games(if hs == 200 { hj.as_ref() } else { None }, &puuid) });
                                 insert_bounded(&mut eng.inner.lock().unwrap().scout_cache, ck, entry.clone(), 120);
                                 return Some((low, entry));
                             }
@@ -1807,6 +1845,7 @@ impl BridgeEngine {
                         if !prev["flex"].is_null() {
                             data["flex"] = prev["flex"].clone();
                         }
+                        data["recent"] = prev["recent"].clone();
                     }
                     results.insert(low, data);
                     used_opgg = true;
@@ -2082,10 +2121,18 @@ impl BridgeEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::BridgeEngine;
+    use super::{install_path_from_yaml, BridgeEngine};
+    use std::path::PathBuf;
     use crate::updater::{check_for_updates, UpdateState};
     use serde_json::json;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn reads_install_path_from_riot_metadata() {
+        let yaml = "auto_patching_enabled_by_player: false\nproduct_install_full_path: \"G:/Juegos/League of Legends\"\n";
+        assert_eq!(install_path_from_yaml(yaml), Some(PathBuf::from("G:/Juegos/League of Legends")));
+        assert_eq!(install_path_from_yaml("otra: cosa"), None);
+    }
 
     #[tokio::test]
     #[ignore]

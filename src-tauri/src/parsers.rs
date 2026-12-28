@@ -168,11 +168,16 @@ pub fn parse_champ_select(cs: &Value, session: Option<&Value>) -> Option<Value> 
 
     let map_member = |m: &Value, team: u64| -> Value {
         let cid = m["championId"].as_u64().filter(|&x| x > 0).or_else(|| m["championPickIntent"].as_u64().filter(|&x| x > 0)).unwrap_or(0);
-        let puuid = m["puuid"].as_str();
+        // Riot prohíbe identificar a quien el juego oculta: sin nombre ni puuid para esos huecos.
+        let hidden = m["nameVisibilityType"].as_str() == Some("HIDDEN");
+        let puuid = m["puuid"].as_str().filter(|_| !hidden);
         let mut rid = riot_id_of(
             m["riotIdGameName"].as_str().or_else(|| m["gameName"].as_str()),
             m["riotIdTagLine"].as_str().or_else(|| m["tagLine"].as_str()),
         );
+        if hidden {
+            rid.clear();
+        }
         if rid.is_empty() {
             if let Some(p) = puuid {
                 if let Some(found) = by_puuid.get(p) {
@@ -195,6 +200,7 @@ pub fn parse_champ_select(cs: &Value, session: Option<&Value>) -> Option<Value> 
             "puuid": puuid,
             "riotId": rid,
             "championKey": if cid > 0 { Some(cid.to_string()) } else { None },
+            "hidden": hidden,
             "completed": completed,
             "position": pos,
             "spells": spells,
@@ -1995,6 +2001,15 @@ pub fn parse_opgg_lane_matchup(text: &str, opponent_name: &str) -> Option<Value>
 mod tests {
     use super::*;
     use crate::demo::demo_game;
+
+    #[test]
+    fn hidden_champ_select_players_are_never_identified() {
+        let cs = json!({ "myTeam": [{ "cellId": 0, "puuid": "abc", "gameName": "Jugador", "tagLine": "TST", "nameVisibilityType": "HIDDEN" }], "theirTeam": [] });
+        let parsed = parse_champ_select(&cs, None).unwrap();
+        assert_eq!(parsed["myTeam"][0]["riotId"], "");
+        assert!(parsed["myTeam"][0]["puuid"].is_null());
+        assert_eq!(parsed["myTeam"][0]["hidden"], true);
+    }
 
     #[test]
     fn parses_live_and_demo_game() {

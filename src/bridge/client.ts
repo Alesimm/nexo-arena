@@ -1,3 +1,4 @@
+import type { RecentGame } from '../core/playerTags';
 import { useSyncExternalStore } from 'react';
 import { apiFetch } from './api';
 import type { GameSide, Player } from '../core/types';
@@ -98,6 +99,8 @@ export interface ChampSelectMember {
   puuid?: string;
   riotId: string;
   championKey?: string;
+  /** El juego oculta la identidad de este jugador (no se analiza). */
+  hidden?: boolean;
   completed: boolean;
   position: string | null;
   spells: number[];
@@ -815,6 +818,8 @@ export interface RiotAccountScout {
   topChamps?: { championKey: string; play: number; win: number; winRate: number }[];
   totalSeasonGames?: number;
   source?: 'lcu' | 'riot' | 'opgg';
+  /** Últimas partidas del jugador según el cliente de LoL. */
+  recent?: RecentGame[];
 }
 
 export async function scoutRiotAccounts(
