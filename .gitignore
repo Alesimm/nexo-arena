@@ -11,3 +11,9 @@ src-tauri/target
 app-state.json
 .DS_Store
 Thumbs.db
+
+# Archivos locales de Claude / tareas (no subir al repositorio)
+CLAUDE.md
+TASK.md
+claude-*.md
+.claude/
