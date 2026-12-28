@@ -123,16 +123,44 @@ pub fn spawn_win32_watcher<F>(
                             || title == "VeyraLoL · Aumentos";
 
                         if is_lol {
-                            let mut rc = RECT::default();
-                            if GetWindowRect(hwnd, &mut rc).is_ok() {
-                                let w = rc.right - rc.left;
-                                let h = rc.bottom - rc.top;
-                                if w >= 640 && h >= 400 && rc.left > -10000 {
-                                    let next_rect = PhysRect { x: rc.left, y: rc.top, width: w, height: h };
-                                    if last_rect != Some(next_rect) {
-                                        last_rect = Some(next_rect);
-                                        on_event(Win32Event::LolRect(next_rect));
-                                    }
+                            use windows::Win32::Foundation::POINT;
+                            use windows::Win32::Graphics::Gdi::ClientToScreen;
+                            use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+                            let mut crc = RECT::default();
+                            let mut pt = POINT { x: 0, y: 0 };
+                            let got_client = GetClientRect(hwnd, &mut crc).is_ok()
+                                && ClientToScreen(hwnd, &mut pt).as_bool()
+                                && (crc.right - crc.left) >= 640
+                                && (crc.bottom - crc.top) >= 400;
+                            let next_opt = if got_client && pt.x > -10000 {
+                                Some(PhysRect {
+                                    x: pt.x,
+                                    y: pt.y,
+                                    width: crc.right - crc.left,
+                                    height: crc.bottom - crc.top,
+                                })
+                            } else {
+                                let mut rc = RECT::default();
+                                if GetWindowRect(hwnd, &mut rc).is_ok()
+                                    && (rc.right - rc.left) >= 640
+                                    && (rc.bottom - rc.top) >= 400
+                                    && rc.left > -10000
+                                {
+                                    Some(PhysRect {
+                                        x: rc.left,
+                                        y: rc.top,
+                                        width: rc.right - rc.left,
+                                        height: rc.bottom - rc.top,
+                                    })
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(next_rect) = next_opt {
+                                if last_rect != Some(next_rect) {
+                                    last_rect = Some(next_rect);
+                                    on_event(Win32Event::LolRect(next_rect));
                                 }
                             }
                         }
@@ -181,7 +209,8 @@ pub fn capture_and_ocr(rect: PhysRect) -> Option<Vec<OcrLine>> {
     let cx = rect.x + ((rect.width as f64) * 0.05) as i32;
     let cy = rect.y + ((rect.height as f64) * 0.16) as i32;
     let cw = ((rect.width as f64) * 0.90) as i32;
-    let ch = ((rect.height as f64) * 0.46) as i32;
+    // Cubre hasta 0.66 en Y para coincidir con el límite de `match_on_screen_augments`.
+    let ch = ((rect.height as f64) * 0.50) as i32;
     if cw <= 0 || ch <= 0 {
         return None;
     }
@@ -214,12 +243,20 @@ pub fn capture_and_ocr(rect: PhysRect) -> Option<Vec<OcrLine>> {
         }
     }
 
+    thread_local! {
+        static OCR_ENGINE: std::cell::RefCell<Option<OcrEngine>> = const { std::cell::RefCell::new(None) };
+    }
     let buf = CryptographicBuffer::CreateFromByteArray(&pixels).ok()?;
     let sb = SoftwareBitmap::CreateCopyFromBuffer(&buf, BitmapPixelFormat::Bgra8, cw, ch).ok()?;
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-        .or_else(|_| Language::CreateLanguage(h!("en-US")).and_then(|l| OcrEngine::TryCreateFromLanguage(&l)))
-        .ok()?;
-    let res = engine.RecognizeAsync(&sb).ok()?.get().ok()?;
+    let res = OCR_ENGINE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = OcrEngine::TryCreateFromUserProfileLanguages()
+                .or_else(|_| Language::CreateLanguage(h!("en-US")).and_then(|l| OcrEngine::TryCreateFromLanguage(&l)))
+                .ok();
+        }
+        slot.as_ref()?.RecognizeAsync(&sb).ok()?.get().ok()
+    })?;
     let lines = res.Lines().ok()?;
     let count = lines.Size().ok()?;
     let mut out = Vec::with_capacity(count as usize);

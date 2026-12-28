@@ -3,10 +3,21 @@ import { startWindowDrag } from '../bridge/api';
 import { fetchOpggBuild, PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
 import { classifyMatchWorth, clock, csPerMin } from '../core/live';
 import { computeStats } from '../core/stats';
-import { computeBackAdvice, computeJunglePath, computeMapTimers, computeNextSkillKey, detectMapId, fmtTimer, type SkillKey } from '../core/timers';
+import {
+  computeBackAdvice,
+  computeInhibTimers,
+  computeJunglePath,
+  computeLolHudGeometry,
+  computeMapTimers,
+  computeNextBuyTarget,
+  computeNextSkillKey,
+  detectMapId,
+  fmtTimer,
+} from '../core/timers';
 import { OVERLAY_CORNERS, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
-import { focusMainWindow, previewHudOverlay, pushOverlayConfig, refreshDesktopState, resetOverlayPos, setCompactMove, setOverlayMode, useDesktop } from '../desktop';
+import { useMetaData } from '../data/meta';
+import { focusMainWindow, previewHudOverlay, pushOverlayConfig, refreshDesktopState, resetOverlayPos, setCompactMove, setHudMove, setOverlayMode, useDesktop } from '../desktop';
 import { saveSettings, useApp } from '../store/store';
 import { Avatar, playerName, WinBar } from '../ui/bits';
 import { BlitzBuildBoard } from '../ui/BlitzBuildBoard';
@@ -368,21 +379,81 @@ function OverlayAugments({ scale, opacity = 1 }: { scale: number; opacity?: numb
   );
 }
 
-const HUD_SKILL_KEYS: SkillKey[] = ['Q', 'W', 'E', 'R'];
+const ARAM_RELIC_SPOTS = [
+  { id: 'relic-b1', x: 0.25, y: 0.74 },
+  { id: 'relic-b2', x: 0.40, y: 0.59 },
+  { id: 'relic-r1', x: 0.60, y: 0.41 },
+  { id: 'relic-r2', x: 0.75, y: 0.26 },
+];
 
-function OverlayHud({ overlay }: { overlay: OverlaySettings }) {
+const SR_PIT_SPOTS = {
+  dragon: { x: 0.67, y: 0.69 },
+  baron: { x: 0.34, y: 0.27 },
+};
+
+function PinIcon({ kind }: { kind: 'heal' | 'dragon' | 'baron' | 'inhib' }) {
+  if (kind === 'heal') {
+    return (
+      <svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true">
+        <path d="M5 1.5h2v3.5h3.5v2H7v3.5H5V7H1.5V5H5z" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (kind === 'dragon') {
+    return (
+      <svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true">
+        <path
+          d="M6.4 1C6.2 2.8 4.4 3.6 3.7 5.2c-.5 1-.4 2.1.2 3.1C4.5 9.3 5.5 10 6.8 10c1.9 0 3.2-1.4 3.2-3.3 0-1.9-1.1-3.1-2-4-.1.8-.5 1.3-1 1.6.1-1.3-.1-2.4-.6-3.3Z"
+          fill="currentColor"
+        />
+      </svg>
+    );
+  }
+  if (kind === 'baron') {
+    return (
+      <svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true">
+        <path d="M1.5 9.5 1 3.8l2.8 2.2L6 2.2 8.2 6 11 3.8l-.5 5.7h-9Z" fill="currentColor" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true">
+      <path d="M6 1.2 10.5 3.8v4.4L6 10.8 1.5 8.2V3.8L6 1.2Z" fill="none" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function shortItemName(name: string): string {
+  const clean = name.trim();
+  return clean.length > 18 ? `${clean.slice(0, 17)}…` : clean;
+}
+
+function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; onUpdate: (change: Partial<OverlaySettings>) => void }) {
   const desktop = useDesktop();
   const { bridge, view } = useLive();
+  const { data: champs } = useChampions();
+  const { data: meta } = useMetaData(champs?.version ?? null);
   const [skillOrder, setSkillOrder] = useState<string[] | null>(null);
   const [skillPriority, setSkillPriority] = useState<('Q' | 'W' | 'E')[]>(['Q', 'W', 'E']);
+  const [recItemIds, setRecItemIds] = useState<number[]>([]);
+  const [vp, setVp] = useState<{ w: number; h: number }>(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+  const [dragMm, setDragMm] = useState<{ dx: number; dy: number } | null>(null);
+  const [dragSkill, setDragSkill] = useState<{ dx: number; dy: number } | null>(null);
 
   useEffect(() => {
     void refreshDesktopState();
     const id = window.setInterval(() => void refreshDesktopState(), 1000);
-    return () => window.clearInterval(id);
+    const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('resize', onResize);
+    };
   }, []);
 
-  const isPreview = Boolean(desktop?.hudPreview) && !view;
+  const isMoving = Boolean(desktop?.hudMoving);
+  const isPreview = (Boolean(desktop?.hudPreview) || isMoving) && !view;
   const allRows = view ? view.pairs.flatMap((p) => [p.blue, p.red]).filter((r): r is NonNullable<typeof r> => Boolean(r)) : [];
   const focusRow = view?.me ?? allRows[0];
   const champ = focusRow?.champ;
@@ -396,17 +467,26 @@ function OverlayHud({ overlay }: { overlay: OverlaySettings }) {
     if (!champ || !buildKey) {
       setSkillOrder(null);
       setSkillPriority(['Q', 'W', 'E']);
+      setRecItemIds([]);
       return;
     }
     let alive = true;
     const modeParam = isAram ? 'ARAM' : 'RANKED';
     void fetchOpggBuild(champ.id, isAram ? 'ALL' : role || 'MID', modeParam)
       .then((res) => {
-        if (!alive || !res?.skills) return;
-        const ord = Array.isArray(res.skills.order) ? res.skills.order : [];
-        setSkillOrder(ord.length ? ord : null);
-        const pri = Array.isArray(res.skills.priority) ? res.skills.priority : [];
-        if (pri.length >= 3) setSkillPriority([pri[0], pri[1], pri[2]]);
+        if (!alive || !res) return;
+        if (res.skills) {
+          const ord = Array.isArray(res.skills.order) ? res.skills.order : [];
+          setSkillOrder(ord.length ? ord : null);
+          const pri = Array.isArray(res.skills.priority) ? res.skills.priority : [];
+          if (pri.length >= 3) setSkillPriority([pri[0], pri[1], pri[2]]);
+        }
+        const rawIds = [
+          ...(res.boots?.ids ?? []),
+          ...(res.core?.ids ?? []),
+          ...(res.extraItems ?? []),
+        ].filter((id) => Number.isFinite(id) && id > 0);
+        setRecItemIds(Array.from(new Set(rawIds)));
       })
       .catch(() => {});
     return () => {
@@ -414,82 +494,279 @@ function OverlayHud({ overlay }: { overlay: OverlaySettings }) {
     };
   }, [buildKey, champ, isAram, role]);
 
-  const showSkill = overlay.showSkillGlow !== false || isPreview;
-  const showMinimap = overlay.showMinimapTimers !== false || isPreview;
-  const showCs = !isAram && (overlay.showCsGold !== false || isPreview);
-  const showBack = overlay.showBackAdvice !== false || isPreview;
+  const showSkill = overlay.showSkillGlow !== false || isPreview || isMoving;
+  const showMinimap = (overlay.showMinimapTimers !== false && overlay.showTimers !== false) || isPreview || isMoving;
+  const showCs = (!isAram && overlay.showCsGold !== false) || isPreview || isMoving;
+  const showBack = !isAram && (overlay.showBackAdvice !== false || isPreview);
   const showJungle = !isAram && overlay.showJunglePath !== false && isJungle;
   if (!showSkill && !showMinimap && !showCs && !showBack && !showJungle) return null;
+
+  const isArenaMode = String(view?.live.gameMode ?? '').toUpperCase() === 'CHERRY' || String(bridge?.lcu.queueName ?? '').toUpperCase().includes('ARENA');
+  const lolHud = desktop?.lolHud;
+  const effectiveFlip = overlay.minimapSide === 'left' || (overlay.minimapSide !== 'right' && Boolean(lolHud?.minimapFlip));
+  const geom = computeLolHudGeometry(vp.w, vp.h, {
+    globalScale: lolHud?.globalScale ?? 0.5,
+    minimapScale: lolHud?.minimapScale ?? 1.0,
+    minimapFlip: effectiveFlip,
+  });
+
+  const skillOffX = (overlay.skillOffsetX ?? 0) + (dragSkill?.dx ?? 0);
+  const skillOffY = (overlay.skillOffsetY ?? 0) - (dragSkill?.dy ?? 0);
+  const mmOffX = (overlay.minimapOffsetX ?? 0) + (dragMm?.dx ?? 0);
+  const mmOffY = (overlay.minimapOffsetY ?? 0) - (dragMm?.dy ?? 0);
 
   const gameTime = view?.live.gameTime ?? 265;
   const level = view?.live.active?.level ?? focusRow?.p.level ?? (isPreview ? 6 : 1);
   const gold = view?.live.active?.gold ?? (isPreview ? 1450 : 0);
-  const nextSkill = computeNextSkillKey(level, skillOrder, skillPriority);
-  const timers = computeMapTimers({
-    gameTime,
-    mapId,
-    dragonsTaken: !isAram && view ? view.live.teams.blue.dragons.length + view.live.teams.red.dragons.length : 0,
-    baronsTaken: !isAram && view ? view.live.teams.blue.barons + view.live.teams.red.barons : 0,
-    heraldsTaken: !isAram && view ? view.live.teams.blue.heralds + view.live.teams.red.heralds : 0,
-  }).slice(0, isAram ? 1 : 4);
-  const csRate = showCs ? csPerMin(focusRow?.p.cs ?? (isPreview ? 34 : 0), gameTime) : null;
-  const back = showBack ? computeBackAdvice({ gameTime, gold, mapId, role }) : null;
-  const junglePlan = showJungle && gameTime < 240 ? computeJunglePath(champ?.tags ?? []) : null;
+  const abilities = view?.live.active?.abilities ?? null;
+  // Solo se muestra el brillo cuando hay puntos sin gastar (o en vista previa / calibración).
+  const nextSkill =
+    isPreview || isMoving
+      ? { key: 'R' as const, urgentR: true, reason: isMoving ? 'Mover Q/W/E/R' : 'Vista previa · Niv. 6' }
+      : computeNextSkillKey(level, skillOrder, skillPriority, abilities, champ?.id);
+
+  const objs = view?.live.objectives;
+  const timers = isArenaMode
+    ? []
+    : computeMapTimers({
+        gameTime,
+        mapId,
+        dragonsTaken: !isAram && view ? view.live.teams.blue.dragons.length + view.live.teams.red.dragons.length : 0,
+        baronsTaken: !isAram && view ? view.live.teams.blue.barons + view.live.teams.red.barons : 0,
+        heraldsTaken: !isAram && view ? view.live.teams.blue.heralds + view.live.teams.red.heralds : 0,
+        lastDragonKillAt: objs?.lastDragonKillAt ?? null,
+        lastBaronKillAt: objs?.lastBaronKillAt ?? null,
+        lastHeraldKillAt: objs?.lastHeraldKillAt ?? null,
+      });
+
+  const aramTimer = isAram ? timers[0] : null;
+  const dragonTimer = !isAram ? timers.find((t) => t.id === 'dragon') : null;
+  const baronTimer = !isAram ? timers.find((t) => t.id === 'baron' || t.id === 'herald' || t.id === 'grubs') : null;
+  const inhibTimers = !isAram && !isArenaMode ? computeInhibTimers(gameTime, objs?.inhibsDown) : [];
+
+  const ownedItemIds = (focusRow?.p.items ?? []).map((it) => it.id).filter((id) => id > 0);
+  const nextBuy =
+    !isAram && !isArenaMode
+      ? computeNextBuyTarget(gold, recItemIds, ownedItemIds, meta?.itemsById)
+      : null;
+
+  const csRate = showCs && !isArenaMode ? csPerMin(focusRow?.p.cs ?? (isPreview || isMoving ? 34 : 0), gameTime) : null;
+  const back = showBack && !isArenaMode ? computeBackAdvice({ gameTime, gold, mapId, role }) : null;
+  const junglePlan = showJungle && !isArenaMode && gameTime < 240 ? computeJunglePath(champ?.tags ?? []) : null;
+
+  const targetSlot = nextSkill ? geom.skillSlots[nextSkill.key] : null;
+  const mmInner = geom.minimap.inner;
+  const mmLeft = mmInner.left + mmOffX;
+  const mmTop = mmInner.top - mmOffY;
+
+  const beginOffsetDrag = (
+    e: React.PointerEvent<HTMLDivElement>,
+    kind: 'mm' | 'skill',
+  ) => {
+    if (!isMoving || e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dx = 0;
+    let dy = 0;
+    const apply = kind === 'mm' ? setDragMm : setDragSkill;
+    apply({ dx: 0, dy: 0 });
+    const onMove = (ev: PointerEvent) => {
+      dx = Math.round(ev.clientX - startX);
+      dy = Math.round(ev.clientY - startY);
+      apply({ dx, dy });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (kind === 'mm') {
+        const nextX = Math.max(-220, Math.min(220, (overlay.minimapOffsetX ?? 0) + dx));
+        const nextY = Math.max(-220, Math.min(220, (overlay.minimapOffsetY ?? 0) - dy));
+        onUpdate({ minimapOffsetX: nextX, minimapOffsetY: nextY });
+      } else {
+        const nextX = Math.max(-220, Math.min(220, (overlay.skillOffsetX ?? 0) + dx));
+        const nextY = Math.max(-180, Math.min(180, (overlay.skillOffsetY ?? 0) - dy));
+        onUpdate({ skillOffsetX: nextX, skillOffsetY: nextY });
+      }
+      apply(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   return (
-    <div className="ov-hud-layer" style={{ opacity: overlay.opacity }}>
-      {showSkill && (
-        <div className="ov-skill-guide" style={{ transform: `translateX(-50%) scale(${overlay.scale})` }}>
-          <div className={cx('ov-skill-callout', nextSkill.urgentR && 'urgent')}>
-            <strong>{nextSkill.urgentR ? `¡Sube ${nextSkill.key}!` : `Sube ${nextSkill.key}`}</strong>
-            <span>{isPreview ? 'Vista previa HUD · Niv. 6' : nextSkill.reason}</span>
-          </div>
-          <div className="ov-skill-slots">
-            {HUD_SKILL_KEYS.map((k) => {
-              const active = k === nextSkill.key;
-              return (
-                <div key={k} className={cx('ov-skill-slot', active && 'glow', active && nextSkill.urgentR && 'urgent')}>
-                  <span>{k}</span>
-                  {active && <i aria-hidden="true">▲</i>}
-                </div>
-              );
-            })}
-          </div>
+    <div className="ov-hud-layer" style={{ opacity: 1 }}>
+      {isMoving && (
+        <div className="ov-calib-banner">
+          <span>Modo calibración HUD · Arrastra los marcos naranjas</span>
+          <button
+            type="button"
+            className="ghost"
+            onClick={() =>
+              onUpdate({
+                riftStripPos: null,
+                minimapOffsetX: 0,
+                minimapOffsetY: 0,
+                skillOffsetX: 0,
+                skillOffsetY: 0,
+              })
+            }
+          >
+            Restablecer
+          </button>
+          <button type="button" className="primary" onClick={() => void setHudMove(false)}>
+            Guardar
+          </button>
         </div>
       )}
 
-      {(showMinimap || showCs || back || junglePlan) && (
-        <div className="ov-minimap-timers" style={{ transform: `scale(${overlay.scale})`, transformOrigin: 'bottom right' }}>
-          <div className="ov-mm-head">
-            <span>{isAram ? 'ARAM · Curas' : 'Grieta · Objetivos'}</span>
-            {isPreview && <small>Vista previa</small>}
-          </div>
-          {showMinimap &&
-            timers.map((t) => (
-              <div key={t.id} className={cx('ov-mm-chip', t.status)}>
-                <span className="ov-mm-label">{t.label}</span>
-                <b className="ov-mm-time">{t.remainingSec <= 1 ? 'LISTO' : fmtTimer(t.remainingSec)}</b>
-              </div>
-            ))}
-          {csRate != null && (
-            <div className="ov-mm-stat">
-              <span>{csRate.toFixed(1)} CS/m</span>
-              <b>{Math.round(gold)} oro</b>
-            </div>
-          )}
-          {back && (
-            <div className={cx('ov-mm-advice', back.tone)} title={back.detail}>
-              {back.headline}
-            </div>
-          )}
-          {junglePlan && (
-            <div className="ov-mm-jungle" title={junglePlan.note}>
-              <b>{junglePlan.title}</b>
-              <small>{junglePlan.steps.slice(0, 4).join(' › ')}</small>
-            </div>
-          )}
+      {/* Solo resalta el botón exacto a subir, y desaparece al instante cuando se gasta el punto */}
+      {showSkill && nextSkill && targetSlot && (
+        <div
+          className={cx('ov-skill-target', nextSkill.urgentR && 'urgent', isMoving && 'moving')}
+          style={{
+            left: `${Math.round(targetSlot.left + skillOffX)}px`,
+            top: `${Math.round(targetSlot.top - skillOffY)}px`,
+            width: `${targetSlot.size}px`,
+            height: `${targetSlot.size}px`,
+          }}
+          onPointerDown={(e) => beginOffsetDrag(e, 'skill')}
+        >
+          <span className="ov-skill-tag">
+            {isMoving ? '⠿ Q/W/E/R' : `▲ ${nextSkill.key}`}
+          </span>
         </div>
       )}
+
+      {/* Timers e inhibidores anclados al área interior real del minimapa (sin marco dorado) */}
+      {showMinimap && !isArenaMode && (
+        <div
+          className={cx('ov-mm-overlay', isMoving && 'moving')}
+          style={{
+            left: `${mmLeft}px`,
+            top: `${mmTop}px`,
+            width: `${mmInner.size}px`,
+            height: `${mmInner.size}px`,
+          }}
+          onPointerDown={(e) => beginOffsetDrag(e, 'mm')}
+        >
+          {isMoving && <span className="ov-drag-tag">⠿ Minimapa</span>}
+          {isAram && aramTimer &&
+            ARAM_RELIC_SPOTS.map((pt) => (
+              <div
+                key={pt.id}
+                className={cx('ov-mm-pin aram', aramTimer.status)}
+                style={{ left: `${pt.x * 100}%`, top: `${pt.y * 100}%` }}
+              >
+                <PinIcon kind="heal" />
+                {aramTimer.remainingSec > 1 && <span>{fmtTimer(aramTimer.remainingSec)}</span>}
+              </div>
+            ))}
+          {!isAram && dragonTimer && (
+            <div
+              className={cx('ov-mm-pin obj', dragonTimer.status)}
+              style={{ left: `${SR_PIT_SPOTS.dragon.x * 100}%`, top: `${SR_PIT_SPOTS.dragon.y * 100}%` }}
+            >
+              <PinIcon kind="dragon" />
+              <span>{dragonTimer.remainingSec <= 1 ? '✓' : fmtTimer(dragonTimer.remainingSec)}</span>
+            </div>
+          )}
+          {!isAram && baronTimer && (
+            <div
+              className={cx('ov-mm-pin obj', baronTimer.status)}
+              style={{ left: `${SR_PIT_SPOTS.baron.x * 100}%`, top: `${SR_PIT_SPOTS.baron.y * 100}%` }}
+            >
+              <PinIcon kind="baron" />
+              <span>{baronTimer.remainingSec <= 1 ? '✓' : fmtTimer(baronTimer.remainingSec)}</span>
+            </div>
+          )}
+          {!isAram &&
+            inhibTimers.map((inh) => (
+              <div
+                key={inh.id}
+                className={cx('ov-mm-pin inhib', inh.team === 200 ? 'red' : 'blue')}
+                style={{ left: `${inh.x * 100}%`, top: `${inh.y * 100}%` }}
+                title={`Inhibidor ${inh.lane}`}
+              >
+                <PinIcon kind="inhib" />
+                <span>{fmtTimer(inh.remainingSec)}</span>
+              </div>
+            ))}
+        </div>
+      )}
+
+      {/* Chip movible de CS/oro/próxima compra/back solo en Grieta (esquiva voz/cámara/ajustes de LoL) */}
+      {(csRate != null || nextBuy || back || junglePlan || isMoving) && (() => {
+        const activePos = dragPos ?? overlay.riftStripPos ?? null;
+        const posStyle: React.CSSProperties = activePos
+          ? { left: `${activePos.x}px`, top: `${activePos.y}px`, right: 'auto', bottom: 'auto' }
+          : {
+              left: effectiveFlip ? `${mmLeft + mmInner.size + 62}px` : undefined,
+              right: effectiveFlip ? undefined : `${Math.max(62, vp.w - mmLeft + 62)}px`,
+              bottom: '14px',
+            };
+        const beginDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+          if (!isMoving || e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+          e.preventDefault();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const offX = e.clientX - rect.left;
+          const offY = e.clientY - rect.top;
+          let latest = { x: Math.round(rect.left), y: Math.round(rect.top) };
+          setDragPos(latest);
+          const onMove = (ev: PointerEvent) => {
+            latest = {
+              x: Math.max(8, Math.min(vp.w - Math.round(rect.width) - 8, Math.round(ev.clientX - offX))),
+              y: Math.max(8, Math.min(vp.h - Math.round(rect.height) - 8, Math.round(ev.clientY - offY))),
+            };
+            setDragPos(latest);
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            onUpdate({ riftStripPos: latest });
+            setDragPos(null);
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        };
+        return (
+          <div
+            className={cx('ov-rift-strip', isMoving && 'moving')}
+            style={posStyle}
+            onPointerDown={beginDrag}
+          >
+            {isMoving && (
+              <div className="ov-rift-drag-bar">
+                <span>⠿ CS / Oro / Compra</span>
+              </div>
+            )}
+            {csRate != null && (
+              <span className="ov-rift-pill">
+                <b>{csRate.toFixed(1)}</b> CS/m · <b>{Math.round(gold)}</b>g
+              </span>
+            )}
+            {nextBuy ? (
+              <span className={cx('ov-rift-pill buy', nextBuy.ready && 'ready')} title={`${nextBuy.name} (${nextBuy.cost}g)`}>
+                {nextBuy.ready ? `✓ ${shortItemName(nextBuy.name)}` : `${nextBuy.remaining}g → ${shortItemName(nextBuy.name)}`}
+              </span>
+            ) : (
+              (isPreview || isMoving) && (
+                <span className="ov-rift-pill buy ready">✓ Capítulo Perdido</span>
+              )
+            )}
+            {back && !nextBuy?.ready && (
+              <span className={cx('ov-rift-pill', back.tone)} title={back.detail}>
+                {back.headline}
+              </span>
+            )}
+            {junglePlan && (
+              <span className="ov-rift-pill" title={junglePlan.note}>
+                {junglePlan.steps.slice(0, 4).join(' › ')}
+              </span>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -554,16 +831,16 @@ export function OverlayPage({ mode }: { mode: string }) {
   }, [autoKey, autoKeyDone, view, app.settings.region]);
 
   if (mode === 'augments') {
-    return <OverlayAugments scale={overlay.scale} opacity={overlay.opacity} />;
+    return <OverlayAugments scale={overlay.scale} opacity={1} />;
   }
 
   if (mode === 'hud') {
-    return <OverlayHud overlay={overlay} />;
+    return <OverlayHud overlay={overlay} onUpdate={updateOverlay} />;
   }
 
   if (mode === 'compact-move') {
     return (
-      <div className="ov-compact moving" style={{ zoom: overlay.scale, opacity: overlay.opacity }}>
+      <div className="ov-compact moving" style={{ zoom: overlay.scale, opacity: 1 }}>
         <div
           className="ov-bar ov-drag"
           onMouseDown={(e) => {
@@ -581,13 +858,12 @@ export function OverlayPage({ mode }: { mode: string }) {
 
   if (mode !== 'panel') {
     return (
-      <div className={cx('ov-compact', overlay.corner.endsWith('left') && 'left', overlay.corner.endsWith('right') && 'right')} style={{ zoom: overlay.scale, opacity: overlay.opacity }}>
+      <div className={cx('ov-compact', overlay.corner.endsWith('left') && 'left', overlay.corner.endsWith('right') && 'right')} style={{ zoom: overlay.scale, opacity: 1 }}>
         {view ? (
           <LiveBar
             view={view}
             showGold={overlay.showGold}
             showObjectives={overlay.showObjectives}
-            showTimers={overlay.showTimers !== false}
             showCsGold={overlay.showCsGold !== false}
           />
         ) : (
@@ -620,7 +896,7 @@ export function OverlayPage({ mode }: { mode: string }) {
   };
 
   return (
-    <div className="ov-panel" style={{ zoom: overlay.scale, opacity: overlay.opacity }}>
+    <div className="ov-panel" style={{ zoom: overlay.scale, opacity: 1 }}>
       <header
         className="ov-head"
         onMouseDown={(e) => {

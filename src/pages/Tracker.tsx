@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   fetchTrackerMatchDetail,
   fetchTrackerSummoner,
@@ -490,6 +490,7 @@ function SearchTrackerView({
   const [trendRegion, setTrendRegion] = useState<string>(() => defaultRegion);
   const [trending, setTrending] = useState<TrackerTrendingPlayer[]>([]);
   const [loadingTrend, setLoadingTrend] = useState(false);
+  const searchReqIdRef = useRef(0);
 
   useEffect(() => {
     if (data) return;
@@ -514,10 +515,12 @@ function SearchTrackerView({
         setError('Escribe el Riot ID completo con formato Nombre#TAG (ej. Jugador#LAS).');
         return;
       }
+      const reqId = ++searchReqIdRef.current;
       setLoading(true);
       setError(null);
       try {
         const res = await fetchTrackerSummoner(cleaned, reg, refresh);
+        if (reqId !== searchReqIdRef.current) return;
         setData(res);
         setQuery('');
         setRegion(res.region);
@@ -532,9 +535,10 @@ function SearchTrackerView({
           return next;
         });
       } catch (e) {
+        if (reqId !== searchReqIdRef.current) return;
         setError((e as Error).message || 'No se pudo consultar este jugador.');
       } finally {
-        setLoading(false);
+        if (reqId === searchReqIdRef.current) setLoading(false);
       }
     },
     [],
@@ -887,6 +891,11 @@ function SearchTrackerView({
                 <div className="row center-y gap-s wrap">
                   <h2>{data.riotId}</h2>
                   <span className="chip">{data.region}</span>
+                  {loading && (
+                    <span className="chip" role="status">
+                      Actualizando…
+                    </span>
+                  )}
                   {data.totalSeasonGames > 0 && <span className="chip">{data.totalSeasonGames} partidas en temporada</span>}
                   {profileTags.map((t) => (
                     <span key={t.label} className={cx('scout-tag', t.tone)}>

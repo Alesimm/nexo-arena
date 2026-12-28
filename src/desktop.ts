@@ -54,6 +54,15 @@ export interface DesktopState {
   augments?: DetectedAugmentsState | null;
   /** true cuando la vista previa del HUD click-through (habilidad y minimapa) está activa. */
   hudPreview?: boolean;
+  /** true mientras el usuario está arrastrando el chip de CS/oro en pantalla. */
+  hudMoving?: boolean;
+  /** Escala y posición reales leídas desde PersistedSettings.json de League of Legends. */
+  lolHud?: {
+    found: boolean;
+    globalScale: number;
+    minimapScale: number;
+    minimapFlip: boolean;
+  } | null;
   /** Estado del comprobador de actualizaciones en GitHub Releases. */
   updates?: UpdateState | null;
   /** true si el atajo está activo (por Electron o por respaldo Win32). */
@@ -117,6 +126,7 @@ export const focusMainWindow = (route?: string) => call('focus', { route: route 
 export const refreshDesktopState = () => call('state').then(set);
 export const previewAugmentOverlay = (on: boolean) => call('augments/preview', { on }).then(set);
 export const previewHudOverlay = (on: boolean) => call('hud/preview', { on }).then(set);
+export const setHudMove = (on: boolean) => call('hud/move-rift', { on }).then(set);
 export const minimizeWindow = () => call('window/minimize', {}).then(set);
 export const toggleMaximizeWindow = () => call('window/maximize', {}).then(set);
 export const closeWindow = () => call('window/close', {}).then(set);

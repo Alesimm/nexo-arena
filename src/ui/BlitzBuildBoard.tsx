@@ -332,7 +332,7 @@ export function BlitzBuildBoard({
       const selectedPerkIds = useMatchupRunes
         ? [...matchup!.runes!.primaryIds, ...matchup!.runes!.secondaryIds, ...(matchup!.runes!.statModIds?.length === 3 ? matchup!.runes!.statModIds : [5008, 5008, 5001])]
         : useOpggRunes
-          ? [...opgg!.runes!.primaryIds, ...opgg!.runes!.secondaryIds, 5008, 5008, 5001]
+          ? [...opgg!.runes!.primaryIds, ...opgg!.runes!.secondaryIds, ...(opgg!.runes!.statModIds?.length === 3 ? opgg!.runes!.statModIds : [5008, 5008, 5001])]
           : runeRec
             ? runeRec.perkIds.slice(0, 9)
             : [];
@@ -472,7 +472,7 @@ export function BlitzBuildBoard({
           {opgg?.proBuilds && opgg.proBuilds.length > 0 && (
             <div className="blitz-box">
               <div className="row between center-y">
-                <div className="blitz-sec-label">{mapId === 12 ? 'Referencia Alto Elo (Grieta)' : 'Pro / Alto Elo Builds'}</div>
+                <div className="blitz-sec-label">{mapId === 12 ? 'Referencia Alto Elo (Grieta)' : 'Builds Pro / Alto Elo'}</div>
                 <small className="muted" style={{ fontSize: 10.5 }}>{opgg.proBuilds.length} partidas</small>
               </div>
               <div className="pro-builds">

@@ -7,6 +7,7 @@ import {
   joinRoom,
   leaveRoom,
   requestRoomSync,
+  retryRoomConnection,
   setRoomAutoApply,
   setRoomSyncFlags,
   useRoom,
@@ -102,7 +103,14 @@ export function RoomPage() {
   }
 
   const isHost = room.role === 'host';
-  const statusText = room.status === 'connected' ? 'Conectado' : room.status === 'connecting' ? 'Conectando…' : 'Sin conexión';
+  const statusText =
+    room.status === 'connected'
+      ? 'Conectado'
+      : room.status === 'connecting'
+        ? 'Conectando…'
+        : room.status === 'reconnecting'
+          ? `Reconectando (${room.reconnectAttempt}/5)…`
+          : 'Sin conexión';
 
   return (
     <div className="col gap">
@@ -140,6 +148,11 @@ export function RoomPage() {
             </Btn>
           ) : (
             <>
+              {(room.status === 'error' || room.status === 'reconnecting') && (
+                <Btn small kind="primary" onClick={retryRoomConnection}>
+                  Reintentar ahora
+                </Btn>
+              )}
               <Btn small disabled={room.status !== 'connected'} onClick={requestRoomSync}>
                 Pedir sincronización
               </Btn>

@@ -72,7 +72,9 @@ export type RoomMessage =
   | { type: 'snapshot'; snapshot: RoomSnapshot }
   | { type: 'wheel'; event: RoomWheelEvent }
   | { type: 'request-sync'; peerId: string }
-  | { type: 'leave'; peerId: string };
+  | { type: 'leave'; peerId: string }
+  | { type: 'ping'; at: number }
+  | { type: 'pong'; at: number };
 
 /** Valida de forma segura un mensaje entrante desde un peer externo. */
 export function parseRoomMessage(raw: unknown): RoomMessage | null {
@@ -86,6 +88,12 @@ export function parseRoomMessage(raw: unknown): RoomMessage | null {
   }
   if (m.type === 'leave' && typeof m.peerId === 'string') {
     return { type: 'leave', peerId: m.peerId.slice(0, 64) };
+  }
+  if (m.type === 'ping') {
+    return { type: 'ping', at: typeof m.at === 'number' && Number.isFinite(m.at) ? m.at : Date.now() };
+  }
+  if (m.type === 'pong') {
+    return { type: 'pong', at: typeof m.at === 'number' && Number.isFinite(m.at) ? m.at : Date.now() };
   }
   if (m.type === 'wheel' && m.event && typeof m.event === 'object') {
     const e = m.event as Record<string, unknown>;

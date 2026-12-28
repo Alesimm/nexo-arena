@@ -351,7 +351,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
     return (
       <div className="csug-preview">
         <div className="row between center-y" style={{ marginBottom: 10 }}>
-          <button type="button" className="btn ghost small" onClick={() => setPreviewChamp(null)}>
+          <button type="button" className="btn ghost sm" onClick={() => setPreviewChamp(null)}>
             ← Volver a Sugerencias de pick
           </button>
           <small className="muted">
@@ -438,7 +438,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
                     <span className="csug-hint">
                       {myStat && myStat.games >= 1
                         ? `Tu cuenta: ${Math.round(myStat.winRate * 100)}% WR (${myStat.games}P) · Ver build`
-                        : 'Click para ver build y aumentos'}
+                        : 'Clic para ver build y aumentos'}
                     </span>
                   </button>
                 );
@@ -674,7 +674,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
                     #{idx + 1} · Meta {(s.winRate * 100).toFixed(1)}% WR
                     {s.myWr != null ? ` · Tú ${s.myWr}%` : ''}
                   </small>
-                  <span className="csug-hint">{s.reasons.slice(0, 2).join(' · ') || 'Click para ver build'}</span>
+                  <span className="csug-hint">{s.reasons.slice(0, 2).join(' · ') || 'Clic para ver build'}</span>
                 </button>
               );
             })}

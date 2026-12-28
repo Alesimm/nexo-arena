@@ -1,7 +1,10 @@
 use crate::win32::PhysRect;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,9 +34,9 @@ impl Default for OverlayConfig {
             show_back_advice: true,
             show_jungle_path: true,
             hotkey: "Control+Shift+Space".into(),
-            auto_show: true,
+            auto_show: false,
             corner: "top-center".into(),
-            opacity: 0.92,
+            opacity: 1.0,
             scale: 1.0,
         }
     }
@@ -51,10 +54,12 @@ pub struct OverlayState {
     pub panel_size: Option<(u32, u32)>,
     pub panel_opened_at: u64,
     pub panel_dragging_until: u64,
+    pub programmatic_until: u64,
     pub last_toggle_at: u64,
     pub is_augment_mode: bool,
     pub aug_preview: bool,
     pub hud_preview: bool,
+    pub hud_moving: bool,
     pub detected_augments: Option<Value>,
     pub aug_miss_count: u8,
     pub live_aug_raw: Option<String>,
@@ -77,10 +82,12 @@ impl Default for OverlayState {
             panel_size: None,
             panel_opened_at: 0,
             panel_dragging_until: 0,
+            programmatic_until: 0,
             last_toggle_at: 0,
             is_augment_mode: false,
             aug_preview: false,
             hud_preview: false,
+            hud_moving: false,
             detected_augments: None,
             aug_miss_count: 0,
             live_aug_raw: None,
@@ -91,12 +98,91 @@ impl Default for OverlayState {
     }
 }
 
+/// Instantánea inmutable para aplicar cambios de ventanas Tauri en el hilo principal
+/// SIN sostener jamás ningún `Mutex` (elimina deadlocks AB-BA y reentrantes en Windows).
+#[derive(Clone)]
+pub struct OverlaySnapshot {
+    pub mode: String,
+    pub in_game: bool,
+    pub lol_focused: bool,
+    pub lol_rect: Option<PhysRect>,
+    pub compact_moving: bool,
+    pub compact_pos: Option<(i32, i32)>,
+    pub panel_pos: Option<(i32, i32)>,
+    pub panel_size: Option<(u32, u32)>,
+    pub hud_preview: bool,
+    pub hud_moving: bool,
+    pub aug_preview: bool,
+    pub aug_avg_cy: Option<f64>,
+    pub focus_panel: bool,
+    pub focus_compact: bool,
+    pub config: OverlayConfig,
+}
+
+impl OverlayState {
+    /// Calcula el modo efectivo y devuelve una instantánea lista para despachar al hilo UI.
+    pub fn apply_mode_state(&mut self, req_mode: &str) -> OverlaySnapshot {
+        let mut next = if req_mode == "auto" {
+            if self.config.auto_show && self.in_game && self.lol_focused {
+                "compact"
+            } else {
+                "hidden"
+            }
+        } else {
+            req_mode
+        };
+        if !self.config.enabled {
+            next = "hidden";
+        }
+        let prev_mode = self.mode.clone();
+        if next != "compact" {
+            self.compact_moving = false;
+        }
+        self.mode = next.to_string();
+        let focus_panel = next == "panel" && prev_mode != "panel";
+        if focus_panel {
+            self.panel_opened_at = now_ms();
+        }
+        self.programmatic_until = now_ms() + 350;
+        self.snapshot(focus_panel, false)
+    }
+
+    pub fn snapshot(&self, focus_panel: bool, focus_compact: bool) -> OverlaySnapshot {
+        OverlaySnapshot {
+            mode: self.mode.clone(),
+            in_game: self.in_game,
+            lol_focused: self.lol_focused,
+            lol_rect: self.lol_rect,
+            compact_moving: self.compact_moving,
+            compact_pos: self.compact_pos,
+            panel_pos: self.panel_pos,
+            panel_size: self.panel_size,
+            hud_preview: self.hud_preview,
+            hud_moving: self.hud_moving,
+            aug_preview: self.aug_preview,
+            aug_avg_cy: self
+                .detected_augments
+                .as_ref()
+                .map(|p| p["avgCy"].as_f64().unwrap_or(0.41)),
+            focus_panel,
+            focus_compact,
+            config: self.config.clone(),
+        }
+    }
+}
+
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 pub fn route_window(w: &WebviewWindow, hash: &str) {
-    let js = format!("location.hash = {};", serde_json::to_string(hash).unwrap_or_else(|_| "\"#/\"".into()));
+    let js = format!(
+        "if (location.hash !== {h}) location.hash = {h};",
+        h = serde_json::to_string(hash).unwrap_or_else(|_| "\"#/\"".into())
+    );
     let _ = w.eval(&js);
 }
 
@@ -113,42 +199,42 @@ fn monitor_for_phys_point(app: &AppHandle, px: i32, py: i32) -> Option<tauri::Mo
     app.primary_monitor().ok().flatten()
 }
 
-fn overlay_bounds(app: &AppHandle, lol_rect: Option<PhysRect>) -> (f64, f64, f64, f64, f64) {
+fn overlay_bounds_phys(app: &AppHandle, lol_rect: Option<PhysRect>) -> (i32, i32, i32, i32, f64) {
     if let Some(r) = lol_rect {
         if r.width >= 640 && r.height >= 400 {
             let scale = monitor_for_phys_point(app, r.x + r.width / 2, r.y + r.height / 2)
                 .map(|m| m.scale_factor())
                 .unwrap_or(1.0);
-            return (
-                (r.x as f64) / scale,
-                (r.y as f64) / scale,
-                (r.width as f64) / scale,
-                (r.height as f64) / scale,
-                scale,
-            );
+            return (r.x, r.y, r.width, r.height, scale);
         }
     }
     if let Ok(Some(mon)) = app.primary_monitor() {
         let scale = mon.scale_factor();
         let p = mon.position();
         let s = mon.size();
-        return (
-            (p.x as f64) / scale,
-            (p.y as f64) / scale,
-            (s.width as f64) / scale,
-            (s.height as f64) / scale,
-            scale,
-        );
+        return (p.x, p.y, s.width as i32, s.height as i32, scale);
     }
-    (0.0, 0.0, 1920.0, 1080.0, 1.0)
+    (0, 0, 1920, 1080, 1.0)
 }
 
-fn ensure_overlay_window(app: &AppHandle, label: &str, title: &str, hash: &str, focusable: bool, resizable: bool, w: f64, h: f64) -> Option<WebviewWindow> {
+fn ensure_overlay_window(
+    app: &AppHandle,
+    label: &str,
+    title: &str,
+    hash: &str,
+    focusable: bool,
+    resizable: bool,
+    w: f64,
+    h: f64,
+) -> Option<WebviewWindow> {
     if let Some(win) = app.get_webview_window(label) {
         return Some(win);
     }
     let url = WebviewUrl::App("index.html".into());
-    let init_js = format!("location.hash = {};", serde_json::to_string(hash).unwrap_or_else(|_| "\"#/\"".into()));
+    let init_js = format!(
+        "location.hash = {};",
+        serde_json::to_string(hash).unwrap_or_else(|_| "\"#/\"".into())
+    );
     let mut b = WebviewWindowBuilder::new(app, label, url)
         .initialization_script(&init_js)
         .title(title)
@@ -174,158 +260,219 @@ pub fn hide_window(app: &AppHandle, label: &str) {
     }
 }
 
-pub fn place_compact(app: &AppHandle, st: &OverlayState) {
-    let Some(w) = ensure_overlay_window(app, "compact", "VeyraLoL · Marcador", "#/overlay/compact", false, false, 680.0, 54.0) else {
-        return;
-    };
-    let (bx, by, bw, bh, _) = overlay_bounds(app, st.lol_rect);
-    let cw = (bw - 20.0).min(680.0 * st.config.scale);
-    let ch = (if st.compact_moving { 68.0 } else { 54.0 }) * st.config.scale;
-    let margin = 10.0;
-    let def_left = if st.config.corner.ends_with("left") {
+fn place_compact_snap(app: &AppHandle, snap: &OverlaySnapshot) -> Option<WebviewWindow> {
+    let w = ensure_overlay_window(
+        app,
+        "compact",
+        "VeyraLoL · Marcador",
+        "#/overlay/compact",
+        false,
+        false,
+        680.0,
+        54.0,
+    )?;
+    let (bx, by, bw, bh, sf) = overlay_bounds_phys(app, snap.lol_rect);
+    let cw = (bw - (20.0 * sf).round() as i32)
+        .min((680.0 * snap.config.scale * sf).round() as i32)
+        .max(200);
+    let ch = ((if snap.compact_moving { 68.0 } else { 54.0 }) * snap.config.scale * sf).round() as i32;
+    let margin = (10.0 * sf).round() as i32;
+    let def_left = if snap.config.corner.ends_with("left") {
         bx + margin
-    } else if st.config.corner.ends_with("right") {
+    } else if snap.config.corner.ends_with("right") {
         bx + bw - cw - margin
     } else {
-        bx + (bw - cw) / 2.0
+        bx + (bw - cw) / 2
     };
-    let def_top = if st.config.corner.starts_with("top") { by + margin } else { by + bh - ch - margin };
-    let (left, top) = if let Some((cx, cy)) = st.compact_pos {
+    let def_top = if snap.config.corner.starts_with("top") {
+        by + margin
+    } else {
+        by + bh - ch - margin
+    };
+    let (left, top) = if let Some((cx, cy)) = snap.compact_pos {
         (
-            (cx as f64).clamp(bx, (bx + bw - cw).max(bx)),
-            (cy as f64).clamp(by, (by + bh - ch).max(by)),
+            ((cx as f64 * sf).round() as i32).clamp(bx, (bx + bw - cw).max(bx)),
+            ((cy as f64 * sf).round() as i32).clamp(by, (by + bh - ch).max(by)),
         )
     } else {
         (def_left, def_top)
     };
-    let _ = w.set_size(Size::Logical(LogicalSize { width: cw, height: ch }));
-    let _ = w.set_position(Position::Logical(LogicalPosition { x: left, y: top }));
+    let _ = w.set_size(Size::Physical(PhysicalSize {
+        width: cw as u32,
+        height: ch as u32,
+    }));
+    let _ = w.set_position(Position::Physical(PhysicalPosition { x: left, y: top }));
+    Some(w)
 }
 
-pub fn place_panel(app: &AppHandle, st: &OverlayState) {
-    let Some(w) = ensure_overlay_window(app, "panel", "VeyraLoL · Panel", "#/overlay/panel", true, true, 1060.0, 690.0) else {
-        return;
-    };
-    let (bx, by, bw, bh, _) = overlay_bounds(app, st.lol_rect);
-    let pw = st
+fn place_panel_snap(app: &AppHandle, snap: &OverlaySnapshot) -> Option<WebviewWindow> {
+    let w = ensure_overlay_window(
+        app,
+        "panel",
+        "VeyraLoL · Panel",
+        "#/overlay/panel",
+        true,
+        true,
+        1060.0,
+        690.0,
+    )?;
+    let (bx, by, bw, bh, sf) = overlay_bounds_phys(app, snap.lol_rect);
+    let min_w = (560.0 * sf).round() as i32;
+    let min_h = (400.0 * sf).round() as i32;
+    let pad = (24.0 * sf).round() as i32;
+    let pw = snap
         .panel_size
-        .map(|s| (s.0 as f64).clamp(560.0f64.min(bw - 24.0), (bw - 24.0).max(560.0)))
-        .unwrap_or_else(|| (bw - 36.0).min(1180.0 * st.config.scale));
-    let ph = st
+        .map(|s| ((s.0 as f64 * sf).round() as i32).clamp(min_w.min(bw - pad), (bw - pad).max(min_w)))
+        .unwrap_or_else(|| (bw - (32.0 * sf).round() as i32).min((1440.0 * snap.config.scale * sf).round() as i32));
+    let ph = snap
         .panel_size
-        .map(|s| (s.1 as f64).clamp(400.0f64.min(bh - 24.0), (bh - 24.0).max(400.0)))
-        .unwrap_or_else(|| (bh - 36.0).min(750.0 * st.config.scale));
-    let def_left = bx + (bw - pw) / 2.0;
-    let def_top = by + (bh - ph) / 2.0;
-    let (left, top) = if let Some((px, py)) = st.panel_pos {
+        .map(|s| ((s.1 as f64 * sf).round() as i32).clamp(min_h.min(bh - pad), (bh - pad).max(min_h)))
+        .unwrap_or_else(|| (bh - (32.0 * sf).round() as i32).min((860.0 * snap.config.scale * sf).round() as i32));
+    let def_left = bx + (bw - pw) / 2;
+    let def_top = by + (bh - ph) / 2;
+    let (left, top) = if let Some((px, py)) = snap.panel_pos {
         (
-            (px as f64).clamp(bx, (bx + bw - pw).max(bx)),
-            (py as f64).clamp(by, (by + bh - ph).max(by)),
+            ((px as f64 * sf).round() as i32).clamp(bx, (bx + bw - pw).max(bx)),
+            ((py as f64 * sf).round() as i32).clamp(by, (by + bh - ph).max(by)),
         )
     } else {
         (def_left, def_top)
     };
-    let _ = w.set_size(Size::Logical(LogicalSize { width: pw, height: ph }));
-    let _ = w.set_position(Position::Logical(LogicalPosition { x: left, y: top }));
+    let _ = w.set_size(Size::Physical(PhysicalSize {
+        width: pw as u32,
+        height: ph as u32,
+    }));
+    let _ = w.set_position(Position::Physical(PhysicalPosition { x: left, y: top }));
+    Some(w)
 }
 
-pub fn set_mode(app: &AppHandle, st: &mut OverlayState, req_mode: &str) {
-    let mut next = if req_mode == "auto" {
-        if st.config.auto_show && st.in_game && st.lol_focused { "compact" } else { "hidden" }
-    } else {
-        req_mode
-    };
-    if !st.config.enabled {
-        next = "hidden";
-    }
-    if next != "compact" {
-        st.compact_moving = false;
-    }
-    st.mode = next.to_string();
-
-    if next != "panel" {
+/// Aplica el estado completo de overlays. DEBE llamarse exclusivamente en el hilo principal UI
+/// y SIN sostener ningún `Mutex` para evitar deadlocks en Windows WebView2.
+fn apply_overlay_snapshot(app: &AppHandle, snap: OverlaySnapshot) {
+    // 1. Panel & Marcador compacto
+    if snap.mode != "panel" {
         hide_window(app, "panel");
     }
-
-    let keep_compact = st.config.enabled && st.config.auto_show && st.in_game && st.lol_focused;
-    if next == "hidden" || (next != "compact" && !keep_compact) {
+    let keep_compact = snap.config.enabled && snap.config.auto_show && snap.in_game && snap.lol_focused;
+    if snap.mode == "hidden" || (snap.mode != "compact" && !keep_compact) {
         hide_window(app, "compact");
     }
-    if next == "hidden" {
-        return;
-    }
 
-    if next == "panel" {
-        st.panel_opened_at = now_ms();
-        place_panel(app, st);
-        if let Some(w) = app.get_webview_window("panel") {
+    if snap.mode == "panel" {
+        if let Some(w) = place_panel_snap(app, &snap) {
+            let _ = w.set_always_on_top(true);
             let _ = w.set_ignore_cursor_events(false);
             route_window(&w, "#/overlay/panel");
             let _ = w.show();
-            let _ = w.set_focus();
+            if snap.focus_panel {
+                let _ = w.set_focus();
+            }
         }
-    } else {
-        place_compact(app, st);
-        if let Some(w) = app.get_webview_window("compact") {
-            let _ = w.set_ignore_cursor_events(!st.compact_moving);
-            let _ = w.set_focusable(st.compact_moving);
-            route_window(&w, if st.compact_moving { "#/overlay/compact-move" } else { "#/overlay/compact" });
+    } else if snap.mode == "compact" || keep_compact {
+        if let Some(w) = place_compact_snap(app, &snap) {
+            let _ = w.set_always_on_top(true);
+            let _ = w.set_ignore_cursor_events(!snap.compact_moving);
+            route_window(
+                &w,
+                if snap.compact_moving {
+                    "#/overlay/compact-move"
+                } else {
+                    "#/overlay/compact"
+                },
+            );
             let _ = w.show();
         }
     }
-}
 
-pub fn sync_hud_overlay(app: &AppHandle, st: &OverlayState) {
-    let any_hud = st.config.show_skill_glow || st.config.show_minimap_timers || st.config.show_cs_gold || st.config.show_back_advice || st.config.show_jungle_path;
-    let want = st.hud_preview || (st.config.enabled && any_hud && st.in_game && st.lol_focused);
-    if !want {
+    // 2. HUD click-through (Q/W/E/R + minimapa)
+    let any_hud = snap.config.show_skill_glow
+        || snap.config.show_minimap_timers
+        || snap.config.show_cs_gold
+        || snap.config.show_back_advice
+        || snap.config.show_jungle_path;
+    let want_hud = snap.hud_preview || snap.hud_moving || (snap.config.enabled && any_hud && snap.in_game && snap.lol_focused);
+    if !want_hud {
         hide_window(app, "hud");
-        return;
-    }
-    let (bx, by, bw, bh, _) = overlay_bounds(app, st.lol_rect);
-    let Some(w) = ensure_overlay_window(app, "hud", "VeyraLoL · HUD", "#/overlay/hud", false, false, bw, bh) else {
-        return;
-    };
-    let _ = w.set_ignore_cursor_events(true);
-    let _ = w.set_position(Position::Logical(LogicalPosition { x: bx, y: by }));
-    let _ = w.set_size(Size::Logical(LogicalSize { width: bw, height: bh }));
-    route_window(&w, "#/overlay/hud");
-    let _ = w.show();
-}
-
-pub fn show_aug_overlay(app: &AppHandle, st: &mut OverlayState, payload: Value) {
-    let avg_cy = payload["avgCy"].as_f64().unwrap_or(0.41);
-    st.detected_augments = Some(payload);
-    let (bx, by, bw, bh, _) = overlay_bounds(app, st.lol_rect);
-    let ah = (86.0 * st.config.scale).round();
-    let ratio_y = (avg_cy + 0.25).clamp(0.55, 0.86);
-    let top = if st.aug_preview {
-        by + bh * 0.68
     } else {
-        by + bh * ratio_y - ah / 2.0
-    };
-    let Some(w) = ensure_overlay_window(app, "augments", "VeyraLoL · Aumentos", "#/overlay/augments", false, false, bw, ah) else {
-        return;
-    };
-    let _ = w.set_ignore_cursor_events(true);
-    let _ = w.set_position(Position::Logical(LogicalPosition { x: bx, y: top.round() }));
-    let _ = w.set_size(Size::Logical(LogicalSize { width: bw.round(), height: ah }));
-    route_window(&w, "#/overlay/augments");
-    let _ = w.show();
-}
-
-pub fn hide_aug_overlay(app: &AppHandle, st: &mut OverlayState) {
-    st.detected_augments = None;
-    st.aug_miss_count = 0;
-    hide_window(app, "augments");
-}
-
-pub fn sync_main_window_geometry(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
+        let (bx, by, bw, bh, sf) = overlay_bounds_phys(app, snap.lol_rect);
+        if let Some(w) = ensure_overlay_window(
+            app,
+            "hud",
+            "VeyraLoL · HUD",
+            "#/overlay/hud",
+            false,
+            false,
+            (bw as f64) / sf,
+            (bh as f64) / sf,
+        ) {
+            let _ = w.set_always_on_top(true);
+            let _ = w.set_ignore_cursor_events(!snap.hud_moving);
+            let _ = w.set_position(Position::Physical(PhysicalPosition { x: bx, y: by }));
+            let _ = w.set_size(Size::Physical(PhysicalSize {
+                width: bw.max(1) as u32,
+                height: bh.max(1) as u32,
+            }));
+            route_window(&w, "#/overlay/hud");
+            let _ = w.show();
+        }
     }
+
+    // 3. Aumentos OCR
+    if let Some(avg_cy) = snap.aug_avg_cy {
+        let (bx, by, bw, bh, sf) = overlay_bounds_phys(app, snap.lol_rect);
+        let ah = (86.0 * snap.config.scale * sf).round() as i32;
+        let ratio_y = if snap.aug_preview {
+            0.68
+        } else {
+            (avg_cy + 0.25).clamp(0.55, 0.86)
+        };
+        let top = by + ((bh as f64) * ratio_y).round() as i32 - ah / 2;
+        if let Some(w) = ensure_overlay_window(
+            app,
+            "augments",
+            "VeyraLoL · Aumentos",
+            "#/overlay/augments",
+            false,
+            false,
+            (bw as f64) / sf,
+            (ah as f64) / sf,
+        ) {
+            let _ = w.set_always_on_top(true);
+            let _ = w.set_ignore_cursor_events(true);
+            let _ = w.set_position(Position::Physical(PhysicalPosition { x: bx, y: top }));
+            let _ = w.set_size(Size::Physical(PhysicalSize {
+                width: bw.max(1) as u32,
+                height: ah.max(1) as u32,
+            }));
+            route_window(&w, "#/overlay/augments");
+            let _ = w.show();
+        }
+    } else {
+        hide_window(app, "augments");
+    }
+}
+
+/// Despacha de forma segura (no bloqueante) la sincronización de overlays al hilo principal UI.
+pub fn dispatch_overlay_sync(app: &AppHandle, snap: OverlaySnapshot) {
+    let ah = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        apply_overlay_snapshot(&ah, snap);
+    });
+}
+
+/// Restaura y enfoca la ventana principal de forma segura en el hilo principal UI.
+pub fn sync_main_window_geometry(app: &AppHandle, route: Option<String>) {
+    let ah = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = ah.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+            if let Some(r) = route {
+                route_window(&w, &format!("#/{r}"));
+            }
+        }
+    });
 }
 
 pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -333,8 +480,10 @@ pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
     let (init_w, init_h) = if let Ok(Some(mon)) = app.primary_monitor() {
         let sf = mon.scale_factor();
         let wa = mon.work_area();
-        let ww = ((wa.size.width as f64) / sf - 24.0).clamp(1180.0, 1440.0);
-        let wh = ((wa.size.height as f64) / sf - 24.0).clamp(700.0, 900.0);
+        let full_w = (wa.size.width as f64) / sf;
+        let full_h = (wa.size.height as f64) / sf;
+        let ww = (full_w - 48.0).clamp(980.0, 1280.0).min(full_w);
+        let wh = (full_h - 48.0).clamp(640.0, 810.0).min(full_h);
         (ww, wh)
     } else {
         (1280.0, 800.0)
@@ -348,7 +497,13 @@ pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
         .background_color(bg)
         .center()
         .visible(!start_minimized);
-    if let Ok(icon_img) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
+
+    // Usa el icono embebido oficial (`icon.ico` -> crisp 16/32/48/64/256) o fallback `64x64.png`.
+    let icon_opt = app
+        .default_window_icon()
+        .cloned()
+        .or_else(|| tauri::image::Image::from_bytes(include_bytes!("../icons/64x64.png")).ok());
+    if let Some(icon_img) = icon_opt {
         b = b.icon(icon_img).unwrap_or_else(|_| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("VeyraLoL")
@@ -364,7 +519,9 @@ pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
 }
 
 pub fn phys_pos_to_logical(app: &AppHandle, pos: PhysicalPosition<i32>) -> (i32, i32) {
-    let sf = monitor_for_phys_point(app, pos.x, pos.y).map(|m| m.scale_factor()).unwrap_or(1.0);
+    let sf = monitor_for_phys_point(app, pos.x, pos.y)
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0);
     (((pos.x as f64) / sf).round() as i32, ((pos.y as f64) / sf).round() as i32)
 }
 

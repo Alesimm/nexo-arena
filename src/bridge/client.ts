@@ -46,9 +46,19 @@ export interface LiveGame {
   gameTime: number;
   gameMode?: string;
   me: string | null;
-  active: { gold: number | null; level: number | null } | null;
+  active: {
+    gold: number | null;
+    level: number | null;
+    abilities?: { Q: number; W: number; E: number; R: number } | null;
+  } | null;
   players: LivePlayer[];
   teams: { blue: TeamTotals; red: TeamTotals };
+  objectives?: {
+    lastDragonKillAt: number | null;
+    lastBaronKillAt: number | null;
+    lastHeraldKillAt: number | null;
+    inhibsDown: { structure: string; team: 100 | 200; lane: 'TOP' | 'MID' | 'BOT'; killedAt: number }[];
+  };
   feed: { t: number; kind: 'tower' | 'inhib' | 'dragon' | 'baron' | 'herald'; team: number; detail?: string }[];
   winnerTeam: number | null;
 }
@@ -331,7 +341,7 @@ export interface OpggBuildData {
   starter: { ids: number[]; play: number; win: number } | null;
   extraItems: number[];
   spells: number[];
-  runes: { primaryStyleId: number; primaryIds: number[]; secondaryStyleId: number; secondaryIds: number[]; play: number; win: number } | null;
+  runes: { primaryStyleId: number; primaryIds: number[]; secondaryStyleId: number; secondaryIds: number[]; statModIds?: number[]; play: number; win: number } | null;
   skills: { order: ('Q' | 'W' | 'E' | 'R')[]; priority: ('Q' | 'W' | 'E')[]; play: number; win: number } | null;
   counters: { championId: string; name: string; play: number; win: number; winRate: number }[];
   proBuilds?: OpggProBuild[];
@@ -520,6 +530,73 @@ export interface OpggPicksData {
   synergies: OpggSynergyPick[];
 }
 
+export interface ClientCacheStats {
+  builds: number;
+  matchups: number;
+  summoners: number;
+  matchDetails: number;
+  picks: number;
+  trending: number;
+  total: number;
+}
+
+export interface BackendCacheStats {
+  diskFiles: number;
+  diskBytes: number;
+  memBuilds: number;
+  memScouts: number;
+  memProfiles: number;
+}
+
+export function getClientCacheStats(): ClientCacheStats {
+  const builds = buildClientCache.size;
+  const matchups = matchupClientCache.size;
+  const summoners = summonerClientCache.size;
+  const matchDetails = matchDetailClientCache.size;
+  const picks = picksClientCache.size;
+  const trending = trendingClientCache.size;
+  return {
+    builds,
+    matchups,
+    summoners,
+    matchDetails,
+    picks,
+    trending,
+    total: builds + matchups + summoners + matchDetails + picks + trending,
+  };
+}
+
+export function clearClientCaches(): void {
+  buildClientCache.clear();
+  matchupClientCache.clear();
+  summonerClientCache.clear();
+  matchDetailClientCache.clear();
+  picksClientCache.clear();
+  trendingClientCache.clear();
+}
+
+export async function fetchBackendCacheStats(): Promise<BackendCacheStats | null> {
+  try {
+    const res = await apiFetch('/bridge/cache/stats');
+    if (!res.ok) return null;
+    return (await res.json()) as BackendCacheStats;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearAllCaches(): Promise<{ removedDisk: number; removedMem: number }> {
+  clearClientCaches();
+  try {
+    const res = await apiFetch('/bridge/cache/clear', { method: 'POST' });
+    if (!res.ok) return { removedDisk: 0, removedMem: 0 };
+    const body = (await res.json()) as { removedDisk?: number; removedMem?: number };
+    return { removedDisk: body.removedDisk ?? 0, removedMem: body.removedMem ?? 0 };
+  } catch {
+    return { removedDisk: 0, removedMem: 0 };
+  }
+}
+
 const picksClientCache = new Map<string, { at: number; data: OpggPicksData }>();
 
 export async function fetchOpggPicks(position: string, ally?: string | null, allyPos?: string | null, refresh = false): Promise<OpggPicksData | null> {
@@ -533,7 +610,7 @@ export async function fetchOpggPicks(position: string, ally?: string | null, all
     const res = await apiFetch(`/bridge/meta/picks?${q}`);
     if (!res.ok) return null;
     const data = (await res.json()) as OpggPicksData;
-    picksClientCache.set(ckey, { at: Date.now(), data });
+    setBounded(picksClientCache, ckey, data, 24);
     return data;
   } catch {
     return null;
@@ -579,6 +656,7 @@ export interface LcuMatchDetailPlayer {
   vision: number;
   wardsPlaced: number;
   wardsKilled: number;
+  controlWards?: number;
   firstBlood: boolean;
   multiKill: number;
   spells: number[];
@@ -664,18 +742,18 @@ export interface TrackerTrendingPlayer {
   hotStreak: boolean;
 }
 
-const trendingClientCache = new Map<string, { at: number; players: TrackerTrendingPlayer[] }>();
+const trendingClientCache = new Map<string, { at: number; data: TrackerTrendingPlayer[] }>();
 
 export async function fetchTrackerTrending(region: string): Promise<TrackerTrendingPlayer[]> {
   const reg = region.toUpperCase();
   const hit = trendingClientCache.get(reg);
-  if (hit && Date.now() - hit.at < 15 * 60_000) return hit.players;
+  if (hit && Date.now() - hit.at < 15 * 60_000) return hit.data;
   try {
     const res = await apiFetch(`/bridge/tracker/trending?region=${encodeURIComponent(reg)}`);
     if (!res.ok) return [];
     const body = (await res.json()) as { players?: TrackerTrendingPlayer[] };
     const players = Array.isArray(body.players) ? body.players : [];
-    if (players.length > 0) trendingClientCache.set(reg, { at: Date.now(), players });
+    if (players.length > 0) setBounded(trendingClientCache, reg, players, 12);
     return players;
   } catch {
     return [];

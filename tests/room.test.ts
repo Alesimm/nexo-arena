@@ -47,6 +47,8 @@ describe('protocolo de salas P2P (Paso 5)', () => {
       type: 'leave',
       peerId: 'p2',
     });
+    expect(parseRoomMessage({ type: 'ping', at: 555 })).toEqual({ type: 'ping', at: 555 });
+    expect(parseRoomMessage({ type: 'pong', at: 556 })).toEqual({ type: 'pong', at: 556 });
 
     const wheel = parseRoomMessage({
       type: 'wheel',

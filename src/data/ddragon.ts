@@ -107,25 +107,30 @@ export function useChampions(): ChampState {
   return st;
 }
 
-let abilitiesCache: Promise<Record<string, ChampAbility[]>> | null = null;
+const abilitiesCache = new Map<string, Promise<Record<string, ChampAbility[]>>>();
 
 /** Habilidades de todos los campeones (archivo grande: solo se descarga al abrir ese minijuego). */
 export function loadAbilities(version: string, locale = getState().settings.locale): Promise<Record<string, ChampAbility[]>> {
-  abilitiesCache ??= getJson<{
-    data: Record<string, { spells: { name: string; image: { full: string } }[]; passive: { name: string; image: { full: string } } }>;
-  }>(`${CDN}/cdn/${version}/data/${locale}/championFull.json`).then((raw) => {
-    const out: Record<string, ChampAbility[]> = {};
-    const slots = ['Q', 'W', 'E', 'R'] as const;
-    for (const [id, c] of Object.entries(raw.data)) {
-      out[id] = [
-        { name: c.passive.name, icon: `${CDN}/cdn/${version}/img/passive/${c.passive.image.full}`, slot: 'P' },
-        ...c.spells.slice(0, 4).map((s, i) => ({ name: s.name, icon: `${CDN}/cdn/${version}/img/spell/${s.image.full}`, slot: slots[i] })),
-      ];
-    }
-    return out;
-  });
-  abilitiesCache.catch(() => (abilitiesCache = null));
-  return abilitiesCache;
+  const key = `${version}:${locale}`;
+  let req = abilitiesCache.get(key);
+  if (!req) {
+    req = getJson<{
+      data: Record<string, { spells: { name: string; image: { full: string } }[]; passive: { name: string; image: { full: string } } }>;
+    }>(`${CDN}/cdn/${version}/data/${locale}/championFull.json`).then((raw) => {
+      const out: Record<string, ChampAbility[]> = {};
+      const slots = ['Q', 'W', 'E', 'R'] as const;
+      for (const [id, c] of Object.entries(raw.data)) {
+        out[id] = [
+          { name: c.passive.name, icon: `${CDN}/cdn/${version}/img/passive/${c.passive.image.full}`, slot: 'P' },
+          ...c.spells.slice(0, 4).map((s, i) => ({ name: s.name, icon: `${CDN}/cdn/${version}/img/spell/${s.image.full}`, slot: slots[i] })),
+        ];
+      }
+      return out;
+    });
+    req.catch(() => abilitiesCache.delete(key));
+    abilitiesCache.set(key, req);
+  }
+  return req;
 }
 
 export const img = {

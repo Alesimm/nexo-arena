@@ -1,67 +1,150 @@
-import { useRef, useState, type ReactNode } from 'react';
-import { PHASE_LABEL, setDemo, useBridge } from '../bridge/client';
-import { ACCENTS, GAME_MODES, OVERLAY_CORNERS, OVERLAY_HOTKEYS, REGIONS, type MatchDefaults, type OverlayCorner, type OverlaySettings } from '../core/types';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  clearAllCaches,
+  fetchBackendCacheStats,
+  getClientCacheStats,
+  PHASE_LABEL,
+  setDemo,
+  useBridge,
+  type BackendCacheStats,
+  type ClientCacheStats,
+} from '../bridge/client';
+import {
+  ACCENTS,
+  GAME_MODES,
+  LEGAL_API_SHORT,
+  OVERLAY_CORNERS,
+  OVERLAY_HOTKEYS,
+  REGIONS,
+  type MatchDefaults,
+  type OverlayCorner,
+  type OverlaySettings,
+} from '../core/types';
 import { useChampions } from '../data/ddragon';
-import { checkUpdates, downloadUpdate, installUpdate, openExternalUrl, previewAugmentOverlay, previewHudOverlay, pushUpdateConfig, quitApp, setAutostart, setOverlayMode, useDesktop } from '../desktop';
+import {
+  checkUpdates,
+  downloadUpdate,
+  installUpdate,
+  openExternalUrl,
+  previewAugmentOverlay,
+  previewHudOverlay,
+  pushUpdateConfig,
+  quitApp,
+  setAutostart,
+  setHudMove,
+  setOverlayMode,
+  useDesktop,
+} from '../desktop';
 import { exportData, importData, loadDemoPlayers, resetAll, saveSettings, useApp } from '../store/store';
 import { ACCENT_COLORS } from '../theme';
-import { askConfirm, Btn, cx, Field, navigate, Segmented, Stat, Switch } from '../ui/kit';
-import { LEGAL_API, LEGAL_LJJ } from './Misc';
+import { askConfirm, Btn, cx, Field, navigate, Segmented, Switch } from '../ui/kit';
+import { LEGAL_LJJ } from './Misc';
 
 const SECTIONS = [
-  { id: 'general', label: 'General', text: 'Grupo, región e idioma' },
-  { id: 'partidas', label: 'Partidas', text: 'Valores por defecto' },
-  { id: 'overlay', label: 'Overlay', text: 'Panel dentro del juego' },
-  { id: 'apariencia', label: 'Apariencia', text: 'Color, tamaño y animaciones' },
-  { id: 'conexion', label: 'Conexión', text: 'Cliente local y fuentes del meta' },
-  { id: 'actualizaciones', label: 'Actualizaciones', text: 'Versión y mejoras automáticas' },
-  { id: 'datos', label: 'Datos', text: 'Copias de seguridad' },
+  { id: 'general', label: 'General', text: 'Región, inicio y partidas' },
+  { id: 'overlay', label: 'Overlay y HUD', text: 'Marcador, aumentos y calibración' },
+  { id: 'apariencia', label: 'Apariencia', text: 'Color, escala y lectura' },
+  { id: 'sistema', label: 'Sistema y Datos', text: 'Actualizaciones, caché y copias' },
 ] as const;
 
 type SectionId = (typeof SECTIONS)[number]['id'];
 
-const hotkeyLabel = (accelerator: string) => accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
+const hotkeyLabel = (accelerator: string) =>
+  accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
 
 const CORNER_LABEL: Record<OverlayCorner, string> = {
-  'top-left': 'Arriba a la izquierda',
-  'top-center': 'Arriba al centro',
-  'top-right': 'Arriba a la derecha',
-  'bottom-left': 'Abajo a la izquierda',
-  'bottom-right': 'Abajo a la derecha',
+  'top-left': 'Arriba izquierda',
+  'top-center': 'Arriba centro',
+  'top-right': 'Arriba derecha',
+  'bottom-left': 'Abajo izquierda',
+  'bottom-right': 'Abajo derecha',
 };
 
-function Group({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
+function resolveSection(raw?: string): SectionId {
+  if (raw === 'partidas') return 'general';
+  if (raw === 'conexion' || raw === 'actualizaciones' || raw === 'datos') return 'sistema';
+  return SECTIONS.some((s) => s.id === raw) ? (raw as SectionId) : 'general';
+}
+
+function Group({
+  title,
+  hint,
+  actions,
+  children,
+}: {
+  title: string;
+  hint?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <section className="set-group">
-      <header>
-        <h2>{title}</h2>
-        {hint && <p className="muted">{hint}</p>}
+      <header className="set-group-head">
+        <div>
+          <h2>{title}</h2>
+          {hint && <p className="muted">{hint}</p>}
+        </div>
+        {actions && <div className="row gap-s wrap">{actions}</div>}
       </header>
       <div className="set-card">{children}</div>
     </section>
   );
 }
 
-// ───────── Secciones ─────────
+// ───────── 1. General ─────────
 
 function General() {
   const { settings } = useApp();
+  const bridge = useBridge();
   const desktop = useDesktop();
+  const { data: champs, error: champsErr } = useChampions();
+  const setMatch = (change: Partial<MatchDefaults>) => saveSettings({ match: { ...settings.match, ...change } });
+
+  const lolOnline = Boolean(bridge?.lcu.connected);
+  const lolValue = lolOnline
+    ? bridge?.lcu.me || PHASE_LABEL[bridge?.lcu.phase ?? ''] || 'Conectado'
+    : bridge
+      ? 'En espera'
+      : 'Solo escritorio';
+
   return (
     <>
-      <Group title="Grupo" hint="Cómo se llama vuestro grupo y de qué servidor sois.">
-        <Field label="Nombre del grupo">
-          <input value={settings.groupName} onChange={(e) => saveSettings({ groupName: e.target.value })} maxLength={40} />
-        </Field>
+      <div className="set-status-bar">
+        <div className={cx('set-status-pill', lolOnline && 'ok')}>
+          <span className="set-status-label">
+            <i aria-hidden="true" />
+            Cliente de LoL
+          </span>
+          <strong>{lolValue}</strong>
+        </div>
+        <div className={cx('set-status-pill', champs && 'ok')}>
+          <span className="set-status-label">
+            <i aria-hidden="true" />
+            Datos del juego
+          </span>
+          <strong>{champs ? `Parche ${champs.version}` : champsErr ? 'Sin conexión' : 'Cargando…'}</strong>
+        </div>
+        <div className="set-status-pill ok">
+          <span className="set-status-label">
+            <i aria-hidden="true" />
+            Versión
+          </span>
+          <strong>v{desktop?.version ?? '1.3.0'}</strong>
+        </div>
+      </div>
+
+      <Group title="Preferencias principales" hint="Servidor, idioma de los datos y comportamiento al entrar en partida.">
         <div className="form-grid">
-          <Field label="Región por defecto" hint="La que se propone al crear un jugador.">
+          <Field label="Región predeterminada">
             <select value={settings.region} onChange={(e) => saveSettings({ region: e.target.value })}>
               {REGIONS.map((r) => (
-                <option key={r}>{r}</option>
+                <option key={r} value={r}>
+                  {r}
+                </option>
               ))}
             </select>
           </Field>
-          <Field label="Idioma de los campeones" hint="Se aplica al reiniciar la app.">
+          <Field label="Idioma de datos" hint="Se aplica al reiniciar la ventana.">
             <select value={settings.locale} onChange={(e) => saveSettings({ locale: e.target.value })}>
               <option value="es_MX">Español (Latinoamérica)</option>
               <option value="es_AR">Español (Argentina)</option>
@@ -71,100 +154,174 @@ function General() {
             </select>
           </Field>
         </div>
+        <Field label="Nombre del grupo">
+          <input
+            value={settings.groupName}
+            onChange={(e) => saveSettings({ groupName: e.target.value })}
+            maxLength={40}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </Field>
+        <div className="set-divider" />
+        <Switch
+          label="Abrir «En vivo» automáticamente al entrar en selección o partida"
+          hint="Cambia de vista en cuanto League of Legends inicia una sala o partida real."
+          checked={settings.autoOpenLive}
+          onChange={(autoOpenLive) => saveSettings({ autoOpenLive })}
+        />
       </Group>
+
       {desktop && (
-        <Group title="Segundo plano y bandeja del sistema" hint="Mantén VeyraLoL detectando partidas de LoL aunque cierres la ventana.">
+        <Group title="Segundo plano en Windows" hint="Controla cómo permanece activa la app cuando cierras la ventana.">
           <Switch
-            label="Minimizar a la bandeja del sistema al cerrar (X)"
-            hint="Si está activo, al pulsar X la app queda en el área de notificación junto al reloj y puedes volver a abrirla con un clic."
+            label="Minimizar a la bandeja al cerrar (X)"
+            hint="Sigue detectando partidas junto al reloj; un clic en el icono vuelve a abrirla."
             checked={settings.closeToTray !== false}
             onChange={(closeToTray) => saveSettings({ closeToTray })}
           />
           <Switch
-            label="Iniciar VeyraLoL con Windows (en la bandeja)"
-            hint="Arranca en silencio junto al reloj para detectar League of Legends sin abrir ventana."
+            label="Iniciar con Windows en segundo plano"
+            hint="Arranca silenciosamente en la bandeja del sistema."
             checked={Boolean(desktop.autostart)}
             onChange={(on) => void setAutostart(on)}
           />
-          <div className="row gap wrap">
-            <Btn kind="ghost" onClick={() => void quitApp()}>
+          <div className="row end">
+            <Btn small kind="ghost" onClick={() => void quitApp()}>
               Cerrar VeyraLoL por completo
             </Btn>
           </div>
         </Group>
       )}
+
+      <Group title="Valores por defecto · Arena Amigos" hint="Configuración inicial al crear partidas personalizadas o torneos.">
+        <div className="form-grid">
+          <Field label="Modalidad" group>
+            <Segmented
+              value={settings.match.teamSize}
+              onChange={(teamSize) => setMatch({ teamSize })}
+              options={[1, 2, 3, 4, 5].map((n) => ({ value: n, label: `${n}v${n}` }))}
+            />
+          </Field>
+          <Field label="Modo de juego">
+            <select value={settings.match.gameMode} onChange={(e) => setMatch({ gameMode: e.target.value })}>
+              {GAME_MODES.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Reparto de equipos" group>
+            <Segmented
+              value={settings.match.balance}
+              onChange={(balance) => setMatch({ balance })}
+              options={[
+                { value: 'balanced', label: 'Equilibrado' },
+                { value: 'random', label: 'Al azar' },
+              ]}
+            />
+          </Field>
+          <Field label="Asignación de roles" group>
+            <Segmented
+              value={settings.match.roleMode}
+              onChange={(roleMode) => setMatch({ roleMode })}
+              options={[
+                { value: 'preference', label: 'Preferencias' },
+                { value: 'random', label: 'Al azar' },
+                { value: 'none', label: 'Libre' },
+              ]}
+            />
+          </Field>
+        </div>
+      </Group>
     </>
   );
 }
 
-function Matches() {
-  const { settings } = useApp();
-  const set = (change: Partial<MatchDefaults>) => saveSettings({ match: { ...settings.match, ...change } });
-  return (
-    <>
-      <Group title="Valores por defecto" hint="Con qué opciones arranca una partida o un torneo nuevo. Siempre se pueden cambiar al crearlos.">
-        <Field label="Modalidad" group>
-          <Segmented value={settings.match.teamSize} onChange={(teamSize) => set({ teamSize })} options={[1, 2, 3, 4, 5].map((n) => ({ value: n, label: `${n}v${n}` }))} />
-        </Field>
-        <Field label="Reparto de equipos" group>
-          <Segmented
-            value={settings.match.balance}
-            onChange={(balance) => set({ balance })}
-            options={[
-              { value: 'balanced', label: 'Equilibrado por puntos' },
-              { value: 'random', label: 'Totalmente al azar' },
-            ]}
-          />
-        </Field>
-        <Field label="Sorteo de roles" group>
-          <Segmented
-            value={settings.match.roleMode}
-            onChange={(roleMode) => set({ roleMode })}
-            options={[
-              { value: 'preference', label: 'Según preferencias' },
-              { value: 'random', label: 'Al azar' },
-              { value: 'none', label: 'Sin roles' },
-            ]}
-          />
-        </Field>
-        <Field label="Modo de juego">
-          <select value={settings.match.gameMode} onChange={(e) => set({ gameMode: e.target.value })}>
-            {GAME_MODES.map((m) => (
-              <option key={m}>{m}</option>
-            ))}
-          </select>
-        </Field>
-      </Group>
-      <Group title="Durante la partida">
-        <Switch label="Abrir «En vivo» al empezar una partida" hint="Cuando el cliente de LoL carga la partida, la app pasa sola al marcador en vivo." checked={settings.autoOpenLive} onChange={(autoOpenLive) => saveSettings({ autoOpenLive })} />
-      </Group>
-    </>
-  );
-}
+// ───────── 2. Overlay y HUD ─────────
 
 function Overlay() {
   const { settings } = useApp();
   const desktop = useDesktop();
   const bridge = useBridge();
   const o = settings.overlay;
-  const set = (change: Partial<OverlaySettings>) => saveSettings({ overlay: { ...o, ...change } });
+  const set = (change: Partial<OverlaySettings>) => saveSettings({ overlay: { ...o, ...change, opacity: 1 } });
   const off = !desktop || !o.enabled;
+  const lolHud = desktop?.lolHud;
+
+  const hasCalibration =
+    (o.minimapSide ?? 'right') !== 'right' ||
+    (o.skillOffsetX ?? 0) !== 0 ||
+    (o.skillOffsetY ?? 0) !== 0 ||
+    (o.minimapOffsetX ?? 0) !== 0 ||
+    (o.minimapOffsetY ?? 0) !== 0 ||
+    Boolean(o.riftStripPos);
+
+  const timersOn = o.showMinimapTimers !== false && o.showTimers !== false;
+  const skillsOn = o.showSkillGlow !== false;
+
   return (
     <>
-      {!desktop && <div className="notice warn">El overlay solo funciona en la app de escritorio. Aquí puedes dejarlo configurado.</div>}
-      <Group title="Overlay dentro del juego" hint="Una ventana ligera que se dibuja encima de League of Legends: un mini marcador siempre visible y un panel completo que abres con un atajo.">
-        <Switch label="Activar el overlay" checked={o.enabled} onChange={(enabled) => set({ enabled })} />
+      {!desktop && (
+        <div className="notice warn">
+          El overlay funciona en la app de escritorio. Puedes dejar tus preferencias listas aquí.
+        </div>
+      )}
+
+      {desktop && (
+        <div className="set-status-bar">
+          <div className={cx('set-status-pill', o.enabled && 'ok')}>
+            <span className="set-status-label">
+              <i aria-hidden="true" />
+              Overlay
+            </span>
+            <strong>{o.enabled ? 'Activado · Opacidad 100 %' : 'Desactivado'}</strong>
+          </div>
+          <div className={cx('set-status-pill', lolHud?.found && 'ok')}>
+            <span className="set-status-label">
+              <i aria-hidden="true" />
+              HUD de LoL detectado
+            </span>
+            <strong>
+              {lolHud?.found
+                ? `Escala ${Math.round(lolHud.globalScale * 100)}% · Mapa ${Math.round(lolHud.minimapScale * 100)}%`
+                : 'Valores estándar'}
+            </strong>
+          </div>
+          <div className={cx('set-status-pill', lolHud?.found && 'ok')}>
+            <span className="set-status-label">
+              <i aria-hidden="true" />
+              Minimapa
+            </span>
+            <strong>{lolHud?.minimapFlip || o.minimapSide === 'left' ? 'Izquierda' : 'Derecha'}</strong>
+          </div>
+        </div>
+      )}
+
+      <Group title="Control en partida" hint="Requiere League of Legends en modo ventana Sin bordes. Siempre con opacidad 100 %.">
+        <Switch
+          label="Activar overlay sobre League of Legends"
+          hint="Ventana nativa siempre visible encima del juego, sin inyección ni lectura de memoria."
+          checked={o.enabled}
+          onChange={(enabled) => set({ enabled })}
+        />
         <Field
-          label="Atajo para abrir y cerrar el panel"
+          label="Atajo para abrir y cerrar el panel 5v5"
           hint={
             desktop && o.enabled && !desktop.hotkeyOk
-              ? 'Otro programa ya usa este atajo: elige otro (F9 o F8 suelen estar libres).'
+              ? 'Otro programa usa este atajo: prueba F9 o F8.'
               : desktop?.win32Hook
-                ? `Activo con respaldo Win32 (funciona dentro de LoL).${desktop.lastHotkeyAt ? ' Última pulsación detectada correctamente.' : ''}`
-                : 'Funciona también con el juego en primer plano.'
+                ? 'Respaldo nativo Win32 activo dentro del juego.'
+                : 'Disponible con League of Legends en primer plano.'
           }
         >
-          <select value={o.hotkey} onChange={(e) => set({ hotkey: e.target.value })} disabled={!o.enabled} aria-invalid={Boolean(desktop && o.enabled && !desktop.hotkeyOk)}>
+          <select
+            value={o.hotkey}
+            onChange={(e) => set({ hotkey: e.target.value })}
+            disabled={!o.enabled}
+            aria-invalid={Boolean(desktop && o.enabled && !desktop.hotkeyOk)}
+          >
             {OVERLAY_HOTKEYS.map((h) => (
               <option key={h} value={h}>
                 {hotkeyLabel(h)}
@@ -173,224 +330,508 @@ function Overlay() {
           </select>
         </Field>
         <Switch
-          label="Calificar aumentos en pantalla (S–D)"
-          hint="En ARAM Caos y Arena detecta automáticamente las 3 cartas al instante y dibuja su nivel D–S sobre cada opción sin apartados manuales."
+          label="Calificar aumentos S–D en pantalla (ARAM Caos y Arena)"
+          hint="Detecta las 3 cartas al instante y dibuja su nivel sobre cada opción."
           checked={o.augmentOverlay !== false}
           onChange={(augmentOverlay) => set({ augmentOverlay })}
         />
-        <Switch label="Mostrar el mini marcador al empezar la partida" hint="Aparece solo al cargar la partida y se oculta al terminar. No intercepta los clics." checked={o.autoShow} onChange={(autoShow) => set({ autoShow })} disabled={!o.enabled} />
+        <Switch
+          label="Mostrar barra superior compacta en partida (opcional)"
+          hint="Desactivada por defecto. Solo muestra marcador, oro y objetivos (los timers van en el minimapa)."
+          checked={o.autoShow}
+          onChange={(autoShow) => set({ autoShow })}
+          disabled={!o.enabled}
+        />
+        <div className="set-divider" />
+        <div className="row gap-s wrap center-y">
+          <small className="muted" style={{ marginRight: 4, fontWeight: 600 }}>
+            Probar ahora:
+          </small>
+          <Btn small kind="primary" disabled={off} onClick={() => setDemo(true).then(() => setOverlayMode('panel'))}>
+            Panel 5v5
+          </Btn>
+          <Btn small disabled={!desktop} onClick={() => void previewHudOverlay(!desktop?.hudPreview)}>
+            {desktop?.hudPreview ? 'Ocultar HUD' : 'HUD (QWER y minimapa)'}
+          </Btn>
+          <Btn small kind={desktop?.hudMoving ? 'primary' : 'default'} disabled={!desktop} onClick={() => void setHudMove(!desktop?.hudMoving)}>
+            {desktop?.hudMoving ? 'Guardar posiciones' : 'Editar posiciones HUD'}
+          </Btn>
+          {hasCalibration && (
+            <Btn
+              small
+              kind="ghost"
+              onClick={() =>
+                set({
+                  riftStripPos: null,
+                  minimapOffsetX: 0,
+                  minimapOffsetY: 0,
+                  skillOffsetX: 0,
+                  skillOffsetY: 0,
+                })
+              }
+            >
+              Restablecer posiciones
+            </Btn>
+          )}
+          <Btn small kind="ghost" disabled={!desktop} onClick={() => void previewAugmentOverlay(!desktop?.augments)}>
+            {desktop?.augments ? 'Ocultar aumentos' : 'Aumentos'}
+          </Btn>
+          <Btn small kind="ghost" disabled={off} onClick={() => setDemo(true).then(() => setOverlayMode('compact'))}>
+            Barra superior
+          </Btn>
+          <Btn small kind="ghost" disabled={!desktop} onClick={() => setOverlayMode('hidden').then(() => setDemo(false))}>
+            Ocultar{bridge?.demo ? ' demo' : ''}
+          </Btn>
+        </div>
       </Group>
 
-      <Group title="Mini marcador">
-        <Field label="Posición en pantalla" group>
-          <div className="corner-pick" role="radiogroup" aria-label="Posición del mini marcador">
-            {OVERLAY_CORNERS.map((c) => (
-              <button key={c} type="button" role="radio" aria-checked={o.corner === c} aria-label={CORNER_LABEL[c]} title={CORNER_LABEL[c]} className={cx(c, o.corner === c && 'on')} onClick={() => set({ corner: c })} />
-            ))}
-            <span>{CORNER_LABEL[o.corner]}</span>
+      <Group title="Indicadores sobre el juego" hint="Los temporizadores se dibujan directamente sobre el minimapa y el aviso Q/W/E/R desaparece al subir la habilidad.">
+        <div className="set-switches-grid">
+          <div className="set-switch-cell">
+            <Switch
+              label="Timers sobre el minimapa"
+              checked={timersOn}
+              onChange={(v) => set({ showTimers: v, showMinimapTimers: v })}
+            />
           </div>
-        </Field>
-        <div className="form-grid">
-          <Field label={`Opacidad · ${Math.round(o.opacity * 100)} %`}>
-            <input type="range" min={0.4} max={1} step={0.02} value={o.opacity} onChange={(e) => set({ opacity: Number(e.target.value) })} />
-          </Field>
-          <Field label={`Tamaño · ${Math.round(o.scale * 100)} %`}>
-            <input type="range" min={0.8} max={1.4} step={0.05} value={o.scale} onChange={(e) => set({ scale: Number(e.target.value) })} />
-          </Field>
-        </div>
-        <Switch label="Diferencia de oro" hint="Estimada a partir de los objetos comprados por cada equipo." checked={o.showGold} onChange={(showGold) => set({ showGold })} />
-        <Switch label="Objetivos" hint="Torres, dragones, barones y heraldos de cada lado." checked={o.showObjectives} onChange={(showObjectives) => set({ showObjectives })} />
-        <Switch label="Timers públicos (Dragón, Heraldo, Barón y Curas ARAM)" hint="Cuenta regresiva de apariciones estándar del mapa sin datos ocultos." checked={o.showTimers !== false} onChange={(showTimers) => set({ showTimers })} />
-        <Switch label="CS/min y oro disponible (Ranked)" hint="Muestra tu ritmo de súbditos por minuto y oro en mano." checked={o.showCsGold !== false} onChange={(showCsGold) => set({ showCsGold })} />
-        <Switch label="Recomendación de cuándo backear" hint="Avisa según tu oro acumulado y la próxima oleada de cañón." checked={o.showBackAdvice !== false} onChange={(showBackAdvice) => set({ showBackAdvice })} />
-        <Switch label="Ruta de jungla sugerida" hint="Muestra el orden inicial de campamentos según el campeón." checked={o.showJunglePath !== false} onChange={(showJunglePath) => set({ showJunglePath })} />
-        <Switch label="Habilidad prioritaria y aviso de R" hint="Recuerda qué habilidad subir y resalta niveles 6, 11 y 16." checked={o.showSkillHint !== false} onChange={(showSkillHint) => set({ showSkillHint })} />
-        <Switch label="Brillo en habilidades dentro del juego (Q/W/E/R)" hint="Dibuja un brillo transparente sobre la ranura de habilidad recomendada en cada nivel." checked={o.showSkillGlow !== false} onChange={(showSkillGlow) => set({ showSkillGlow })} />
-        <Switch label="Timers sobre el minimapa (Curas / Dragón / Jungla)" hint="Muestra cuentas regresivas públicas sobre la zona del minimapa sin bloquear clics." checked={o.showMinimapTimers !== false} onChange={(showMinimapTimers) => set({ showMinimapTimers })} />
-      </Group>
-
-      <Group title="Probar" hint="Comprueba cómo queda sin entrar a una partida.">
-        <div className="row gap wrap">
-          <Btn kind="primary" disabled={off} onClick={() => setDemo(true).then(() => setOverlayMode('compact'))}>
-            Mostrar el mini marcador
-          </Btn>
-          <Btn disabled={off} onClick={() => setDemo(true).then(() => setOverlayMode('panel'))}>
-            Abrir el panel
-          </Btn>
-          <Btn kind="ghost" disabled={!desktop} onClick={() => setOverlayMode('hidden').then(() => setDemo(false))}>
-            Ocultar{bridge?.demo ? ' y detener la simulación' : ''}
-          </Btn>
-          <Btn kind="ghost" disabled={!desktop} onClick={() => void previewAugmentOverlay(!desktop?.augments)}>
-            {desktop?.augments ? 'Ocultar prueba de aumentos' : 'Probar etiquetas D–S de aumentos'}
-          </Btn>
-          <Btn kind="ghost" disabled={!desktop} onClick={() => void previewHudOverlay(!desktop?.hudPreview)}>
-            {desktop?.hudPreview ? 'Ocultar prueba de HUD' : 'Probar HUD (habilidad y minimapa)'}
-          </Btn>
+          <div className="set-switch-cell">
+            <Switch
+              label="Aviso de habilidad (Q/W/E/R)"
+              checked={skillsOn}
+              onChange={(v) => set({ showSkillGlow: v, showSkillHint: v })}
+            />
+          </div>
+          <div className="set-switch-cell">
+            <Switch
+              label="CS/min y oro (Grieta)"
+              checked={o.showCsGold !== false}
+              onChange={(showCsGold) => set({ showCsGold })}
+            />
+          </div>
+          <div className="set-switch-cell">
+            <Switch
+              label="Aviso de compra (Grieta)"
+              checked={o.showBackAdvice !== false}
+              onChange={(showBackAdvice) => set({ showBackAdvice })}
+            />
+          </div>
+          <div className="set-switch-cell">
+            <Switch
+              label="Ruta de jungla"
+              checked={o.showJunglePath !== false}
+              onChange={(showJunglePath) => set({ showJunglePath })}
+            />
+          </div>
+          <div className="set-switch-cell">
+            <Switch label="Oro en barra superior" checked={o.showGold} onChange={(showGold) => set({ showGold })} />
+          </div>
+          <div className="set-switch-cell">
+            <Switch label="Objetivos en barra superior" checked={o.showObjectives} onChange={(showObjectives) => set({ showObjectives })} />
+          </div>
         </div>
       </Group>
 
-      <Group title="Antes de jugar">
-        <ul className="bullets">
-          <li>
-            Pon League of Legends en modo de ventana <strong>Sin bordes</strong> (Opciones → Vídeo). En pantalla completa exclusiva ninguna ventana puede dibujarse encima.
-          </li>
-          <li>La app no inyecta nada en el juego ni lee su memoria: es una ventana normal de Windows siempre visible.</li>
-          <li>Solo muestra lo que el juego ya enseña en su marcador. Nada de temporizadores de enemigos ni información oculta, que Riot prohíbe.</li>
-        </ul>
+      <Group title="Posición y tamaño" hint="Las posiciones de habilidades y minimapa se leen automáticamente desde PersistedSettings.json de LoL.">
+        <div className="set-style-grid">
+          <Field label="Esquina de la barra superior" group>
+            <div className="corner-pick" role="radiogroup" aria-label="Posición de la barra superior">
+              {OVERLAY_CORNERS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  role="radio"
+                  aria-checked={o.corner === c}
+                  aria-label={CORNER_LABEL[c]}
+                  title={CORNER_LABEL[c]}
+                  className={cx(c, o.corner === c && 'on')}
+                  onClick={() => set({ corner: c })}
+                />
+              ))}
+              <span>{CORNER_LABEL[o.corner]}</span>
+            </div>
+          </Field>
+          <div className="col gap">
+            <Field label={`Tamaño de escala · ${Math.round(o.scale * 100)} %`} hint="La opacidad se mantiene siempre al 100 % para máxima legibilidad.">
+              <input
+                type="range"
+                min={0.85}
+                max={1.25}
+                step={0.05}
+                value={o.scale}
+                onChange={(e) => set({ scale: Number(e.target.value) })}
+              />
+            </Field>
+            <Field label="Lado del minimapa" group>
+              <Segmented
+                value={o.minimapSide ?? 'right'}
+                onChange={(minimapSide) => set({ minimapSide })}
+                options={[
+                  { value: 'right', label: 'Derecha' },
+                  { value: 'left', label: 'Izquierda' },
+                ]}
+              />
+            </Field>
+          </div>
+        </div>
+
+        <details className="set-details">
+          <summary>Ajuste fino manual (opcional)</summary>
+          <div className="col gap" style={{ marginTop: 12 }}>
+            <div className="form-grid">
+              <Field label={`Habilidades X · ${o.skillOffsetX ?? 0} px`}>
+                <input
+                  type="range"
+                  min={-150}
+                  max={150}
+                  step={2}
+                  value={o.skillOffsetX ?? 0}
+                  onChange={(e) => set({ skillOffsetX: Number(e.target.value) })}
+                />
+              </Field>
+              <Field label={`Habilidades Y · ${o.skillOffsetY ?? 0} px`}>
+                <input
+                  type="range"
+                  min={-120}
+                  max={120}
+                  step={2}
+                  value={o.skillOffsetY ?? 0}
+                  onChange={(e) => set({ skillOffsetY: Number(e.target.value) })}
+                />
+              </Field>
+              <Field label={`Minimapa X · ${o.minimapOffsetX ?? 0} px`}>
+                <input
+                  type="range"
+                  min={-150}
+                  max={150}
+                  step={2}
+                  value={o.minimapOffsetX ?? 0}
+                  onChange={(e) => set({ minimapOffsetX: Number(e.target.value) })}
+                />
+              </Field>
+              <Field label={`Minimapa Y · ${o.minimapOffsetY ?? 0} px`}>
+                <input
+                  type="range"
+                  min={-150}
+                  max={150}
+                  step={2}
+                  value={o.minimapOffsetY ?? 0}
+                  onChange={(e) => set({ minimapOffsetY: Number(e.target.value) })}
+                />
+              </Field>
+            </div>
+            <div className="row end">
+              <Btn
+                small
+                kind="ghost"
+                disabled={!hasCalibration}
+                onClick={() =>
+                  set({
+                    minimapSide: 'right',
+                    skillOffsetX: 0,
+                    skillOffsetY: 0,
+                    minimapOffsetX: 0,
+                    minimapOffsetY: 0,
+                  })
+                }
+              >
+                Restablecer ajuste fino
+              </Btn>
+            </div>
+          </div>
+        </details>
       </Group>
     </>
   );
 }
+
+// ───────── 3. Apariencia ─────────
 
 function Appearance() {
   const { settings } = useApp();
+  const safeScale = Math.max(0.8, Math.min(1.25, settings.uiScale ?? 0.96));
+
   return (
-    <Group title="Apariencia">
-      <Field label="Color de acento" group>
+    <>
+      <Group title="Color de acento" hint="Define los botones principales, indicadores activos y detalles de marca.">
         <div className="swatches" role="radiogroup" aria-label="Color de acento">
           {ACCENTS.map((a) => (
-            <button key={a} type="button" role="radio" aria-checked={settings.accent === a} className={cx('swatch', settings.accent === a && 'on')} onClick={() => saveSettings({ accent: a })}>
+            <button
+              key={a}
+              type="button"
+              role="radio"
+              aria-checked={settings.accent === a}
+              className={cx('swatch', settings.accent === a && 'on')}
+              onClick={() => saveSettings({ accent: a })}
+            >
               <i style={{ background: ACCENT_COLORS[a].base }} />
-              {ACCENT_COLORS[a].label}
+              <span>{ACCENT_COLORS[a].label}</span>
+              {a === 'amber' && <small className="swatch-def">Predeterminado</small>}
             </button>
           ))}
         </div>
-      </Field>
-      <Field label="Densidad de la interfaz" group>
-        <Segmented
-          value={settings.density}
-          onChange={(density) => saveSettings({ density })}
-          options={[
-            { value: 'compact', label: 'Compacta' },
-            { value: 'comfortable', label: 'Cómoda' },
-          ]}
+      </Group>
+
+      <Group title="Tamaño y lectura" hint="También puedes ajustar la escala al instante con Ctrl +, Ctrl −, Ctrl 0 o Ctrl + rueda.">
+        <Field label={`Escala de la interfaz · ${Math.round(safeScale * 100)} %`}>
+          <div className="row gap center-y">
+            <input
+              type="range"
+              min={0.8}
+              max={1.25}
+              step={0.02}
+              value={safeScale}
+              onChange={(e) => saveSettings({ uiScale: Number(e.target.value) })}
+            />
+            <Btn
+              small
+              kind="ghost"
+              disabled={Math.abs(safeScale - 0.96) < 0.01}
+              onClick={() => saveSettings({ uiScale: 0.96 })}
+            >
+              Restablecer
+            </Btn>
+          </div>
+        </Field>
+        <div className="form-grid">
+          <Field label="Tamaño de fuente" group>
+            <Segmented
+              value={settings.fontSize}
+              onChange={(fontSize) => saveSettings({ fontSize })}
+              options={[
+                { value: 'sm', label: 'Pequeña' },
+                { value: 'md', label: 'Normal' },
+                { value: 'lg', label: 'Grande' },
+              ]}
+            />
+          </Field>
+          <Field label="Densidad" group>
+            <Segmented
+              value={settings.density}
+              onChange={(density) => saveSettings({ density })}
+              options={[
+                { value: 'compact', label: 'Compacta' },
+                { value: 'comfortable', label: 'Cómoda' },
+              ]}
+            />
+          </Field>
+        </div>
+        <div className="set-divider" />
+        <Switch
+          label="Animaciones y transiciones fluidas"
+          hint="Controla la pantalla de bienvenida, transiciones, confeti y giros de ruleta."
+          checked={settings.motion}
+          onChange={(motion) => saveSettings({ motion })}
         />
-      </Field>
-      <div className="form-grid">
-        <Field label="Tamaño de letra" group>
-          <Segmented
-            value={settings.fontSize}
-            onChange={(fontSize) => saveSettings({ fontSize })}
-            options={[
-              { value: 'sm', label: 'Pequeña' },
-              { value: 'md', label: 'Normal' },
-              { value: 'lg', label: 'Grande' },
-            ]}
-          />
-        </Field>
-        <Field label={`Escala de la app · ${Math.round(Math.max(0.8, Math.min(1.25, settings.uiScale ?? 0.96)) * 100)} %`} hint="También puedes usar Ctrl +, Ctrl −, Ctrl 0 o Ctrl + rueda del ratón.">
-          <input type="range" min={0.8} max={1.25} step={0.02} value={Math.max(0.8, Math.min(1.25, settings.uiScale ?? 0.96))} onChange={(e) => saveSettings({ uiScale: Number(e.target.value) })} />
-        </Field>
-      </div>
-      <Switch label="Animaciones" hint="Transiciones, confeti de victoria y giros de ruleta." checked={settings.motion} onChange={(motion) => saveSettings({ motion })} />
-    </Group>
-  );
-}
-
-const CAPABILITIES: [string, string, string][] = [
-  ['Marcador en vivo: jugadores, campeón, KDA, súbditos, objetos y objetivos', 'Sí, durante la partida', 'API en vivo del propio juego (puerto 2999), la misma información que el marcador.'],
-  ['Detectar que empieza una partida personalizada', 'Sí, en el PC de un participante', 'Cliente local (LCU): fase de la partida e indicador de personalizada.'],
-  ['Detectar el final y el ganador', 'Sí, con respaldo', 'Pantalla de resultados del cliente; si se pierde, historial local; si no, evento de fin de la API en vivo.'],
-  ['Overlay sobre el juego', 'Sí, en modo Sin bordes', 'Ventana siempre visible. Sin inyección, así que no funciona en pantalla completa exclusiva.'],
-  ['Leer partidas personalizadas desde la API web de Riot', 'No', 'Las personalizadas privadas no aparecen en match-v5. Solo con inicio de sesión de Riot (RSO), que exige clave de producción.'],
-  ['Crear salas con código de torneo oficial', 'No para nosotros', 'La API de torneos requiere clave de producción y, por política, al menos 20 participantes.'],
-  ['Perfil, rango, maestrías y partidas recientes', 'Sí, sin clave', 'Lectura local directa del cliente de LoL; la última cuenta queda guardada en este PC.'],
-  ['Meta, tier list, builds y counters', 'Sí, 100 % gratis', 'Fuentes públicas sin registro ni pagos, con actualización periódica automática.'],
-  ['Salas entre amigos en varios PC', 'Sí, P2P gratuito', 'Conexión directa WebRTC entre navegadores/apps sin servidores propios ni cuentas.'],
-  ['Temporizadores de enemigos, datos ocultos, automatizar acciones', 'Prohibido', 'Riot lo veta expresamente. Esta plataforma solo lee; nunca actúa por ti.'],
-];
-
-function Connection() {
-  const bridge = useBridge();
-  const { data, error } = useChampions();
-  return (
-    <>
-      <div className="stat-row">
-        <Stat label="Cliente de LoL" value={bridge?.lcu.connected ? 'Conectado' : bridge ? 'Cerrado' : 'No disponible'} sub={bridge?.lcu.connected ? `${bridge.lcu.me ?? ''} · ${PHASE_LABEL[bridge.lcu.phase] ?? bridge.lcu.phase}` : bridge ? 'Se detecta solo al abrirlo' : 'Solo en la app de escritorio'} />
-        <Stat label="Datos de campeones" value={data ? `Parche ${data.version}` : error ? 'Sin conexión' : 'Cargando…'} sub="Data Dragon (oficial, gratuito)" />
-        <Stat label="Datos del meta" value="Activos · Gratis" sub="Sin claves ni cuentas de pago" />
-      </div>
-
-      <Group title="Detección automática" hint="No hay nada que configurar: basta con tener la app abierta en el PC de alguien que juegue la partida.">
-        <ol className="bullets">
-          <li>Añade a cada jugador su Riot ID (Nombre#TAG): así se le reconoce en la partida.</li>
-          <li>Al empezar, «En vivo» muestra el marcador y detecta automáticamente el modo de juego.</li>
-          <li>Tu última cuenta conectada queda guardada en este PC para ver perfil e historial con LoL cerrado.</li>
-          <li>Al terminar, «Registrar resultado» ofrece «Usar estos datos»: ganador, campeones y KDA se rellenan solos.</li>
-        </ol>
-        <p className="field-hint">El cliente local no es una API con soporte oficial: Riot puede cambiarla sin avisar. Por eso el registro manual siempre funciona.</p>
-      </Group>
-
-      <Group title="Diagnóstico del puente" hint="Estado técnico en tiempo real de la lectura local (LCU, puerto 2999 y caché del meta).">
-        {bridge?.diagnostics ? (
-          <ul className="bullets">
-            <li>
-              <strong>Lockfile del cliente:</strong> {bridge.diagnostics.lockfilePath ?? 'No detectado (cliente cerrado o ruta personalizada LOL_PATH)'}
-            </li>
-            <li>
-              <strong>Último latido LCU:</strong> {bridge.diagnostics.lcuLastOkAt ? new Date(bridge.diagnostics.lcuLastOkAt).toLocaleTimeString('es') : 'Sin conexión aún'}
-            </li>
-            <li>
-              <strong>Último latido Live Client (2999):</strong> {bridge.diagnostics.liveLastOkAt ? new Date(bridge.diagnostics.liveLastOkAt).toLocaleTimeString('es') : 'Sin partida activa'}
-            </li>
-            <li>
-              <strong>Perfiles en caché (5 min):</strong> {bridge.diagnostics.riotCacheSize}
-            </li>
-            {bridge.diagnostics.lastError && (
-              <li>
-                <strong>Último aviso:</strong> {bridge.diagnostics.lastError}
-              </li>
-            )}
-          </ul>
-        ) : (
-          <p className="field-hint">Disponible cuando el puente local está en marcha.</p>
-        )}
-      </Group>
-
-      <Group title="Qué es posible y qué no">
-        <table className="table wrap-cells">
-          <thead>
-            <tr>
-              <th>Función</th>
-              <th>¿Se puede?</th>
-              <th>Cómo</th>
-            </tr>
-          </thead>
-          <tbody>
-            {CAPABILITIES.map(([what, can, how]) => (
-              <tr key={what}>
-                <td>{what}</td>
-                <td className="strong">{can}</td>
-                <td className="muted">{how}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
       </Group>
     </>
   );
 }
 
-function Data() {
+// ───────── 4. Sistema y Datos ─────────
+
+function SystemAndData() {
   const app = useApp();
+  const bridge = useBridge();
+  const desktop = useDesktop();
+  const updates = desktop?.updates;
   const fileRef = useRef<HTMLInputElement>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-  const download = () => {
+
+  const [checkingLocal, setCheckingLocal] = useState(false);
+  const [downloadingLocal, setDownloadingLocal] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+
+  const [diskCache, setDiskCache] = useState<BackendCacheStats | null>(null);
+  const [clientCache, setClientCache] = useState<ClientCacheStats>(() => getClientCacheStats());
+  const [cacheMsg, setCacheMsg] = useState<string | null>(null);
+  const [dataMsg, setDataMsg] = useState<string | null>(null);
+
+  const checking = checkingLocal || updates?.status === 'checking';
+  const downloading = downloadingLocal || updates?.status === 'downloading';
+  const available = updates?.status === 'available' || downloading || updates?.status === 'ready';
+  const autoCheck = app.settings.autoCheckUpdates !== false;
+
+  const refreshCacheStats = () => {
+    setClientCache(getClientCacheStats());
+    void fetchBackendCacheStats().then((st) => st && setDiskCache(st));
+  };
+
+  useEffect(() => {
+    refreshCacheStats();
+  }, []);
+
+  const runCheck = async () => {
+    setCheckingLocal(true);
+    setUpdateMsg(null);
+    const t0 = Date.now();
+    try {
+      await checkUpdates(true);
+      const elapsed = Date.now() - t0;
+      if (elapsed < 450) await new Promise((r) => setTimeout(r, 450 - elapsed));
+    } catch {
+      setUpdateMsg('No se pudo conectar con el comprobador de actualizaciones.');
+    } finally {
+      setCheckingLocal(false);
+    }
+  };
+
+  const runDownload = async () => {
+    setDownloadingLocal(true);
+    setUpdateMsg(null);
+    try {
+      await downloadUpdate();
+    } finally {
+      setTimeout(() => setDownloadingLocal(false), 800);
+    }
+  };
+
+  const handleClearCache = async () => {
+    const res = await clearAllCaches();
+    refreshCacheStats();
+    setCacheMsg(`Caché limpiada: ${res.removedDisk} en disco y ${res.removedMem} en memoria.`);
+    window.setTimeout(() => setCacheMsg(null), 4000);
+  };
+
+  const downloadBackup = () => {
     const blob = new Blob([exportData()], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `veyralol-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
-    URL.revokeObjectURL(a.href);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+
+  const statusLabel = !desktop
+    ? 'Solo escritorio'
+    : checking
+      ? 'Comprobando…'
+      : updates?.status === 'available'
+        ? `Disponible v${updates.latestVersion}`
+        : updates?.status === 'downloading'
+          ? `Descargando (${updates.downloadProgress}%)`
+          : updates?.status === 'ready'
+            ? `Lista v${updates.latestVersion}`
+            : updates?.status === 'error'
+              ? 'Error'
+              : 'Actualizada';
+
   return (
     <>
-      <Group title="Copia de seguridad" hint={`Los datos viven en este equipo (${app.players.length} jugadores, ${app.games.length} partidas y ${app.tournaments.length} torneos) y en la app de escritorio se respaldan automáticamente en disco. Descarga una copia para llevarla a otro PC.`}>
-        <div className="row gap wrap">
-          <Btn kind="primary" onClick={download}>
-            Descargar copia
+      <Group
+        title="Actualizaciones"
+        hint={`Instalada v${desktop?.version ?? '1.3.0'} · ${statusLabel}${updates?.checkedAt ? ` · Revisada ${new Date(updates.checkedAt).toLocaleTimeString('es')}` : ''}`}
+      >
+        <Switch
+          label="Buscar actualizaciones automáticamente"
+          hint="Consulta GitHub Releases al abrir y cada 30 minutos."
+          checked={autoCheck}
+          disabled={!desktop}
+          onChange={(on) => {
+            saveSettings({ autoCheckUpdates: on });
+            void pushUpdateConfig(on);
+          }}
+        />
+        <div className="row gap-s wrap center-y">
+          <Btn kind="primary" disabled={!desktop || checking || downloading} onClick={() => void runCheck()}>
+            {checking && <span className="btn-spin" aria-hidden="true" />}
+            {checking ? 'Comprobando…' : 'Comprobar ahora'}
           </Btn>
-          <Btn onClick={() => fileRef.current?.click()}>Restaurar copia…</Btn>
+          {updates?.releaseUrl && (
+            <Btn kind="ghost" onClick={() => updates.releaseUrl && void openExternalUrl(updates.releaseUrl)}>
+              Releases en GitHub ↗
+            </Btn>
+          )}
+        </div>
+        {updateMsg && <div className="notice warn">{updateMsg}</div>}
+        {updates?.error && <div className="notice warn">{updates.error}</div>}
+        {!available && !checking && updates?.message && !updates.error && <div className="notice ok">{updates.message}</div>}
+        {available && updates && (
+          <div className="set-update-box">
+            <strong>Nueva versión v{updates.latestVersion}</strong>
+            {downloading && (
+              <div className="update-progress">
+                <div className="update-progress-track">
+                  <i style={{ width: `${updates.downloadProgress}%` }} />
+                </div>
+                <small>{updates.downloadProgress}%</small>
+              </div>
+            )}
+            <div className="row gap-s wrap center-y">
+              {updates.status === 'ready' ? (
+                <Btn small kind="primary" onClick={() => void installUpdate()}>
+                  Reiniciar y actualizar ahora
+                </Btn>
+              ) : downloading ? (
+                <Btn small disabled>
+                  Descargando…
+                </Btn>
+              ) : (
+                <Btn small kind="primary" onClick={() => void runDownload()}>
+                  Descargar e instalar v{updates.latestVersion}
+                </Btn>
+              )}
+              {updates.assetSize > 0 && (
+                <small className="muted">{(updates.assetSize / (1024 * 1024)).toFixed(1)} MB</small>
+              )}
+            </div>
+          </div>
+        )}
+      </Group>
+
+      <Group title="Caché local y rendimiento" hint="Mantiene VeyraLoL ágil reduciendo peticiones repetidas.">
+        <div className="set-status-bar">
+          <div className="set-status-pill">
+            <span className="set-status-label">Disco SWR</span>
+            <strong>
+              {diskCache ? `${diskCache.diskFiles} arch. · ${(diskCache.diskBytes / 1024).toFixed(1)} KB` : '—'}
+            </strong>
+          </div>
+          <div className="set-status-pill">
+            <span className="set-status-label">Memoria UI</span>
+            <strong>{clientCache.total} entradas</strong>
+          </div>
+          <div className="set-status-pill">
+            <span className="set-status-label">Perfiles LCU</span>
+            <strong>{bridge?.diagnostics?.riotCacheSize ?? 0}</strong>
+          </div>
+        </div>
+        {bridge?.diagnostics?.lastError && (
+          <div className="notice warn">{bridge.diagnostics.lastError}</div>
+        )}
+        <div className="row gap-s wrap center-y">
+          <Btn small onClick={refreshCacheStats}>
+            Actualizar métricas
+          </Btn>
+          <Btn small kind="ghost" onClick={() => void handleClearCache()}>
+            Limpiar caché
+          </Btn>
+          {cacheMsg && <small className="muted">{cacheMsg}</small>}
+        </div>
+      </Group>
+
+      <Group
+        title="Copia de seguridad y datos"
+        hint={`${app.players.length} jugadores · ${app.games.length} partidas · ${app.tournaments.length} torneos guardados localmente.`}
+      >
+        <div className="row gap-s wrap">
+          <Btn kind="primary" onClick={downloadBackup}>
+            Exportar respaldo (.json)
+          </Btn>
+          <Btn onClick={() => fileRef.current?.click()}>Importar respaldo…</Btn>
+          <Btn kind="ghost" onClick={loadDemoPlayers}>
+            Cargar 10 jugadores de ejemplo
+          </Btn>
+          <Btn
+            kind="danger"
+            onClick={() =>
+              void askConfirm('Se borrarán todos los jugadores, partidas y torneos de este equipo. ¿Continuar?', {
+                title: 'Borrar datos locales',
+                confirmLabel: 'Borrar todo',
+              }).then((ok) => ok && resetAll())
+            }
+          >
+            Borrar datos locales
+          </Btn>
           <input
             ref={fileRef}
             type="file"
@@ -400,181 +841,61 @@ function Data() {
               const file = e.target.files?.[0];
               e.target.value = '';
               if (!file) return;
-              if (!(await askConfirm('Restaurar una copia reemplaza todos los datos actuales. ¿Continuar?', { title: 'Restaurar copia', confirmLabel: 'Restaurar' }))) return;
+              if (
+                !(await askConfirm('Importar un respaldo reemplazará todos los datos actuales. ¿Continuar?', {
+                  title: 'Importar respaldo',
+                  confirmLabel: 'Importar',
+                }))
+              ) {
+                return;
+              }
               try {
                 importData(await file.text());
-                setMsg('Copia restaurada.');
+                setDataMsg('Respaldo restaurado correctamente.');
               } catch (err) {
-                setMsg((err as Error).message || 'No se pudo leer el archivo.');
+                setDataMsg((err as Error).message || 'No se pudo leer el archivo.');
               }
             }}
           />
         </div>
-        {msg && <div className="notice">{msg}</div>}
+        {dataMsg && <div className="notice ok">{dataMsg}</div>}
       </Group>
-      <Group title="Datos de prueba y borrado">
-        <div className="row gap wrap">
-          <Btn onClick={loadDemoPlayers}>Añadir 10 jugadores de ejemplo</Btn>
-          <Btn kind="danger" onClick={() => void askConfirm('Se borrarán todos los jugadores, partidas y torneos de este equipo. ¿Seguro?', { title: 'Borrar todos los datos', confirmLabel: 'Borrar todo' }).then((ok) => ok && resetAll())}>
-            Borrar todos los datos
-          </Btn>
-        </div>
-      </Group>
-      <Group title="Avisos legales">
-        <p className="legal">{LEGAL_LJJ}</p>
-        <p className="legal">{LEGAL_API}</p>
-        <p className="legal">Los datos e imágenes de campeones y objetos provienen de Data Dragon. La interfaz, los iconos y los emblemas son originales de este proyecto: no se usan logotipos de Riot. La puntuación interna es una clasificación propia del grupo y no representa ningún rango oficial.</p>
-      </Group>
+
+      <p className="set-legal-foot">
+        {LEGAL_LJJ} {LEGAL_API_SHORT}
+      </p>
     </>
   );
 }
 
-function Updates() {
-  const { settings } = useApp();
-  const desktop = useDesktop();
-  const updates = desktop?.updates;
-  const [checkingLocal, setCheckingLocal] = useState(false);
-  const [downloadingLocal, setDownloadingLocal] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
-  const checking = checkingLocal || updates?.status === 'checking';
-  const downloading = downloadingLocal || updates?.status === 'downloading';
-  const available = updates?.status === 'available' || downloading || updates?.status === 'ready';
-  const autoCheck = settings.autoCheckUpdates !== false;
-
-  const runCheck = async () => {
-    setCheckingLocal(true);
-    setFeedback(null);
-    const t0 = Date.now();
-    try {
-      await checkUpdates(true);
-      const elapsed = Date.now() - t0;
-      if (elapsed < 500) await new Promise((r) => setTimeout(r, 500 - elapsed));
-    } catch {
-      setFeedback('No se pudo conectar con el comprobador de actualizaciones.');
-    } finally {
-      setCheckingLocal(false);
-    }
-  };
-
-  const runDownload = async () => {
-    setDownloadingLocal(true);
-    setFeedback(null);
-    try {
-      await downloadUpdate();
-    } finally {
-      setTimeout(() => setDownloadingLocal(false), 800);
-    }
-  };
-
-  const statusLabel = !desktop
-    ? 'Solo escritorio'
-    : checking
-      ? 'Buscando…'
-      : updates?.status === 'available'
-        ? `Disponible v${updates.latestVersion}`
-        : updates?.status === 'downloading'
-          ? `Descargando (${updates.downloadProgress}%)`
-          : updates?.status === 'ready'
-            ? `Lista v${updates.latestVersion}`
-            : updates?.status === 'error'
-              ? 'Error al consultar'
-              : 'Actualizada';
-
-  return (
-    <>
-      {!desktop && <div className="notice warn">La búsqueda y descarga automática de actualizaciones funciona en la app de escritorio.</div>}
-      <div className="stat-row">
-        <Stat label="Versión instalada" value={`v${desktop?.version ?? '1.2.0'}`} sub="VeyraLoL (escritorio)" />
-        <Stat
-          label="Estado"
-          value={statusLabel}
-          sub={updates?.checkedAt ? `Última revisión: ${new Date(updates.checkedAt).toLocaleTimeString('es')}` : 'Sin comprobar aún en esta sesión'}
-        />
-        <Stat
-          label="Última en GitHub"
-          value={updates?.latestVersion ? `v${updates.latestVersion}` : '—'}
-          sub={updates?.publishedAt ? new Date(updates.publishedAt).toLocaleDateString('es') : 'Alesimm/nexo-arena'}
-        />
-      </div>
-
-      <Group title="Buscar actualizaciones" hint="Consulta automáticamente GitHub Releases al abrir la app y cada 30 minutos para avisarte cuando subamos una nueva versión.">
-        <Switch
-          label="Buscar actualizaciones automáticamente"
-          hint="Si hay una versión nueva, aparecerá una ventana desplegable discreta en la esquina superior derecha."
-          checked={autoCheck}
-          disabled={!desktop}
-          onChange={(on) => {
-            saveSettings({ autoCheckUpdates: on });
-            void pushUpdateConfig(on);
-          }}
-        />
-        <div className="row gap wrap center-y">
-          <Btn kind="primary" disabled={!desktop || checking || downloading} onClick={() => void runCheck()}>
-            {checking && <span className="btn-spin" aria-hidden="true" />}
-            {checking ? 'Buscando actualizaciones…' : 'Buscar actualizaciones ahora'}
-          </Btn>
-          {updates?.releaseUrl && (
-            <Btn kind="ghost" onClick={() => updates.releaseUrl && void openExternalUrl(updates.releaseUrl)}>
-              Ver releases en GitHub ↗
-            </Btn>
-          )}
-        </div>
-        {feedback && <div className="notice warn">{feedback}</div>}
-        {updates?.error && <div className="notice warn">{updates.error}</div>}
-        {!available && !checking && updates?.message && !updates.error && <div className="notice ok">{updates.message}</div>}
-      </Group>
-
-      {available && updates && (
-        <Group title={`Nueva versión v${updates.latestVersion}`} hint={updates.releaseName ?? 'Lista para descargar desde GitHub Releases.'}>
-          {updates.releaseNotes ? <p className="pre muted" style={{ fontSize: 13 }}>{updates.releaseNotes}</p> : <p className="muted">Incluye mejoras y correcciones respecto a la versión instalada.</p>}
-          {downloading && (
-            <div className="update-progress">
-              <div className="update-progress-track">
-                <i style={{ width: `${updates.downloadProgress}%` }} />
-              </div>
-              <small>{updates.downloadProgress}%</small>
-            </div>
-          )}
-          <div className="row gap wrap center-y">
-            {updates.status === 'ready' ? (
-              <Btn kind="primary" onClick={() => void installUpdate()}>
-                Reiniciar y actualizar ahora
-              </Btn>
-            ) : downloading ? (
-              <Btn disabled>Descargando {updates.assetName ?? 'actualización'}…</Btn>
-            ) : (
-              <Btn kind="primary" onClick={() => void runDownload()}>
-                Actualizar a v{updates.latestVersion}
-              </Btn>
-            )}
-            {updates.assetSize > 0 && <small className="muted">{Math.round(updates.assetSize / (1024 * 1024))} MB · instalador nativo</small>}
-          </div>
-          {updates.status === 'ready' && updates.downloadedPath && (
-            <p className="field-hint">Descargada en: <code>{updates.downloadedPath}</code></p>
-          )}
-        </Group>
-      )}
-    </>
-  );
-}
-
-const VIEW: Record<SectionId, () => ReactNode> = { general: General, partidas: Matches, overlay: Overlay, apariencia: Appearance, conexion: Connection, actualizaciones: Updates, datos: Data };
+const VIEW: Record<SectionId, () => ReactNode> = {
+  general: General,
+  overlay: Overlay,
+  apariencia: Appearance,
+  sistema: SystemAndData,
+};
 
 export function SettingsPage({ section }: { section?: string }) {
-  const current: SectionId = SECTIONS.some((s) => s.id === section) ? (section as SectionId) : 'general';
+  const current = resolveSection(section);
   const Section = VIEW[current];
   return (
     <>
       <header className="page-head">
         <div>
           <h1>Ajustes</h1>
-          <p className="muted">Todo se guarda al momento.</p>
+          <p className="muted">Todos los cambios se guardan al momento en este equipo.</p>
         </div>
       </header>
       <div className="set-layout">
         <nav className="set-nav" aria-label="Secciones de ajustes">
           {SECTIONS.map((s) => (
-            <button key={s.id} type="button" className={cx(current === s.id && 'on')} aria-current={current === s.id ? 'page' : undefined} onClick={() => navigate(`ajustes/${s.id}`)}>
+            <button
+              key={s.id}
+              type="button"
+              className={cx(current === s.id && 'on')}
+              aria-current={current === s.id ? 'page' : undefined}
+              onClick={() => navigate(`ajustes/${s.id}`)}
+            >
               <strong>{s.label}</strong>
               <small>{s.text}</small>
             </button>

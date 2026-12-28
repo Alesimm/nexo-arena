@@ -10,8 +10,8 @@ mod win32;
 
 use bridge::BridgeEngine;
 use overlay::{
-    hide_aug_overlay, hide_window, init_main_window, now_ms, phys_pos_to_logical, phys_size_to_logical, place_compact,
-    route_window, set_mode, show_aug_overlay, sync_hud_overlay, sync_main_window_geometry, OverlayState,
+    dispatch_overlay_sync, init_main_window, now_ms, phys_pos_to_logical, phys_size_to_logical,
+    sync_main_window_geometry, OverlayState,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -121,6 +121,7 @@ fn resolve_user_data_dir() -> PathBuf {
 
 fn desktop_state_json(app: &AppHandle, ctx: &AppCtx) -> Value {
     let maximized = app.get_webview_window("main").and_then(|w| w.is_maximized().ok()).unwrap_or(false);
+    let lol_hud = ctx.bridge.read_lol_hud_config();
     let ov = ctx.overlay.lock().unwrap();
     let up = ctx.updates.lock().unwrap();
     json!({
@@ -129,6 +130,8 @@ fn desktop_state_json(app: &AppHandle, ctx: &AppCtx) -> Value {
         "overlay": { "mode": ov.mode },
         "augments": ov.detected_augments,
         "hudPreview": ov.hud_preview,
+        "hudMoving": ov.hud_moving,
+        "lolHud": lol_hud,
         "updates": *up,
         "hotkeyOk": ov.config.enabled,
         "shortcutOk": true,
@@ -140,23 +143,25 @@ fn desktop_state_json(app: &AppHandle, ctx: &AppCtx) -> Value {
 }
 
 fn trigger_toggle(app: &AppHandle, ctx: &AppCtx) {
-    let mut ov = ctx.overlay.lock().unwrap();
-    let now = now_ms();
-    if now.saturating_sub(ov.last_toggle_at) < 350 {
-        return;
-    }
-    ov.last_toggle_at = now;
-    if !ov.config.enabled {
-        return;
-    }
-    if ov.mode == "panel" {
-        set_mode(app, &mut ov, "auto");
-        return;
-    }
-    if !ov.in_game || !ov.lol_focused {
-        return;
-    }
-    set_mode(app, &mut ov, "panel");
+    let snap = {
+        let mut ov = ctx.overlay.lock().unwrap();
+        let now = now_ms();
+        if now.saturating_sub(ov.last_toggle_at) < 350 {
+            return;
+        }
+        ov.last_toggle_at = now;
+        if !ov.config.enabled {
+            return;
+        }
+        if ov.mode == "panel" {
+            ov.apply_mode_state("auto")
+        } else if ov.in_game || ov.lol_focused {
+            ov.apply_mode_state("panel")
+        } else {
+            return;
+        }
+    };
+    dispatch_overlay_sync(app, snap);
 }
 
 #[tauri::command]
@@ -184,6 +189,9 @@ async fn api_request(
             }
             let tmp = ctx.user_dir.join("app-state.json.tmp");
             let text = serde_json::to_string(&b).unwrap_or_default();
+            if text.len() > 20 * 1024 * 1024 {
+                return Ok(ApiResponse { status: 413, body: json!({ "error": "Respaldo demasiado grande (máx. 20 MB)." }) });
+            }
             if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &ctx.backup_file).is_ok() {
                 return Ok(ApiResponse { status: 200, body: json!({ "ok": true }) });
             }
@@ -316,48 +324,49 @@ async fn api_request(
 
     if pathname == "/desktop/overlay/config" {
         if let Some(b) = body {
-            let mut ov = ctx.overlay.lock().unwrap();
-            let prev_corner = ov.config.corner.clone();
-            if let Some(v) = b["enabled"].as_bool() { ov.config.enabled = v; }
-            if let Some(v) = b["augmentOverlay"].as_bool() { ov.config.augment_overlay = v; }
-            if let Some(v) = b["showSkillGlow"].as_bool() { ov.config.show_skill_glow = v; }
-            if let Some(v) = b["showMinimapTimers"].as_bool() { ov.config.show_minimap_timers = v; }
-            if let Some(v) = b["showCsGold"].as_bool() { ov.config.show_cs_gold = v; }
-            if let Some(v) = b["showBackAdvice"].as_bool() { ov.config.show_back_advice = v; }
-            if let Some(v) = b["showJunglePath"].as_bool() { ov.config.show_jungle_path = v; }
-            if let Some(v) = b["autoShow"].as_bool() { ov.config.auto_show = v; }
-            if let Some(v) = b["opacity"].as_f64() { ov.config.opacity = v.clamp(0.4, 1.0); }
-            if let Some(v) = b["scale"].as_f64() { ov.config.scale = v.clamp(0.8, 1.4); }
-            if let Some(hk) = b["hotkey"].as_str() {
-                if ["Control+Shift+Space", "F9", "F8", "Insert", "Alt+Z", "Shift+Tab", "Control+Shift+O"].contains(&hk) {
-                    ov.config.hotkey = hk.to_string();
-                }
-            }
-            if let Some(c) = b["corner"].as_str() {
-                if ["top-left", "top-center", "top-right", "bottom-left", "bottom-right"].contains(&c) {
-                    if c != prev_corner {
-                        ov.compact_pos = None;
+            let snap = {
+                let mut ov = ctx.overlay.lock().unwrap();
+                let prev_corner = ov.config.corner.clone();
+                if let Some(v) = b["enabled"].as_bool() { ov.config.enabled = v; }
+                if let Some(v) = b["augmentOverlay"].as_bool() { ov.config.augment_overlay = v; }
+                if let Some(v) = b["showSkillGlow"].as_bool() { ov.config.show_skill_glow = v; }
+                if let Some(v) = b["showMinimapTimers"].as_bool() { ov.config.show_minimap_timers = v; }
+                if let Some(v) = b["showCsGold"].as_bool() { ov.config.show_cs_gold = v; }
+                if let Some(v) = b["showBackAdvice"].as_bool() { ov.config.show_back_advice = v; }
+                if let Some(v) = b["showJunglePath"].as_bool() { ov.config.show_jungle_path = v; }
+                if let Some(v) = b["autoShow"].as_bool() { ov.config.auto_show = v; }
+                ov.config.opacity = 1.0;
+                if let Some(v) = b["scale"].as_f64() { ov.config.scale = v.clamp(0.8, 1.4); }
+                if let Some(hk) = b["hotkey"].as_str() {
+                    if ["Control+Shift+Space", "F9", "F8", "Insert", "Alt+Z", "Shift+Tab", "Control+Shift+O"].contains(&hk) {
+                        ov.config.hotkey = hk.to_string();
                     }
-                    ov.config.corner = c.to_string();
                 }
-            }
-            {
-                let mut hs = ctx.hotkey_sync.lock().unwrap();
-                *hs = (ov.config.enabled, ov.config.hotkey.clone());
-            }
-            if !ov.config.enabled {
-                set_mode(&app, &mut ov, "hidden");
-                hide_window(&app, "hud");
-                if !ov.aug_preview {
-                    hide_aug_overlay(&app, &mut ov);
+                if let Some(c) = b["corner"].as_str() {
+                    if ["top-left", "top-center", "top-right", "bottom-left", "bottom-right"].contains(&c) {
+                        if c != prev_corner {
+                            ov.compact_pos = None;
+                        }
+                        ov.config.corner = c.to_string();
+                    }
                 }
-            } else if ov.mode == "panel" {
-                set_mode(&app, &mut ov, "panel");
-                sync_hud_overlay(&app, &ov);
-            } else {
-                set_mode(&app, &mut ov, "auto");
-                sync_hud_overlay(&app, &ov);
-            }
+                {
+                    let mut hs = ctx.hotkey_sync.lock().unwrap();
+                    *hs = (ov.config.enabled, ov.config.hotkey.clone());
+                }
+                if !ov.config.enabled {
+                    if !ov.aug_preview {
+                        ov.detected_augments = None;
+                        ov.aug_miss_count = 0;
+                    }
+                    ov.apply_mode_state("hidden")
+                } else if ov.mode == "panel" {
+                    ov.apply_mode_state("panel")
+                } else {
+                    ov.apply_mode_state("auto")
+                }
+            };
+            dispatch_overlay_sync(&app, snap);
         }
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
     }
@@ -365,14 +374,17 @@ async fn api_request(
     if pathname == "/desktop/overlay/mode" {
         if let Some(m) = body.as_ref().and_then(|b| b["mode"].as_str()) {
             if matches!(m, "hidden" | "compact" | "panel" | "auto") {
-                let mut ov = ctx.overlay.lock().unwrap();
-                set_mode(&app, &mut ov, m);
-                if m == "hidden" {
-                    ov.hud_preview = false;
-                    ov.aug_preview = false;
-                    hide_window(&app, "hud");
-                    hide_aug_overlay(&app, &mut ov);
-                }
+                let snap = {
+                    let mut ov = ctx.overlay.lock().unwrap();
+                    if m == "hidden" {
+                        ov.hud_preview = false;
+                        ov.aug_preview = false;
+                        ov.detected_augments = None;
+                        ov.aug_miss_count = 0;
+                    }
+                    ov.apply_mode_state(m)
+                };
+                dispatch_overlay_sync(&app, snap);
             }
         }
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
@@ -380,48 +392,77 @@ async fn api_request(
 
     if pathname == "/desktop/overlay/move-compact" {
         let on = body.as_ref().and_then(|b| b["on"].as_bool()).unwrap_or(false);
-        let mut ov = ctx.overlay.lock().unwrap();
-        ov.compact_moving = on;
-        if ov.config.enabled {
-            if on {
-                set_mode(&app, &mut ov, "compact");
-                if let Some(w) = app.get_webview_window("compact") {
-                    let _ = w.set_focus();
+        let snap = {
+            let mut ov = ctx.overlay.lock().unwrap();
+            ov.compact_moving = on;
+            if ov.config.enabled {
+                if on {
+                    let mut s = ov.apply_mode_state("compact");
+                    s.focus_compact = true;
+                    Some(s)
+                } else {
+                    Some(ov.apply_mode_state("auto"))
                 }
             } else {
-                set_mode(&app, &mut ov, "auto");
+                None
             }
+        };
+        if let Some(s) = snap {
+            dispatch_overlay_sync(&app, s);
         }
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
     }
 
     if pathname == "/desktop/overlay/reset-pos" {
-        let mut ov = ctx.overlay.lock().unwrap();
-        ov.panel_pos = None;
-        ov.panel_size = None;
-        ov.compact_pos = None;
-        let m = if ov.mode == "panel" { "panel" } else { "auto" };
-        set_mode(&app, &mut ov, m);
+        let snap = {
+            let mut ov = ctx.overlay.lock().unwrap();
+            ov.panel_pos = None;
+            ov.panel_size = None;
+            ov.compact_pos = None;
+            let m = if ov.mode == "panel" { "panel" } else { "auto" };
+            ov.apply_mode_state(m)
+        };
+        dispatch_overlay_sync(&app, snap);
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
     }
 
     if pathname == "/desktop/hud/preview" {
         let on = body.as_ref().and_then(|b| b["on"].as_bool()).unwrap_or(false);
-        let mut ov = ctx.overlay.lock().unwrap();
-        ov.hud_preview = on;
-        sync_hud_overlay(&app, &ov);
+        let snap = {
+            let mut ov = ctx.overlay.lock().unwrap();
+            ov.hud_preview = on;
+            if !on {
+                ov.hud_moving = false;
+            }
+            ov.programmatic_until = now_ms() + 350;
+            ov.snapshot(false, false)
+        };
+        dispatch_overlay_sync(&app, snap);
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+    }
+
+    if pathname == "/desktop/hud/move-rift" {
+        let on = body.as_ref().and_then(|b| b["on"].as_bool()).unwrap_or(false);
+        let snap = {
+            let mut ov = ctx.overlay.lock().unwrap();
+            ov.hud_moving = on;
+            if on && !ov.in_game {
+                ov.hud_preview = true;
+            }
+            ov.programmatic_until = now_ms() + 350;
+            ov.snapshot(false, false)
+        };
+        dispatch_overlay_sync(&app, snap);
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
     }
 
     if pathname == "/desktop/augments/preview" {
         let on = body.as_ref().and_then(|b| b["on"].as_bool()).unwrap_or(false);
-        let mut ov = ctx.overlay.lock().unwrap();
-        ov.aug_preview = on;
-        if on {
-            show_aug_overlay(
-                &app,
-                &mut ov,
-                json!({
+        let snap = {
+            let mut ov = ctx.overlay.lock().unwrap();
+            ov.aug_preview = on;
+            if on {
+                ov.detected_augments = Some(json!({
                     "championName": "Vladimir",
                     "championId": "Vladimir",
                     "avgCy": 0.41,
@@ -430,29 +471,36 @@ async fn api_request(
                         { "slot": 1, "cx": 0.50, "cy": 0.41, "id": 3132, "name": "Mano del Barón", "nameEn": "Hand of Baron", "tier": 1, "tierLabel": "S", "score": 97, "lowSample": false, "bestPick": true },
                         { "slot": 2, "cx": 0.75, "cy": 0.41, "id": 1001, "name": "Destreza", "nameEn": "Deft", "tier": 4, "tierLabel": "C", "score": 54, "lowSample": false, "bestPick": false },
                     ]
-                }),
-            );
-        } else {
-            hide_aug_overlay(&app, &mut ov);
-        }
+                }));
+            } else {
+                ov.detected_augments = None;
+                ov.aug_miss_count = 0;
+            }
+            ov.programmatic_until = now_ms() + 350;
+            ov.snapshot(false, false)
+        };
+        dispatch_overlay_sync(&app, snap);
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
     }
 
     if pathname == "/desktop/focus" {
-        {
+        let snap_opt = {
             let mut ov = ctx.overlay.lock().unwrap();
             if ov.mode == "panel" {
-                set_mode(&app, &mut ov, "auto");
+                Some(ov.apply_mode_state("auto"))
+            } else {
+                None
             }
+        };
+        if let Some(s) = snap_opt {
+            dispatch_overlay_sync(&app, s);
         }
-        sync_main_window_geometry(&app);
-        if let Some(r) = body.as_ref().and_then(|b| b["route"].as_str()) {
-            if r.len() <= 40 && r.chars().all(|c| c.is_ascii_lowercase() || c == '/' || c == '-') {
-                if let Some(w) = app.get_webview_window("main") {
-                    route_window(&w, &format!("#/{r}"));
-                }
-            }
-        }
+        let route_opt = body
+            .as_ref()
+            .and_then(|b| b["route"].as_str())
+            .filter(|r| r.len() <= 40 && r.chars().all(|c| c.is_ascii_lowercase() || c == '/' || c == '-'))
+            .map(|r| r.to_string());
+        sync_main_window_geometry(&app, route_opt);
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
     }
 
@@ -508,39 +556,53 @@ fn main() {
                 }
                 WindowEvent::Moved(pos) if label == "compact" => {
                     let (lx, ly) = phys_pos_to_logical(&app, *pos);
-                    ctx.overlay.lock().unwrap().compact_pos = Some((lx, ly));
+                    if let Ok(mut ov) = ctx.overlay.try_lock() {
+                        if now_ms() >= ov.programmatic_until {
+                            ov.compact_pos = Some((lx, ly));
+                        }
+                    }
                 }
                 WindowEvent::Moved(pos) if label == "panel" => {
                     let (lx, ly) = phys_pos_to_logical(&app, *pos);
-                    let mut ov = ctx.overlay.lock().unwrap();
-                    ov.panel_pos = Some((lx, ly));
-                    ov.panel_dragging_until = now_ms() + 1200;
+                    if let Ok(mut ov) = ctx.overlay.try_lock() {
+                        if now_ms() >= ov.programmatic_until {
+                            ov.panel_pos = Some((lx, ly));
+                            ov.panel_dragging_until = now_ms() + 1200;
+                        }
+                    }
                 }
                 WindowEvent::Resized(size) if label == "panel" => {
                     let (lw, lh) = phys_size_to_logical(&app, window, *size);
-                    let mut ov = ctx.overlay.lock().unwrap();
-                    if lw >= 400 && lh >= 300 {
-                        ov.panel_size = Some((lw, lh));
+                    if let Ok(mut ov) = ctx.overlay.try_lock() {
+                        if now_ms() >= ov.programmatic_until {
+                            if lw >= 400 && lh >= 300 {
+                                ov.panel_size = Some((lw, lh));
+                            }
+                            ov.panel_dragging_until = now_ms() + 1200;
+                        }
                     }
-                    ov.panel_dragging_until = now_ms() + 1200;
                 }
                 WindowEvent::Focused(false) if label == "panel" => {
                     let ah = app.clone();
                     tauri::async_runtime::spawn(async move {
                         tokio::time::sleep(std::time::Duration::from_millis(180)).await;
-                        let ctx = ah.state::<AppCtx>();
-                        let mut ov = ctx.overlay.lock().unwrap();
-                        if ov.mode != "panel" {
+                        let focused_now = ah.get_webview_window("panel").and_then(|w| w.is_focused().ok()).unwrap_or(false);
+                        if focused_now {
                             return;
                         }
-                        let now = now_ms();
-                        if now.saturating_sub(ov.panel_opened_at) < 800 || now < ov.panel_dragging_until {
-                            return;
-                        }
-                        if ah.get_webview_window("panel").and_then(|w| w.is_focused().ok()).unwrap_or(false) {
-                            return;
-                        }
-                        set_mode(&ah, &mut ov, "auto");
+                        let snap = {
+                            let ctx = ah.state::<AppCtx>();
+                            let mut ov = ctx.overlay.lock().unwrap();
+                            if ov.mode != "panel" {
+                                return;
+                            }
+                            let now = now_ms();
+                            if now.saturating_sub(ov.panel_opened_at) < 800 || now < ov.panel_dragging_until {
+                                return;
+                            }
+                            ov.apply_mode_state("auto")
+                        };
+                        dispatch_overlay_sync(&ah, snap);
                     });
                 }
                 _ => {}
@@ -562,13 +624,8 @@ fn main() {
                     .tooltip("VeyraLoL — En segundo plano")
                     .menu(&menu)
                     .on_menu_event(|app, ev| match ev.id().as_ref() {
-                        "open" => sync_main_window_geometry(app),
-                        "live" => {
-                            sync_main_window_geometry(app);
-                            if let Some(w) = app.get_webview_window("main") {
-                                route_window(&w, "#/vivo");
-                            }
-                        }
+                        "open" => sync_main_window_geometry(app, None),
+                        "live" => sync_main_window_geometry(app, Some("vivo".to_string())),
                         "quit" => {
                             app.state::<AppCtx>().stop_flag.store(true, Ordering::Relaxed);
                             app.exit(0);
@@ -577,7 +634,7 @@ fn main() {
                     })
                     .on_tray_icon_event(|tray, ev| {
                         if let TrayIconEvent::Click { button: MouseButton::Left, .. } = ev {
-                            sync_main_window_geometry(tray.app_handle());
+                            sync_main_window_geometry(tray.app_handle(), None);
                         }
                     })
                     .build(&ah)?;
@@ -597,45 +654,49 @@ fn main() {
                 match ev {
                     Win32Event::Toggle => trigger_toggle(&ah_win, &ctx),
                     Win32Event::LolRect(r) => {
-                        let mut ov = ctx.overlay.lock().unwrap();
-                        ov.lol_rect = Some(r);
-                        if ov.mode == "compact" {
-                            place_compact(&ah_win, &ov);
-                        }
-                        sync_hud_overlay(&ah_win, &ov);
+                        let snap = {
+                            let mut ov = ctx.overlay.lock().unwrap();
+                            ov.lol_rect = Some(r);
+                            ov.programmatic_until = now_ms() + 350;
+                            ov.snapshot(false, false)
+                        };
+                        dispatch_overlay_sync(&ah_win, snap);
                     }
                     Win32Event::Focus(focused) => {
-                        let mut ov = ctx.overlay.lock().unwrap();
-                        let now = now_ms();
-                        if !focused {
-                            if now < ov.panel_dragging_until {
-                                return;
-                            }
-                            if ov.mode == "panel" && now.saturating_sub(ov.panel_opened_at) < 1000 {
-                                return;
-                            }
-                            if ah_win.get_webview_window("panel").and_then(|w| w.is_focused().ok()).unwrap_or(false) {
-                                return;
-                            }
-                        }
-                        if ov.lol_focused == focused {
-                            return;
-                        }
-                        ov.lol_focused = focused;
-                        if !focused {
-                            set_mode(&ah_win, &mut ov, "hidden");
-                            if !ov.aug_preview {
-                                hide_aug_overlay(&ah_win, &mut ov);
-                            }
-                            if !ov.hud_preview {
-                                hide_window(&ah_win, "hud");
-                            }
+                        let panel_focused = if !focused {
+                            ah_win.get_webview_window("panel").and_then(|w| w.is_focused().ok()).unwrap_or(false)
                         } else {
-                            if ov.mode != "panel" {
-                                set_mode(&ah_win, &mut ov, "auto");
+                            false
+                        };
+                        let snap = {
+                            let mut ov = ctx.overlay.lock().unwrap();
+                            let now = now_ms();
+                            if !focused {
+                                if now < ov.panel_dragging_until || panel_focused {
+                                    return;
+                                }
+                                if ov.mode == "panel" && now.saturating_sub(ov.panel_opened_at) < 1000 {
+                                    return;
+                                }
                             }
-                            sync_hud_overlay(&ah_win, &ov);
-                        }
+                            if ov.lol_focused == focused {
+                                return;
+                            }
+                            ov.lol_focused = focused;
+                            if !focused {
+                                if !ov.aug_preview {
+                                    ov.detected_augments = None;
+                                    ov.aug_miss_count = 0;
+                                }
+                                ov.apply_mode_state("hidden")
+                            } else if ov.mode != "panel" {
+                                ov.apply_mode_state("auto")
+                            } else {
+                                ov.programmatic_until = now_ms() + 350;
+                                ov.snapshot(false, false)
+                            }
+                        };
+                        dispatch_overlay_sync(&ah_win, snap);
                     }
                 }
             });
@@ -655,7 +716,7 @@ fn main() {
                     let qn = snap["lcu"]["queueName"].as_str().unwrap_or("").to_uppercase();
                     let aug_mode = now_live && (gm == "KIWI" || gm == "CHERRY" || gm == "ARAM" || qn.contains("CAOS") || qn.contains("ARENA") || qn.contains("ARAM"));
 
-                    let need_aug_champ: Option<(String, String, String)> = {
+                    let (need_aug_champ, snap_aug_hide): (Option<(String, String, String)>, Option<overlay::OverlaySnapshot>) = {
                         let mut ov = ctx.overlay.lock().unwrap();
                         ov.is_augment_mode = aug_mode;
                         if now_live && aug_mode && ov.config.augment_overlay {
@@ -673,22 +734,28 @@ fn main() {
                                 if ov.live_aug_raw.as_deref() != Some(raw_key.as_str()) {
                                     ov.live_aug_raw = Some(raw_key.clone());
                                     ov.live_augments.clear();
-                                    Some((raw_key, cname, craw))
+                                    (Some((raw_key, cname, craw)), None)
                                 } else {
-                                    None
+                                    (None, None)
                                 }
                             } else {
-                                None
+                                (None, None)
                             }
                         } else {
                             ov.live_aug_raw = None;
                             ov.live_augments.clear();
-                            if !ov.aug_preview {
-                                hide_aug_overlay(&ah_poll, &mut ov);
+                            if !ov.aug_preview && ov.detected_augments.is_some() {
+                                ov.detected_augments = None;
+                                ov.aug_miss_count = 0;
+                                (None, Some(ov.snapshot(false, false)))
+                            } else {
+                                (None, None)
                             }
-                            None
                         }
                     };
+                    if let Some(s) = snap_aug_hide {
+                        dispatch_overlay_sync(&ah_poll, s);
+                    }
 
                     if let Some((raw_key, cname, craw)) = need_aug_champ {
                         let br = ctx.bridge.clone();
@@ -705,21 +772,25 @@ fn main() {
                         });
                     }
 
-                    let mut ov = ctx.overlay.lock().unwrap();
-                    if now_live != ov.in_game {
-                        ov.in_game = now_live;
-                        if !now_live {
-                            ov.lol_rect = None;
-                            set_mode(&ah_poll, &mut ov, "hidden");
-                            if !ov.hud_preview {
-                                hide_window(&ah_poll, "hud");
+                    let snap_game = {
+                        let mut ov = ctx.overlay.lock().unwrap();
+                        if now_live != ov.in_game {
+                            ov.in_game = now_live;
+                            if !now_live {
+                                ov.lol_rect = None;
+                                Some(ov.apply_mode_state("hidden"))
+                            } else if ov.mode != "panel" {
+                                Some(ov.apply_mode_state("auto"))
+                            } else {
+                                ov.programmatic_until = now_ms() + 350;
+                                Some(ov.snapshot(false, false))
                             }
                         } else {
-                            if ov.mode != "panel" {
-                                set_mode(&ah_poll, &mut ov, "auto");
-                            }
-                            sync_hud_overlay(&ah_poll, &ov);
+                            None
                         }
+                    };
+                    if let Some(s) = snap_game {
+                        dispatch_overlay_sync(&ah_poll, s);
                     }
                 }
             });
@@ -744,19 +815,33 @@ fn main() {
                     let Some((rect, augs, champ_opt)) = task_data else { continue };
                     let Some(lines) = capture_and_ocr(rect) else { continue };
                     let matched = parsers::match_on_screen_augments(&lines, &augs);
-                    let mut ov = ctx.overlay.lock().unwrap();
-                    if let Some(mut m) = matched {
-                        ov.aug_miss_count = 0;
-                        if let Some(ch) = champ_opt {
-                            m["championName"] = ch["name"].clone();
-                            m["championId"] = ch["id"].clone();
+                    let snap_ocr = {
+                        let mut ov = ctx.overlay.lock().unwrap();
+                        if let Some(mut m) = matched {
+                            ov.aug_miss_count = 0;
+                            if let Some(ch) = champ_opt {
+                                m["championName"] = ch["name"].clone();
+                                m["championId"] = ch["id"].clone();
+                            }
+                            ov.detected_augments = Some(m);
+                            ov.programmatic_until = now_ms() + 350;
+                            Some(ov.snapshot(false, false))
+                        } else if ov.detected_augments.is_some() {
+                            ov.aug_miss_count = ov.aug_miss_count.saturating_add(1);
+                            if ov.aug_miss_count >= 2 && !ov.aug_preview {
+                                ov.detected_augments = None;
+                                ov.aug_miss_count = 0;
+                                ov.programmatic_until = now_ms() + 350;
+                                Some(ov.snapshot(false, false))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
                         }
-                        show_aug_overlay(&ah_ocr, &mut ov, m);
-                    } else if ov.detected_augments.is_some() {
-                        ov.aug_miss_count = ov.aug_miss_count.saturating_add(1);
-                        if ov.aug_miss_count >= 2 && !ov.aug_preview {
-                            hide_aug_overlay(&ah_ocr, &mut ov);
-                        }
+                    };
+                    if let Some(s) = snap_ocr {
+                        dispatch_overlay_sync(&ah_ocr, s);
                     }
                 }
             });

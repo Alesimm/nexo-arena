@@ -98,6 +98,40 @@ impl DiskCache {
         self.prune_if_needed();
     }
 
+    pub fn stats(&self) -> (usize, u64) {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return (0, 0);
+        };
+        let mut count = 0usize;
+        let mut total_bytes = 0u64;
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                count += 1;
+                total_bytes = total_bytes.saturating_add(meta.len());
+            }
+        }
+        (count, total_bytes)
+    }
+
+    pub fn clear(&self) -> usize {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return 0;
+        };
+        let mut removed = 0usize;
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let ext = p.extension().and_then(|e| e.to_str());
+            if matches!(ext, Some("json") | Some("tmp")) && std::fs::remove_file(&p).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     fn prune_if_needed(&self) {
         let Ok(rd) = std::fs::read_dir(&self.dir) else {
             return;
@@ -157,6 +191,15 @@ mod tests {
             CacheHit::Miss => {}
             _ => panic!("expected Miss on patch change"),
         }
+        let (files, bytes) = dc.stats();
+        assert_eq!(files, 0);
+        assert_eq!(bytes, 0);
+
+        dc.set("a", &json!({ "v": 1 }), None);
+        dc.set("b", &json!({ "v": 2 }), None);
+        assert_eq!(dc.stats().0, 2);
+        assert_eq!(dc.clear(), 2);
+        assert_eq!(dc.stats().0, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

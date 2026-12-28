@@ -197,7 +197,30 @@ pub struct BridgeInner {
     profile_cache: HashMap<String, CacheEntry>,
     cdragon_aug_cache: Option<(Instant, Vec<CDragonAug>)>,
     champ_map_cache: Option<HashMap<String, (String, String, String)>>,
+    pub current_patch: Option<String>,
     busy: bool,
+}
+
+struct InflightGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.set.lock() {
+            g.remove(&self.key);
+        }
+    }
+}
+
+fn insert_bounded(map: &mut HashMap<String, CacheEntry>, key: String, data: Value, max_entries: usize) {
+    if map.len() >= max_entries && !map.contains_key(&key) {
+        if let Some(oldest) = map.iter().min_by_key(|(_, e)| e.at).map(|(k, _)| k.clone()) {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, CacheEntry { at: Instant::now(), data });
 }
 
 #[derive(Clone)]
@@ -220,7 +243,7 @@ impl BridgeEngine {
             .unwrap_or_else(|_| reqwest::Client::new());
         let public_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))
-            .user_agent("VeyraLoL/1.2.0")
+            .user_agent(concat!("VeyraLoL/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let disk_cache = DiskCache::new(&root);
@@ -252,6 +275,7 @@ impl BridgeEngine {
             profile_cache: HashMap::new(),
             cdragon_aug_cache: None,
             champ_map_cache: None,
+            current_patch: None,
             busy: false,
         }));
 
@@ -265,12 +289,34 @@ impl BridgeEngine {
         }
     }
 
-    fn begin_inflight(&self, key: &str) -> bool {
-        self.inflight.lock().unwrap().insert(key.to_string())
+    fn acquire_inflight(&self, key: &str) -> Option<InflightGuard> {
+        let mut g = self.inflight.lock().unwrap();
+        if g.insert(key.to_string()) {
+            Some(InflightGuard { set: self.inflight.clone(), key: key.to_string() })
+        } else {
+            None
+        }
     }
 
-    fn end_inflight(&self, key: &str) {
-        self.inflight.lock().unwrap().remove(key);
+    async fn ensure_current_patch(&self) -> Option<String> {
+        if let Some(p) = self.inner.lock().unwrap().current_patch.clone() {
+            return Some(p);
+        }
+        let vers = self
+            .public_client
+            .get("https://ddragon.leagueoflegends.com/api/versions.json")
+            .send()
+            .await
+            .ok()?
+            .json::<Vec<String>>()
+            .await
+            .ok()?;
+        let ver = vers.into_iter().next()?;
+        if !ver.is_empty() {
+            self.inner.lock().unwrap().current_patch = Some(ver.clone());
+            return Some(ver);
+        }
+        None
     }
 
     /// Precalienta en segundo plano (4 s tras abrir) la tier list global y los destacados de la región
@@ -279,6 +325,7 @@ impl BridgeEngine {
         let eng = self.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(4)).await;
+            let patch = eng.ensure_current_patch().await;
             let region = std::fs::read_to_string(&backup_file)
                 .ok()
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
@@ -286,7 +333,7 @@ impl BridgeEngine {
                 .filter(|r| routing_for(r).is_some())
                 .unwrap_or_else(|| "LAS".into());
 
-            if !matches!(eng.disk_cache.get("picks:ALL::", 30 * 60_000, 24 * 3600_000, None), CacheHit::Fresh(_)) {
+            if !matches!(eng.disk_cache.get("picks:ALL::", 30 * 60_000, 24 * 3600_000, patch.as_deref()), CacheHit::Fresh(_)) {
                 let _ = eng.handle_request("GET", "/bridge/meta/picks", "position=ALL", None).await;
             }
             let tkey = format!("trktrend:{region}");
@@ -661,6 +708,77 @@ impl BridgeEngine {
         g.result = Some(parsed);
     }
 
+    pub fn read_lol_hud_config(&self) -> Value {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Ok(p) = std::env::var("LOL_PATH") {
+            if !p.trim().is_empty() {
+                dirs.push(PathBuf::from(p));
+            }
+        }
+        if let Some(lf) = self.inner.lock().unwrap().lockfile_path.clone() {
+            if let Some(parent) = Path::new(&lf).parent() {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+        dirs.push(PathBuf::from("C:/Riot Games/League of Legends"));
+        dirs.push(PathBuf::from("D:/Riot Games/League of Legends"));
+        dirs.push(PathBuf::from("E:/Riot Games/League of Legends"));
+
+        for dir in dirs {
+            let file = dir.join("Config").join("PersistedSettings.json");
+            let Ok(raw) = std::fs::read_to_string(&file) else { continue };
+            let Ok(parsed) = serde_json::from_str::<Value>(&raw) else { continue };
+            let Some(files) = parsed["files"].as_array() else { continue };
+            for f in files {
+                if f["name"].as_str() != Some("Game.cfg") {
+                    continue;
+                }
+                let Some(sections) = f["sections"].as_array() else { continue };
+                for s in sections {
+                    if s["name"].as_str() != Some("HUD") {
+                        continue;
+                    }
+                    let mut global_scale: f64 = 0.5;
+                    let mut minimap_scale: f64 = 1.0;
+                    let mut minimap_flip = false;
+                    if let Some(settings) = s["settings"].as_array() {
+                        for st in settings {
+                            let val = st["value"].as_str().unwrap_or("");
+                            match st["name"].as_str() {
+                                Some("GlobalScale") => {
+                                    if let Ok(n) = val.parse::<f64>() {
+                                        global_scale = n.clamp(0.0, 1.5);
+                                    }
+                                }
+                                Some("MinimapScale") => {
+                                    if let Ok(n) = val.parse::<f64>() {
+                                        minimap_scale = n.clamp(0.0, 3.0);
+                                    }
+                                }
+                                Some("FlipMiniMap") => {
+                                    minimap_flip = val == "1" || val.eq_ignore_ascii_case("true");
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    return json!({
+                        "found": true,
+                        "globalScale": global_scale,
+                        "minimapScale": minimap_scale,
+                        "minimapFlip": minimap_flip,
+                    });
+                }
+            }
+        }
+        json!({
+            "found": false,
+            "globalScale": 0.5,
+            "minimapScale": 1.0,
+            "minimapFlip": false,
+        })
+    }
+
     pub fn snapshot(&self) -> Value {
         let mut g = self.inner.lock().unwrap();
         g.last_polled_at = now_ms();
@@ -704,7 +822,7 @@ impl BridgeEngine {
             if !obj.contains_key("lang") {
                 obj.insert("lang".into(), json!("es_ES"));
             }
-            obj.insert("client_app".into(), json!("VeyraLoL/1.2.0"));
+            obj.insert("client_app".into(), json!(concat!("VeyraLoL/", env!("CARGO_PKG_VERSION"))));
         }
         let body = json!({
             "jsonrpc": "2.0",
@@ -900,8 +1018,7 @@ impl BridgeEngine {
             if let Some(m) = existing {
                 Some(m)
             } else {
-                let vers = self.public_client.get("https://ddragon.leagueoflegends.com/api/versions.json").send().await.ok()?.json::<Vec<String>>().await.ok();
-                let ver = vers.and_then(|v| v.into_iter().next()).unwrap_or_else(|| "15.24.1".into());
+                let ver = self.ensure_current_patch().await.unwrap_or_else(|| "15.24.1".into());
                 let c_url = format!("https://ddragon.leagueoflegends.com/cdn/{ver}/data/es_ES/champion.json");
                 let c_json = self.public_client.get(&c_url).send().await.ok()?.json::<Value>().await.ok()?;
                 let mut m = HashMap::new();
@@ -935,7 +1052,7 @@ impl BridgeEngine {
             let list = self.fetch_opgg_augments_bilingual(&key).await;
             if !list.is_empty() {
                 let mut g = self.inner.lock().unwrap();
-                g.build_cache.insert(cache_key, CacheEntry { at: Instant::now(), data: Value::Array(list.clone()) });
+                insert_bounded(&mut g.build_cache, cache_key, Value::Array(list.clone()), 80);
             }
             list
         };
@@ -1207,33 +1324,32 @@ impl BridgeEngine {
                 let g = self.inner.lock().unwrap();
                 g.build_cache.get(&key).cloned()
             };
+            let cur_patch = self.inner.lock().unwrap().current_patch.clone();
             if !refresh {
                 if let Some(ref h) = mem_hit {
                     if h.at.elapsed() < Duration::from_secs(1800) {
                         return (200, h.data.clone());
                     }
                 }
-                match self.disk_cache.get(&key, 30 * 60_000, 24 * 3600_000, None) {
+                match self.disk_cache.get(&key, 30 * 60_000, 24 * 3600_000, cur_patch.as_deref()) {
                     CacheHit::Fresh(v) => {
                         let mut g = self.inner.lock().unwrap();
-                        if g.build_cache.len() >= 64 {
-                            if let Some(k) = g.build_cache.keys().next().cloned() { g.build_cache.remove(&k); }
-                        }
-                        g.build_cache.insert(key, CacheEntry { at: Instant::now(), data: v.clone() });
+                        insert_bounded(&mut g.build_cache, key, v.clone(), 80);
                         return (200, v);
                     }
                     CacheHit::Stale(v) => {
                         // SWR: devuelve al instante y refresca en segundo plano sin duplicar llamadas.
-                        if self.begin_inflight(&key) {
+                        if let Some(guard) = self.acquire_inflight(&key) {
                             let eng = self.clone();
                             let k = key.clone();
+                            let patch_bg = cur_patch.clone();
                             tauri::async_runtime::spawn(async move {
+                                let _guard = guard;
                                 if let Some(data) = eng.fetch_opgg_picks(&pos, &ally, &ally_pos).await {
-                                    eng.disk_cache.set(&k, &data, None);
+                                    eng.disk_cache.set(&k, &data, patch_bg.as_deref());
                                     let mut g = eng.inner.lock().unwrap();
-                                    g.build_cache.insert(k.clone(), CacheEntry { at: Instant::now(), data });
+                                    insert_bounded(&mut g.build_cache, k, data, 80);
                                 }
-                                eng.end_inflight(&k);
                             });
                         }
                         return (200, v);
@@ -1242,14 +1358,9 @@ impl BridgeEngine {
                 }
             }
             if let Some(data) = self.fetch_opgg_picks(&pos, &ally, &ally_pos).await {
-                self.disk_cache.set(&key, &data, None);
+                self.disk_cache.set(&key, &data, cur_patch.as_deref());
                 let mut g = self.inner.lock().unwrap();
-                if g.build_cache.len() >= 64 {
-                    if let Some(k) = g.build_cache.keys().next().cloned() {
-                        g.build_cache.remove(&k);
-                    }
-                }
-                g.build_cache.insert(key, CacheEntry { at: Instant::now(), data: data.clone() });
+                insert_bounded(&mut g.build_cache, key, data.clone(), 80);
                 return (200, data);
             }
             if let Some(h) = mem_hit {
@@ -1283,7 +1394,7 @@ impl BridgeEngine {
                     let mut obj = sum.clone();
                     obj["champion"] = json!(c);
                     obj["mode"] = json!(gm);
-                    eng.inner.lock().unwrap().build_cache.insert(key, CacheEntry { at: Instant::now(), data: obj.clone() });
+                    insert_bounded(&mut eng.inner.lock().unwrap().build_cache, key, obj.clone(), 80);
                     Some((c, obj))
                 }
             });
@@ -1305,7 +1416,7 @@ impl BridgeEngine {
             }
             let augs = self.fetch_opgg_augments_bilingual(ck).await;
             let val = Value::Array(augs);
-            self.inner.lock().unwrap().build_cache.insert(key, CacheEntry { at: Instant::now(), data: val.clone() });
+            insert_bounded(&mut self.inner.lock().unwrap().build_cache, key, val.clone(), 80);
             return (200, json!({ "augments": val }));
         }
         if pathname == "/bridge/meta/build" {
@@ -1321,21 +1432,23 @@ impl BridgeEngine {
             if let Some(v) = hit {
                 return (200, v);
             }
-            match self.disk_cache.get(&key, 30 * 60_000, 24 * 3600_000, None) {
+            let cur_patch = self.inner.lock().unwrap().current_patch.clone();
+            match self.disk_cache.get(&key, 30 * 60_000, 24 * 3600_000, cur_patch.as_deref()) {
                 CacheHit::Fresh(v) => {
-                    self.inner.lock().unwrap().build_cache.insert(key, CacheEntry { at: Instant::now(), data: v.clone() });
+                    insert_bounded(&mut self.inner.lock().unwrap().build_cache, key, v.clone(), 80);
                     return (200, v);
                 }
                 CacheHit::Stale(v) => {
-                    if self.begin_inflight(&key) {
+                    if let Some(guard) = self.acquire_inflight(&key) {
                         let eng = self.clone();
                         let k = key.clone();
+                        let patch_bg = cur_patch.clone();
                         tauri::async_runtime::spawn(async move {
+                            let _guard = guard;
                             if let Some(data) = eng.fetch_opgg_build(&champ, &pos, &mode, ck.as_deref()).await {
-                                eng.disk_cache.set(&k, &data, None);
-                                eng.inner.lock().unwrap().build_cache.insert(k.clone(), CacheEntry { at: Instant::now(), data });
+                                eng.disk_cache.set(&k, &data, patch_bg.as_deref());
+                                insert_bounded(&mut eng.inner.lock().unwrap().build_cache, k, data, 80);
                             }
-                            eng.end_inflight(&k);
                         });
                     }
                     return (200, v);
@@ -1343,12 +1456,9 @@ impl BridgeEngine {
                 CacheHit::Miss => {}
             }
             if let Some(data) = self.fetch_opgg_build(&champ, &pos, &mode, ck.as_deref()).await {
-                self.disk_cache.set(&key, &data, None);
+                self.disk_cache.set(&key, &data, cur_patch.as_deref());
                 let mut g = self.inner.lock().unwrap();
-                if g.build_cache.len() >= 64 {
-                    if let Some(k) = g.build_cache.keys().next().cloned() { g.build_cache.remove(&k); }
-                }
-                g.build_cache.insert(key, CacheEntry { at: Instant::now(), data: data.clone() });
+                insert_bounded(&mut g.build_cache, key, data.clone(), 80);
                 return (200, data);
             }
             return (404, json!({ "error": "Sin datos en vivo para esta combinación." }));
@@ -1382,12 +1492,7 @@ impl BridgeEngine {
             };
             {
                 let mut g = self.inner.lock().unwrap();
-                if g.build_cache.len() >= 180 {
-                    if let Some(k) = g.build_cache.keys().next().cloned() {
-                        g.build_cache.remove(&k);
-                    }
-                }
-                g.build_cache.insert(ckey, CacheEntry { at: Instant::now(), data: parsed.clone() });
+                insert_bounded(&mut g.build_cache, ckey, parsed.clone(), 80);
             }
             return (200, parsed);
         }
@@ -1413,16 +1518,16 @@ impl BridgeEngine {
                 return (503, json!({ "error": "Abre League of Legends para exportar las runas." }));
             }
             if let Some(arr) = pj.as_ref().and_then(|v| v.as_array()) {
-                let target_id = arr
+                // Solo reemplaza automáticamente una página creada previamente por VeyraLoL.
+                let veyra_id = arr
                     .iter()
                     .find(|p| p["isEditable"].as_bool() == Some(true) && p["name"].as_str().map(|n| n.starts_with("VeyraLoL")).unwrap_or(false))
-                    .or_else(|| arr.iter().find(|p| p["isEditable"].as_bool() == Some(true)))
                     .and_then(|p| p["id"].as_u64());
-                if let Some(id) = target_id {
+                if let Some(id) = veyra_id {
                     let _ = self.lcu_request("DELETE", &format!("/lol-perks/v1/pages/{id}"), None).await;
                 }
             }
-            let (cs, _) = self.lcu_request("POST", "/lol-perks/v1/pages", Some(json!({
+            let (cs, cj) = self.lcu_request("POST", "/lol-perks/v1/pages", Some(json!({
                 "name": name,
                 "primaryStyleId": primary_style,
                 "subStyleId": sub_style,
@@ -1432,7 +1537,15 @@ impl BridgeEngine {
             if cs == 200 || cs == 201 {
                 return (200, json!({ "ok": true, "name": name }));
             }
-            return (502, json!({ "error": "El cliente de LoL rechazó la página de runas (revisa que estés fuera de partida)." }));
+            let max_msg = cj
+                .as_ref()
+                .and_then(|v| v["message"].as_str())
+                .map(|m| m.to_lowercase())
+                .unwrap_or_default();
+            if max_msg.contains("max") || max_msg.contains("limit") || cs == 409 {
+                return (409, json!({ "error": "No tienes ranuras libres de runas. Libera una página o renombra una a 'VeyraLoL' para actualizarla sin perder tus páginas." }));
+            }
+            return (502, json!({ "error": "El cliente de LoL rechazó la página de runas (revisa que estés fuera de partida o tengas una ranura libre)." }));
         }
         if pathname == "/bridge/lcu/import-items" && method == "POST" {
             let Some(b) = body else {
@@ -1480,7 +1593,10 @@ impl BridgeEngine {
                 return (502, json!({ "error": "No se pudo leer tu cuenta en el cliente de LoL." }));
             }
             let path = format!("/lol-item-sets/v1/item-sets/{summoner_id}/sets");
-            let (_, existing_opt) = self.lcu_get(&path).await;
+            let (gs, existing_opt) = self.lcu_get(&path).await;
+            if gs != 200 || existing_opt.is_none() {
+                return (502, json!({ "error": "No se pudieron leer tus conjuntos de objetos actuales. Se canceló la exportación para no sobrescribirlos." }));
+            }
             let mut sets: Vec<Value> = existing_opt
                 .as_ref()
                 .and_then(|v| v["itemSets"].as_array())
@@ -1595,7 +1711,7 @@ impl BridgeEngine {
             let Some(detail) = gj.as_ref().and_then(|g| parse_lcu_match_detail(g, puuid.as_deref())) else {
                 return (404, json!({ "error": "No se pudo leer el detalle de la partida." }));
             };
-            self.inner.lock().unwrap().build_cache.insert(ckey, CacheEntry { at: Instant::now(), data: detail.clone() });
+            insert_bounded(&mut self.inner.lock().unwrap().build_cache, ckey, detail.clone(), 80);
             return (200, detail);
         }
         if pathname == "/bridge/riot/scout" && method == "POST" {
@@ -1646,7 +1762,7 @@ impl BridgeEngine {
                             if let Some(jv) = j {
                                 let rk = parse_lcu_ranked(&jv);
                                 let entry = json!({ "riotId": r_orig, "level": null, "solo": rk["solo"], "flex": rk["flex"], "champMastery": null, "topMastery": [], "source": "lcu" });
-                                eng.inner.lock().unwrap().scout_cache.insert(ck, CacheEntry { at: Instant::now(), data: entry.clone() });
+                                insert_bounded(&mut eng.inner.lock().unwrap().scout_cache, ck, entry.clone(), 120);
                                 return Some((low, entry));
                             }
                         }
@@ -1676,7 +1792,7 @@ impl BridgeEngine {
                         } else {
                             let d = eng.fetch_opgg_summoner_scout(&r_str, &reg, if c_str.is_empty() { None } else { Some(&c_str) }).await;
                             if let Some(ref dv) = d {
-                                eng.inner.lock().unwrap().scout_cache.insert(ck, CacheEntry { at: Instant::now(), data: dv.clone() });
+                                insert_bounded(&mut eng.inner.lock().unwrap().scout_cache, ck, dv.clone(), 120);
                             }
                             d
                         };
@@ -1707,7 +1823,9 @@ impl BridgeEngine {
             let Some(key) = body.as_ref().and_then(|b| b["key"].as_str()).map(|s| s.trim().to_string()) else {
                 return (400, json!({ "error": "Falta la clave." }));
             };
-            if !key.is_empty() && !regex::Regex::new(r"^RGAPI-[0-9a-fA-F-]{20,60}$").unwrap().is_match(&key) {
+            static KEY_RX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+            let key_rx = KEY_RX.get_or_init(|| regex::Regex::new(r"^RGAPI-[0-9a-fA-F-]{20,60}$").unwrap());
+            if !key.is_empty() && !key_rx.is_match(&key) {
                 return (400, json!({ "error": "La clave no tiene el formato de Riot (RGAPI-…)." }));
             }
             let root = self.inner.lock().unwrap().root.clone();
@@ -1725,15 +1843,16 @@ impl BridgeEngine {
             }
             match self.disk_cache.get(&ckey, 30 * 60_000, 12 * 3600_000, None) {
                 CacheHit::Fresh(v) => {
-                    self.inner.lock().unwrap().scout_cache.insert(ckey, CacheEntry { at: Instant::now(), data: v.clone() });
+                    insert_bounded(&mut self.inner.lock().unwrap().scout_cache, ckey, v.clone(), 120);
                     return (200, v);
                 }
                 CacheHit::Stale(v) => {
-                    if self.begin_inflight(&ckey) {
+                    if let Some(guard) = self.acquire_inflight(&ckey) {
                         let eng = self.clone();
                         let k = ckey.clone();
                         let reg = region.clone();
                         tauri::async_runtime::spawn(async move {
+                            let _guard = guard;
                             let fields = json!([
                                 "champion", "region", "leaderboard[].rank",
                                 "leaderboard[].summoner.{game_name,tagline,level,profile_image_url}",
@@ -1760,9 +1879,8 @@ impl BridgeEngine {
                                 combined.truncate(9);
                                 let payload = json!({ "region": reg, "updatedAt": now_ms(), "players": combined });
                                 eng.disk_cache.set(&k, &payload, None);
-                                eng.inner.lock().unwrap().scout_cache.insert(k.clone(), CacheEntry { at: Instant::now(), data: payload });
+                                insert_bounded(&mut eng.inner.lock().unwrap().scout_cache, k, payload, 120);
                             }
-                            eng.end_inflight(&k);
                         });
                     }
                     return (200, v);
@@ -1815,12 +1933,7 @@ impl BridgeEngine {
             if !payload["players"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
                 self.disk_cache.set(&ckey, &payload, None);
                 let mut g = self.inner.lock().unwrap();
-                if g.scout_cache.len() >= 80 {
-                    if let Some(k) = g.scout_cache.keys().next().cloned() {
-                        g.scout_cache.remove(&k);
-                    }
-                }
-                g.scout_cache.insert(ckey, CacheEntry { at: Instant::now(), data: payload.clone() });
+                insert_bounded(&mut g.scout_cache, ckey, payload.clone(), 120);
             }
             return (200, payload);
         }
@@ -1882,12 +1995,7 @@ impl BridgeEngine {
             });
             {
                 let mut g = self.inner.lock().unwrap();
-                if g.scout_cache.len() >= 200 {
-                    if let Some(k) = g.scout_cache.keys().next().cloned() {
-                        g.scout_cache.remove(&k);
-                    }
-                }
-                g.scout_cache.insert(ckey, CacheEntry { at: Instant::now(), data: payload.clone() });
+                insert_bounded(&mut g.scout_cache, ckey, payload.clone(), 120);
             }
             return (200, payload);
         }
@@ -1906,7 +2014,7 @@ impl BridgeEngine {
             }
             // Una partida terminada nunca cambia: guardamos en disco hasta 7 días.
             if let CacheHit::Fresh(v) = self.disk_cache.get(&ckey, 7 * 24 * 3600_000, 7 * 24 * 3600_000, None) {
-                self.inner.lock().unwrap().build_cache.insert(ckey, CacheEntry { at: Instant::now(), data: v.clone() });
+                insert_bounded(&mut self.inner.lock().unwrap().build_cache, ckey, v.clone(), 80);
                 return (200, v);
             }
             let mut args = json!({
@@ -1933,14 +2041,36 @@ impl BridgeEngine {
             self.disk_cache.set(&ckey, &detail, None);
             {
                 let mut g = self.inner.lock().unwrap();
-                if g.build_cache.len() >= 64 {
-                    if let Some(k) = g.build_cache.keys().next().cloned() {
-                        g.build_cache.remove(&k);
-                    }
-                }
-                g.build_cache.insert(ckey, CacheEntry { at: Instant::now(), data: detail.clone() });
+                insert_bounded(&mut g.build_cache, ckey, detail.clone(), 80);
             }
             return (200, detail);
+        }
+        if pathname == "/bridge/cache/stats" && method == "GET" {
+            let (disk_files, disk_bytes) = self.disk_cache.stats();
+            let (mem_builds, mem_scouts, mem_profiles) = {
+                let g = self.inner.lock().unwrap();
+                (g.build_cache.len(), g.scout_cache.len(), g.profile_cache.len())
+            };
+            return (200, json!({
+                "diskFiles": disk_files,
+                "diskBytes": disk_bytes,
+                "memBuilds": mem_builds,
+                "memScouts": mem_scouts,
+                "memProfiles": mem_profiles,
+            }));
+        }
+        if pathname == "/bridge/cache/clear" && method == "POST" {
+            let removed_disk = self.disk_cache.clear();
+            let removed_mem = {
+                let mut g = self.inner.lock().unwrap();
+                let total = g.build_cache.len() + g.scout_cache.len() + g.profile_cache.len();
+                g.build_cache.clear();
+                g.scout_cache.clear();
+                g.profile_cache.clear();
+                g.cdragon_aug_cache = None;
+                total
+            };
+            return (200, json!({ "ok": true, "removedDisk": removed_disk, "removedMem": removed_mem }));
         }
         if pathname == "/bridge/riot/profile" {
             return (412, json!({ "error": "No hay clave de API de Riot configurada." }));
@@ -1999,16 +2129,20 @@ mod tests {
         assert_eq!(st_mup, 200);
         assert_eq!(mup["opponent"], json!("Zed"));
 
-        let (st_trk, trk) = eng.handle_request("GET", "/bridge/tracker/summoner", "riotId=Hugo+Pe%C3%B1a%23Maria&region=EUW", None).await;
+        // Se usa el primer destacado público del momento: ninguna identidad queda fija en el código.
+        let rid = tr["players"][0]["riotId"].as_str().expect("riotId").to_string();
+        let rid_q: String = url::form_urlencoded::byte_serialize(rid.as_bytes()).collect();
+        let (st_trk, trk) = eng.handle_request("GET", "/bridge/tracker/summoner", &format!("riotId={rid_q}&region=LAS"), None).await;
         assert_eq!(st_trk, 200);
         let t_matches = trk["matches"].as_array().expect("tracker matches");
-        assert!(!t_matches.is_empty(), "expected matches for Hugo Peña#Maria");
+        assert!(!t_matches.is_empty(), "expected matches");
         let gid = t_matches[0]["id"].as_str().unwrap();
         let cat = t_matches[0]["createdAt"].as_str().unwrap();
         let q = format!(
-            "gameId={}&createdAt={}&region=EUW&focusRiotId=Hugo+Pe%C3%B1a%23Maria",
+            "gameId={}&createdAt={}&region=LAS&focusRiotId={}",
             url::form_urlencoded::byte_serialize(gid.as_bytes()).collect::<String>(),
             url::form_urlencoded::byte_serialize(cat.as_bytes()).collect::<String>(),
+            rid_q,
         );
         let (st_det, det) = eng.handle_request("GET", "/bridge/tracker/match", &q, None).await;
         assert_eq!(st_det, 200);

@@ -1,4 +1,4 @@
-import { Peer, type DataConnection } from 'peerjs';
+import type { Peer as PeerType, DataConnection } from 'peerjs';
 import { useSyncExternalStore } from 'react';
 import { uid } from '../core/rng';
 import {
@@ -17,7 +17,7 @@ import { getState, setState } from '../store/store';
 
 export interface RoomClientState {
   role: 'idle' | 'host' | 'guest';
-  status: 'idle' | 'connecting' | 'connected' | 'error';
+  status: 'idle' | 'connecting' | 'reconnecting' | 'connected' | 'error';
   code: string | null;
   selfId: string | null;
   selfName: string;
@@ -31,6 +31,7 @@ export interface RoomClientState {
   autoApply: boolean;
   lastSnapshotAt: number | null;
   lastWheel: RoomWheelEvent | null;
+  reconnectAttempt: number;
   error: string | null;
   notice: string | null;
 }
@@ -47,9 +48,13 @@ const DEFAULT_STATE: RoomClientState = {
   autoApply: true,
   lastSnapshotAt: null,
   lastWheel: null,
+  reconnectAttempt: 0,
   error: null,
   notice: null,
 };
+
+const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
+const HEARTBEAT_MS = 20_000;
 
 // Servidores STUN públicos gratuitos para atravesar NAT sin servidor propio.
 const ICE_SERVERS: RTCIceServer[] = [
@@ -58,11 +63,38 @@ const ICE_SERVERS: RTCIceServer[] = [
 ];
 
 let roomState: RoomClientState = DEFAULT_STATE;
-let peerInstance: Peer | null = null;
+let peerInstance: PeerType | null = null;
 const hostConns = new Map<string, DataConnection>();
 let guestConn: DataConnection | null = null;
 let latestHostSnapshot: RoomSnapshot | null = null;
+let intentionalLeave = false;
+let openGen = 0;
+let reconnectTimer: number | null = null;
+let heartbeatTimer: number | null = null;
 const subs = new Set<() => void>();
+
+function clearTimers() {
+  if (reconnectTimer !== null) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (heartbeatTimer !== null) {
+    window.clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+}
+
+function startHeartbeat() {
+  if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
+  heartbeatTimer = window.setInterval(() => {
+    const msg: RoomMessage = { type: 'ping', at: Date.now() };
+    if (roomState.role === 'host') {
+      hostBroadcast(msg);
+    } else if (roomState.role === 'guest' && guestConn?.open) {
+      sendRaw(guestConn, msg);
+    }
+  }, HEARTBEAT_MS);
+}
 
 function patchState(patch: Partial<RoomClientState>) {
   roomState = { ...roomState, ...patch };
@@ -188,6 +220,13 @@ function handleIncomingHostMessage(conn: DataConnection, raw: unknown) {
     hostBroadcast({ type: 'wheel', event: msg.event });
     return;
   }
+  if (msg.type === 'ping') {
+    sendRaw(conn, { type: 'pong', at: msg.at });
+    return;
+  }
+  if (msg.type === 'pong') {
+    return;
+  }
   if (msg.type === 'leave') {
     hostConns.delete(msg.peerId);
     const nextPeers = removePeer(roomState.peers, msg.peerId);
@@ -213,12 +252,18 @@ function handleIncomingGuestMessage(raw: unknown) {
     if (roomState.autoApply) applySnapshotToStore(msg.snapshot);
     return;
   }
+  if (msg.type === 'ping') {
+    sendRaw(guestConn, { type: 'pong', at: msg.at });
+    return;
+  }
   if (msg.type === 'wheel') {
     patchState({ lastWheel: msg.event, notice: `${msg.event.by} giró ${msg.event.label}: ${msg.event.result}` });
   }
 }
 
 function teardownPeer() {
+  openGen += 1;
+  clearTimers();
   for (const conn of hostConns.values()) {
     try {
       conn.close();
@@ -247,6 +292,7 @@ function teardownPeer() {
 }
 
 export function leaveRoom(): void {
+  intentionalLeave = true;
   if (roomState.role === 'guest' && roomState.selfId) {
     sendRaw(guestConn, { type: 'leave', peerId: roomState.selfId });
   }
@@ -255,13 +301,22 @@ export function leaveRoom(): void {
   subs.forEach((fn) => fn());
 }
 
+/** Reintenta manualmente la conexión si el invitado perdió señal con la sala actual. */
+export function retryRoomConnection(): void {
+  if (roomState.role === 'guest' && roomState.code) {
+    joinRoom(roomState.code, roomState.selfName);
+  }
+}
+
 /** Crea una sala P2P gratuita usando WebRTC. */
 export function createRoom(displayName: string): void {
+  intentionalLeave = false;
   teardownPeer();
+  const gen = ++openGen;
   const cleanName = displayName.trim().slice(0, 28) || 'Anfitrión';
   let attempts = 0;
 
-  const tryOpen = () => {
+  const tryOpen = async () => {
     attempts++;
     const code = generateRoomCode();
     const id = roomPeerId(code);
@@ -273,15 +328,38 @@ export function createRoom(displayName: string): void {
       selfName: cleanName,
       hostName: cleanName,
       peers: [{ id, name: cleanName, isHost: true, joinedAt: Date.now() }],
+      reconnectAttempt: 0,
       error: null,
       notice: 'Creando sala P2P gratuita…',
     });
 
-    const peer = new Peer(id, { config: { iceServers: ICE_SERVERS } });
+    let PeerCtor: typeof import('peerjs').Peer;
+    try {
+      const mod = await import('peerjs');
+      PeerCtor = mod.Peer;
+    } catch {
+      if (gen !== openGen || intentionalLeave) return;
+      patchState({ status: 'error', error: 'No se pudo cargar el módulo P2P en este equipo.' });
+      return;
+    }
+    if (gen !== openGen || intentionalLeave) return;
+
+    const peer = new PeerCtor(id, { config: { iceServers: ICE_SERVERS } });
     peerInstance = peer;
 
     peer.on('open', () => {
-      patchState({ status: 'connected', error: null, notice: 'Sala lista. Comparte el código con tus amigos.' });
+      startHeartbeat();
+      patchState({ status: 'connected', reconnectAttempt: 0, error: null, notice: 'Sala lista. Comparte el código con tus amigos.' });
+    });
+
+    peer.on('disconnected', () => {
+      if (intentionalLeave || peerInstance !== peer || peer.destroyed) return;
+      patchState({ status: 'reconnecting', notice: 'Señalización interrumpida; reconectando automáticamente…' });
+      try {
+        peer.reconnect();
+      } catch {
+        /* se reintentará con el flujo normal de error */
+      }
     });
 
     peer.on('connection', (conn) => {
@@ -305,7 +383,7 @@ export function createRoom(displayName: string): void {
         } catch {
           /* ignorar */
         }
-        tryOpen();
+        void tryOpen();
         return;
       }
       patchState({
@@ -317,20 +395,23 @@ export function createRoom(displayName: string): void {
     });
   };
 
-  tryOpen();
+  void tryOpen();
 }
 
-/** Une este PC a una sala existente usando su código `NEXO-XXXXXX`. */
+/** Une este PC a una sala existente usando su código `VEYRA-XXXXXX` (compatible con `NEXO-`). */
 export function joinRoom(rawCode: string, displayName: string): void {
   const code = normalizeRoomCode(rawCode);
   if (!code) {
-    patchState({ status: 'error', error: 'Escribe un código válido de 6 caracteres (ej. NEXO-4F8K2M).' });
+    patchState({ status: 'error', error: 'Escribe un código válido de 6 caracteres (ej. VEYRA-4F8K2M).' });
     return;
   }
+  intentionalLeave = false;
   teardownPeer();
+  const gen = ++openGen;
   const cleanName = displayName.trim().slice(0, 28) || 'Invitado';
   const hostId = roomPeerId(code);
   const myId = `nexoarena-g-${uid()}`;
+  let attempt = 0;
 
   patchState({
     role: 'guest',
@@ -340,32 +421,103 @@ export function joinRoom(rawCode: string, displayName: string): void {
     selfName: cleanName,
     hostName: null,
     peers: [],
+    reconnectAttempt: 0,
     error: null,
     notice: `Conectando con ${code}…`,
   });
 
-  const peer = new Peer(myId, { config: { iceServers: ICE_SERVERS } });
-  peerInstance = peer;
+  void import('peerjs')
+    .then(({ Peer: PeerCtor }) => {
+      if (gen !== openGen || intentionalLeave) return;
+      const peer = new PeerCtor(myId, { config: { iceServers: ICE_SERVERS } });
+      peerInstance = peer;
 
-  peer.on('open', () => {
+  const scheduleReconnect = (reason: string) => {
+    if (intentionalLeave || roomState.role !== 'guest' || peerInstance !== peer) return;
+    if (attempt >= RECONNECT_DELAYS_MS.length) {
+      patchState({
+        status: 'error',
+        reconnectAttempt: attempt,
+        error: `${reason} Pulsa «Reintentar ahora» para volver a intentarlo.`,
+      });
+      return;
+    }
+    const delay = RECONNECT_DELAYS_MS[attempt];
+    attempt += 1;
+    patchState({
+      status: 'reconnecting',
+      reconnectAttempt: attempt,
+      error: null,
+      notice: `Conexión interrumpida. Reintentando (${attempt}/${RECONNECT_DELAYS_MS.length}) en ${Math.round(delay / 1000)} s…`,
+    });
+    if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      if (intentionalLeave || peerInstance !== peer || peer.destroyed) return;
+      if (peer.disconnected) {
+        try {
+          peer.reconnect();
+        } catch {
+          /* ignorar */
+        }
+      }
+      connectToHost();
+    }, delay);
+  };
+
+  const connectToHost = () => {
+    if (intentionalLeave || peerInstance !== peer || peer.destroyed) return;
+    if (guestConn) {
+      try {
+        guestConn.close();
+      } catch {
+        /* ignorar */
+      }
+      guestConn = null;
+    }
     const conn = peer.connect(hostId, { reliable: true });
     guestConn = conn;
     conn.on('open', () => {
+      attempt = 0;
+      startHeartbeat();
       sendRaw(conn, { type: 'hello', peerId: myId, name: cleanName });
-      patchState({ status: 'connected', error: null, notice: `Conectado a la sala ${code}.` });
+      sendRaw(conn, { type: 'request-sync', peerId: myId });
+      patchState({ status: 'connected', reconnectAttempt: 0, error: null, notice: `Conectado a la sala ${code}.` });
     });
     conn.on('data', handleIncomingGuestMessage);
     conn.on('close', () => {
-      if (roomState.role === 'guest') {
-        patchState({ status: 'error', error: 'Se perdió la conexión con el anfitrión de la sala.' });
+      if (guestConn === conn && !intentionalLeave && roomState.role === 'guest') {
+        scheduleReconnect('Se perdió la conexión con el anfitrión de la sala.');
       }
     });
     conn.on('error', () => {
-      patchState({ status: 'error', error: 'No se pudo abrir la conexión directa con el anfitrión.' });
+      if (guestConn === conn && !intentionalLeave && roomState.role === 'guest') {
+        scheduleReconnect('No se pudo abrir la conexión directa con el anfitrión.');
+      }
     });
+  };
+
+  peer.on('open', () => {
+    connectToHost();
+  });
+
+  peer.on('disconnected', () => {
+    if (intentionalLeave || peerInstance !== peer || peer.destroyed) return;
+    scheduleReconnect('Se perdió la señalización P2P.');
   });
 
   peer.on('error', (err) => {
+    if (intentionalLeave || peerInstance !== peer) return;
+    if (err.type === 'network' || err.type === 'server-error' || err.type === 'peer-unavailable') {
+      if (roomState.lastSnapshotAt || attempt > 0) {
+        scheduleReconnect(
+          err.type === 'peer-unavailable'
+            ? `No se encontró el anfitrión de ${code}.`
+            : 'No se pudo conectar con la señalización P2P gratuita.',
+        );
+        return;
+      }
+    }
     patchState({
       status: 'error',
       error: err.type === 'peer-unavailable'
@@ -375,4 +527,9 @@ export function joinRoom(rawCode: string, displayName: string): void {
           : `Error al unirse: ${err.message || err.type}`,
     });
   });
+    })
+    .catch(() => {
+      if (gen !== openGen || intentionalLeave) return;
+      patchState({ status: 'error', error: 'No se pudo cargar el módulo P2P en este equipo.' });
+    });
 }

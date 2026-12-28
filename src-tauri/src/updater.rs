@@ -99,18 +99,49 @@ fn allowed_update_url(raw: &str) -> bool {
     false
 }
 
+fn build_download_client(cur_ver: &str) -> reqwest::Client {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Demasiadas redirecciones al descargar la actualización.");
+        }
+        if allowed_update_url(attempt.url().as_str()) {
+            attempt.follow()
+        } else {
+            attempt.error("Redirección de descarga bloqueada por seguridad.")
+        }
+    });
+    reqwest::Client::builder()
+        .redirect(policy)
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(300))
+        .user_agent(format!("VeyraLoL/{cur_ver}"))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+fn is_nsis_installer_path(path: &str) -> bool {
+    let file = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    file.ends_with("-setup.exe") || (file.ends_with(".exe") && file.contains("setup"))
+}
+
 pub async fn check_for_updates(state_lock: Arc<Mutex<UpdateState>>, client: reqwest::Client, manual: bool) -> UpdateState {
-    let (cur_ver, busy) = {
+    let cur_ver = {
         let mut s = state_lock.lock().unwrap();
         if s.status == "checking" || s.status == "downloading" {
+            return s.clone();
+        }
+        if !manual && s.status == "ready" && s.downloaded_path.as_deref().map(|p| std::path::Path::new(p).exists()).unwrap_or(false) {
             return s.clone();
         }
         s.status = "checking".to_string();
         s.error = None;
         s.message = None;
-        (s.current_version.clone(), false)
+        s.current_version.clone()
     };
-    let _ = busy;
 
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
     let resp = client
@@ -200,7 +231,7 @@ pub async fn check_for_updates(state_lock: Arc<Mutex<UpdateState>>, client: reqw
     }
 }
 
-pub async fn download_update_asset(state_lock: Arc<Mutex<UpdateState>>, client: reqwest::Client) {
+pub async fn download_update_asset(state_lock: Arc<Mutex<UpdateState>>, _client: reqwest::Client) {
     let (asset_url, asset_name, asset_size, cur_ver) = {
         let mut s = state_lock.lock().unwrap();
         if s.status == "downloading" {
@@ -230,11 +261,8 @@ pub async fn download_update_asset(state_lock: Arc<Mutex<UpdateState>>, client: 
     let target = dir.join(&safe_name);
     let tmp = dir.join(format!("{safe_name}.download"));
 
-    let res = client
-        .get(&asset_url)
-        .header("User-Agent", format!("VeyraLoL/{cur_ver}"))
-        .send()
-        .await;
+    let dl_client = build_download_client(&cur_ver);
+    let res = dl_client.get(&asset_url).send().await;
 
     let resp = match res {
         Ok(r) if r.status().is_success() => r,
@@ -254,7 +282,8 @@ pub async fn download_update_asset(state_lock: Arc<Mutex<UpdateState>>, client: 
         }
     };
 
-    let total = resp.content_length().unwrap_or(asset_size);
+    let content_len = resp.content_length();
+    let total = content_len.unwrap_or(asset_size);
     let mut file = match tokio::fs::File::create(&tmp).await {
         Ok(f) => f,
         Err(e) => {
@@ -296,11 +325,11 @@ pub async fn download_update_asset(state_lock: Arc<Mutex<UpdateState>>, client: 
     let _ = file.flush().await;
     drop(file);
 
-    if received < 100_000 {
+    if received < 100_000 || (content_len.is_some() && received != total) {
         let _ = tokio::fs::remove_file(&tmp).await;
         let mut s = state_lock.lock().unwrap();
         s.status = "error".to_string();
-        s.error = Some("Archivo descargado incompleto.".to_string());
+        s.error = Some("Archivo descargado incompleto. Intenta descargar nuevamente.".to_string());
         return;
     }
 
@@ -335,9 +364,11 @@ pub fn install_downloaded_update(state_lock: &Arc<Mutex<UpdateState>>) -> bool {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
 
-        let lower = exe_path.to_lowercase();
         let current_exe = std::env::current_exe().ok().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-        let is_nsis = lower.ends_with("-setup.exe") || lower.contains("setup");
+        if exe_path.contains(['"', '\r', '\n']) || current_exe.contains(['"', '\r', '\n']) {
+            return false;
+        }
+        let is_nsis = is_nsis_installer_path(&exe_path);
 
         let cmd_str = if is_nsis && !current_exe.is_empty() {
             format!(
@@ -362,7 +393,7 @@ pub fn install_downloaded_update(state_lock: &Arc<Mutex<UpdateState>>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::compare_versions;
+    use super::{allowed_update_url, compare_versions, is_nsis_installer_path};
 
     #[test]
     fn compares_semver_versions() {
@@ -370,5 +401,16 @@ mod tests {
         assert_eq!(compare_versions("v1.0.1", "1.0.0"), 1);
         assert_eq!(compare_versions("1.0.0", "1.0.0"), 0);
         assert_eq!(compare_versions("0.9.27", "1.0.0"), -1);
+    }
+
+    #[test]
+    fn validates_update_urls_and_installer_names() {
+        assert!(allowed_update_url("https://github.com/Alesimm/nexo-arena/releases/latest"));
+        assert!(allowed_update_url("https://release-assets.githubusercontent.com/abc/VeyraLoL-setup.exe"));
+        assert!(!allowed_update_url("http://github.com/Alesimm/nexo-arena/releases/latest"));
+        assert!(!allowed_update_url("https://evil.example/VeyraLoL-setup.exe"));
+
+        assert!(is_nsis_installer_path("C:\\Temp\\VeyraLoL_1.2.0_x64-setup.exe"));
+        assert!(!is_nsis_installer_path("C:\\Users\\setup-user\\VeyraLoL.exe"));
     }
 }

@@ -3,7 +3,7 @@ import { matchPlayer, useBridge, type BridgeState, type ChampSelectState, type L
 import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, recommendMetaChampions, teamComposition } from '../core/builds';
 import { clock, csPerMin, fmtGold, goldLead, killShare, LANE_ROLE, lanePairs, winChance, type LanePair } from '../core/live';
 import { scoutPlayer, type ScoutTag } from '../core/scouting';
-import { computeMapTimers, detectMapId, fmtTimer } from '../core/timers';
+import { detectMapId } from '../core/timers';
 import { computeStats } from '../core/stats';
 import type { Player } from '../core/types';
 import { champFromLive, img, useChampions, type Champ } from '../data/ddragon';
@@ -489,7 +489,6 @@ export function LiveBar({
   view,
   showGold,
   showObjectives,
-  showTimers = true,
   showCsGold = true,
 }: {
   view: LiveView;
@@ -507,14 +506,6 @@ export function LiveBar({
   const myLead = hasMe ? (mySide === 'left' ? diff : -diff) : diff;
   const mapId = detectMapId(live.gameMode, useBridge()?.lcu.queueName);
   const isAram = mapId === 12;
-  const nextTimer = showTimers
-    ? computeMapTimers({
-        gameTime: live.gameTime,
-        mapId,
-        dragonsTaken: isAram ? 0 : live.teams.blue.dragons.length + live.teams.red.dragons.length,
-        baronsTaken: isAram ? 0 : live.teams.blue.barons + live.teams.red.barons,
-      }).find((t) => t.remainingSec > 0 || t.status === 'ready')
-    : null;
   // CS/min solo aplica en Grieta (Ranked / Normal), nunca en ARAM.
   const myCsRate = !isAram && showCsGold && view.me ? csPerMin(view.me.p.cs, live.gameTime) : null;
   return (
@@ -539,13 +530,6 @@ export function LiveBar({
         <span className="ov-seg ov-gold" title="Diferencia de oro en objetos">
           <i className={even ? undefined : myLead > 0 ? 'blue' : 'red'} aria-hidden="true" />
           {even ? 'Oro =' : `${myLead > 0 ? '+' : '-'}${fmtGold(Math.abs(myLead))} ${hasMe ? (myLead > 0 ? 'tú' : 'rival') : diff > 0 ? 'izq' : 'der'}`}
-        </span>
-      )}
-      {nextTimer && (
-        <span className="ov-seg" title={nextTimer.detail}>
-          <span className={cx('ov-bar-timer', nextTimer.status === 'ready' ? 'ready' : nextTimer.status === 'soon' ? 'soon' : '')}>
-            {nextTimer.label.replace('Primer ', '')} {nextTimer.remainingSec > 0 ? fmtTimer(nextTimer.remainingSec) : 'YA'}
-          </span>
         </span>
       )}
       {myCsRate != null && (

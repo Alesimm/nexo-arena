@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { fetchLcuMatchDetail, type LcuMatchDetail, type LcuMatchItem } from '../bridge/client';
+import { copyMatchSummaryPng, downloadMatchSummaryPng } from '../core/matchExport';
 import { img, type ChampData } from '../data/ddragon';
 import { SPELL_BY_KEY } from '../data/meta';
 import { Btn, cx, Segmented } from './kit';
@@ -32,6 +33,8 @@ export function MatchDetailModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<'scoreboard' | 'econ'>('scoreboard');
+  const [exporting, setExporting] = useState<'copy' | 'save' | null>(null);
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
   const version = champs?.version ?? null;
   const loadRef = useRef(loadDetail);
   loadRef.current = loadDetail;
@@ -166,7 +169,7 @@ export function MatchDetailModal({
                   <div>
                     <strong>{p.vision}</strong>
                     <small className="muted" style={{ display: 'block' }}>
-                      {p.wardsPlaced}/{p.wardsKilled} w
+                      {p.controlWards != null ? `${p.wardsPlaced} w · ${p.controlWards} ctrl` : `${p.wardsPlaced}/${p.wardsKilled} w`}
                     </small>
                   </div>
                   <div className="mdet-items">
@@ -238,6 +241,36 @@ export function MatchDetailModal({
     );
   };
 
+  const handleCopyPng = async () => {
+    if (!detail || exporting) return;
+    setExporting('copy');
+    setExportMsg(null);
+    try {
+      const outcome = await copyMatchSummaryPng({ detail, match, queueLabel, champs, focusLabel });
+      setExportMsg(outcome === 'copied' ? 'Copiado para Discord ✓' : 'Guardado como PNG ✓');
+    } catch {
+      setExportMsg('No se pudo exportar la imagen.');
+    } finally {
+      setExporting(null);
+      window.setTimeout(() => setExportMsg(null), 3200);
+    }
+  };
+
+  const handleSavePng = async () => {
+    if (!detail || exporting) return;
+    setExporting('save');
+    setExportMsg(null);
+    try {
+      await downloadMatchSummaryPng({ detail, match, queueLabel, champs, focusLabel });
+      setExportMsg('PNG guardado ✓');
+    } catch {
+      setExportMsg('No se pudo guardar el PNG.');
+    } finally {
+      setExporting(null);
+      window.setTimeout(() => setExportMsg(null), 3200);
+    }
+  };
+
   const mySpells = (match.spells ?? []).map((id) => SPELL_BY_KEY[id]).filter(Boolean);
   const content = (
     <div className="mdet-backdrop" role="dialog" aria-modal="true" aria-label="Detalles de la partida" onClick={onClose}>
@@ -253,20 +286,33 @@ export function MatchDetailModal({
           </div>
           <div className="row gap-s center-y wrap">
             {detail && (
-              <Segmented
-                value={tab}
-                onChange={setTab}
-                options={[
-                  { value: 'scoreboard', label: 'Marcador 5v5' },
-                  { value: 'econ', label: 'Daño y Economía' },
-                ]}
-              />
+              <>
+                <Segmented
+                  value={tab}
+                  onChange={setTab}
+                  options={[
+                    { value: 'scoreboard', label: 'Marcador 5v5' },
+                    { value: 'econ', label: 'Daño y Economía' },
+                  ]}
+                />
+                <Btn small disabled={Boolean(exporting)} onClick={handleCopyPng} title="Copia una tarjeta visual 1200×675 lista para pegar en Discord">
+                  {exporting === 'copy' ? 'Generando…' : 'Copiar PNG'}
+                </Btn>
+                <Btn small kind="ghost" disabled={Boolean(exporting)} onClick={handleSavePng} title="Descarga la tarjeta resumen como archivo PNG">
+                  {exporting === 'save' ? '…' : 'Guardar PNG'}
+                </Btn>
+              </>
             )}
             <Btn small onClick={onClose}>
               Cerrar ✕
             </Btn>
           </div>
         </header>
+        {exportMsg && (
+          <div className="notice ok" style={{ margin: '8px 18px 0', padding: '6px 12px', fontSize: 12 }}>
+            {exportMsg}
+          </div>
+        )}
 
         <div className="mdet-body">
           {loading && (

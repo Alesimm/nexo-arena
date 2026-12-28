@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchLcuMe, matchPlayer, useBridge, type LcuMatchItem, type LcuMeProfile, type RiotRankInfo } from '../bridge/client';
 import { clearLastProfile, loadLastProfile, saveLastProfile } from '../core/profileCache';
 import { img, useChampions } from '../data/ddragon';
@@ -135,18 +135,34 @@ export function MyProfilePage() {
   const [subTab, setSubTab] = useState<SubTab>('overview');
   const [linkedMsg, setLinkedMsg] = useState<string | null>(null);
   const [selectedMatch, setSelectedMatch] = useState<LcuMatchItem | null>(null);
+  const loadReqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const load = () => {
+    const reqId = ++loadReqIdRef.current;
     setLoading(true);
     setError(null);
     fetchLcuMe()
       .then((p) => {
+        if (!mountedRef.current || reqId !== loadReqIdRef.current) return;
         const saved = saveLastProfile(p);
         setProfile(p);
         setSavedAt(saved.savedAt);
       })
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false));
+      .catch((e: Error) => {
+        if (!mountedRef.current || reqId !== loadReqIdRef.current) return;
+        setError(e.message);
+      })
+      .finally(() => {
+        if (mountedRef.current && reqId === loadReqIdRef.current) setLoading(false);
+      });
   };
 
   const forgetAccount = () => {

@@ -184,8 +184,11 @@ export interface CustomWheel {
   entries: WheelEntry[];
 }
 
-export const ACCENTS = ['signal', 'violet', 'blue', 'teal', 'amber', 'rose'] as const;
+export const ACCENTS = ['amber', 'signal', 'blue', 'teal', 'violet', 'rose'] as const;
 export type Accent = (typeof ACCENTS)[number];
+
+export const LEGAL_API_SHORT =
+  "VeyraLoL isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.";
 
 export const OVERLAY_CORNERS = ['top-left', 'top-center', 'top-right', 'bottom-left', 'bottom-right'] as const;
 export type OverlayCorner = (typeof OVERLAY_CORNERS)[number];
@@ -221,6 +224,16 @@ export interface OverlaySettings {
   showSkillGlow?: boolean;
   /** Dibuja temporizadores click-through (Curas de ARAM / Dragón / Heraldo / Barón) sobre la zona del minimapa. */
   showMinimapTimers?: boolean;
+  /** Lado del minimapa dentro de League of Legends. */
+  minimapSide?: 'right' | 'left';
+  /** Ajuste horizontal/vertical (px) para el brillo Q/W/E/R en resoluciones no estándar. */
+  skillOffsetX?: number;
+  skillOffsetY?: number;
+  /** Ajuste horizontal/vertical (px) para el panel de timers del minimapa. */
+  minimapOffsetX?: number;
+  minimapOffsetY?: number;
+  /** Posición personalizada en pantalla (px) del chip CS/min y oro en Grieta. */
+  riftStripPos?: { x: number; y: number } | null;
 }
 
 export interface MatchDefaults {
@@ -239,11 +252,11 @@ export interface Settings {
   accent: Accent;
   /** Modo de espacio de trabajo activo: Companion LoL o Arena Amigos. */
   appMode?: AppMode;
-  /** Marca la versión del sistema visual para aplicar una sola vez el nuevo acento por defecto. */
-  visualStyle?: 'v2';
+  /** Marca la versión del sistema visual para migrar preferencias por defecto sin pisar elecciones futuras. */
+  visualStyle?: 'v2' | 'v3' | 'v4';
   density: 'comfortable' | 'compact';
   fontSize: 'sm' | 'md' | 'lg';
-  /** Escala global de la ventana principal (0.8 – 1.15). */
+  /** Escala global de la ventana principal (0.8 – 1.25). */
   uiScale: number;
   motion: boolean;
   /** Abrir la pantalla «En vivo» cuando se detecta que empieza una partida. */
@@ -260,12 +273,12 @@ export const defaultSettings = (): Settings => ({
   groupName: 'Nuestra Grieta',
   region: 'LAS',
   locale: 'es_MX',
-  accent: 'signal',
+  accent: 'amber',
   appMode: 'companion',
-  visualStyle: 'v2',
+  visualStyle: 'v4',
   density: 'compact',
-  fontSize: 'sm',
-  uiScale: 0.92,
+  fontSize: 'md',
+  uiScale: 0.96,
   motion: true,
   autoOpenLive: true,
   closeToTray: true,
@@ -275,9 +288,9 @@ export const defaultSettings = (): Settings => ({
     enabled: false,
     augmentOverlay: true,
     hotkey: OVERLAY_HOTKEYS[0],
-    autoShow: true,
+    autoShow: false,
     corner: 'top-center',
-    opacity: 0.92,
+    opacity: 1,
     scale: 1,
     showGold: true,
     showObjectives: true,
@@ -286,20 +299,47 @@ export const defaultSettings = (): Settings => ({
     showBackAdvice: true,
     showJunglePath: true,
     showSkillHint: true,
+    showSkillGlow: true,
+    showMinimapTimers: true,
+    minimapSide: 'right',
+    skillOffsetX: 0,
+    skillOffsetY: 0,
+    minimapOffsetX: 0,
+    minimapOffsetY: 0,
   },
 });
 
 /** Completa unos ajustes guardados (quizá de una versión anterior) con los valores por defecto. */
 export function mergeSettings(saved: Partial<Settings> | undefined): Settings {
   const base = defaultSettings();
-  const upgradedAccent = saved && !saved.visualStyle && saved.accent === 'violet' ? 'signal' : (saved?.accent ?? base.accent);
+  const isPreV3 = !saved?.visualStyle || saved.visualStyle === 'v2';
+  const isPreV4 = !saved?.visualStyle || saved.visualStyle === 'v2' || saved.visualStyle === 'v3';
+  const upgradedAccent =
+    isPreV3 && (!saved?.accent || saved.accent === 'signal' || saved.accent === 'violet')
+      ? 'amber'
+      : (saved?.accent ?? base.accent);
+  const upgradedFontSize =
+    isPreV3 && saved?.fontSize === 'sm' && saved?.uiScale === 0.92
+      ? 'md'
+      : (saved?.fontSize ?? base.fontSize);
+  const upgradedScale =
+    isPreV3 && saved?.uiScale === 0.92
+      ? 0.96
+      : (saved?.uiScale ?? base.uiScale);
   return {
     ...base,
     ...saved,
     accent: upgradedAccent,
-    visualStyle: 'v2',
+    fontSize: upgradedFontSize,
+    uiScale: upgradedScale,
+    visualStyle: 'v4',
     match: { ...base.match, ...saved?.match },
-    overlay: { ...base.overlay, ...saved?.overlay },
+    overlay: {
+      ...base.overlay,
+      ...saved?.overlay,
+      autoShow: isPreV4 ? false : (saved?.overlay?.autoShow ?? false),
+      opacity: 1,
+    },
   };
 }
 

@@ -297,7 +297,8 @@ pub fn parse_live(data: &Value) -> Option<Value> {
     let mut blue = TeamAccum::default();
     let mut red = TeamAccum::default();
     let mut by_name: HashMap<String, u64> = HashMap::new();
-    let spell_rx = Regex::new(r"SummonerSpell_(\w+?)_DisplayName").unwrap();
+    static SPELL_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let spell_rx = SPELL_RX.get_or_init(|| Regex::new(r"SummonerSpell_(\w+?)_DisplayName").unwrap());
     let mut players = Vec::with_capacity(all_players.len());
 
     for p in all_players {
@@ -389,9 +390,14 @@ pub fn parse_live(data: &Value) -> Option<Value> {
     let events = data["events"]["Events"].as_array().cloned().unwrap_or_default();
     let mut feed: Vec<Value> = Vec::new();
     let mut end_result: Option<&str> = None;
+    let mut last_dragon_kill_at: Option<f64> = None;
+    let mut last_baron_kill_at: Option<f64> = None;
+    let mut last_herald_kill_at: Option<f64> = None;
+    let mut inhibs_down: HashMap<String, Value> = HashMap::new();
 
     for e in &events {
         let ev_name = e["EventName"].as_str().unwrap_or("");
+        let ev_time = num_f64(&e["EventTime"]).unwrap_or(0.0);
         if ev_name == "GameEnd" {
             end_result = e["Result"].as_str();
         }
@@ -414,6 +420,31 @@ pub fn parse_live(data: &Value) -> Option<Value> {
             "HordeKill" => ("grub", killer_team),
             _ => continue,
         };
+        if kind == "dragon" {
+            last_dragon_kill_at = Some(last_dragon_kill_at.map_or(ev_time, |prev| prev.max(ev_time)));
+        } else if kind == "baron" {
+            last_baron_kill_at = Some(last_baron_kill_at.map_or(ev_time, |prev| prev.max(ev_time)));
+        } else if kind == "herald" {
+            last_herald_kill_at = Some(last_herald_kill_at.map_or(ev_time, |prev| prev.max(ev_time)));
+        } else if kind == "inhib" && !structure.is_empty() {
+            let destroyed_team: u64 = if structure.contains("_T1_") { 100 } else { 200 };
+            let lane = if structure.contains("_L1") || structure.contains("_L_") {
+                "TOP"
+            } else if structure.contains("_R1") || structure.contains("_R_") {
+                "BOT"
+            } else {
+                "MID"
+            };
+            inhibs_down.insert(
+                structure.to_string(),
+                json!({
+                    "structure": structure,
+                    "team": destroyed_team,
+                    "lane": lane,
+                    "killedAt": ev_time,
+                }),
+            );
+        }
         let Some(tid) = team else { continue };
         let t = if tid == 200 { &mut red } else { &mut blue };
         match kind {
@@ -426,7 +457,7 @@ pub fn parse_live(data: &Value) -> Option<Value> {
         }
         if kind != "grub" {
             let mut item = json!({
-                "t": num_f64(&e["EventTime"]).unwrap_or(0.0).round() as i64,
+                "t": ev_time.round() as i64,
                 "kind": kind,
                 "team": tid,
             });
@@ -436,6 +467,7 @@ pub fn parse_live(data: &Value) -> Option<Value> {
             feed.push(item);
         }
     }
+    let inhibs_vec: Vec<Value> = inhibs_down.into_values().collect();
 
     let mut winner_team: Option<u64> = None;
     if let (Some(res), Some(ref me_id)) = (end_result, &me) {
@@ -455,12 +487,27 @@ pub fn parse_live(data: &Value) -> Option<Value> {
         "gameTime": num_f64(&data["gameData"]["gameTime"]).unwrap_or(0.0),
         "gameMode": data["gameData"]["gameMode"],
         "me": me,
-        "active": ap.map(|a| json!({
-            "gold": num_f64(&a["currentGold"]),
-            "level": num_u64(&a["level"]),
-        })),
+        "active": ap.map(|a| {
+            let ab = a.get("abilities");
+            let q = ab.and_then(|x| num_u64(&x["Q"]["abilityLevel"])).unwrap_or(0);
+            let w = ab.and_then(|x| num_u64(&x["W"]["abilityLevel"])).unwrap_or(0);
+            let e = ab.and_then(|x| num_u64(&x["E"]["abilityLevel"])).unwrap_or(0);
+            let r = ab.and_then(|x| num_u64(&x["R"]["abilityLevel"])).unwrap_or(0);
+            let has_ab = ab.map(|x| x.is_object()).unwrap_or(false);
+            json!({
+                "gold": num_f64(&a["currentGold"]),
+                "level": num_u64(&a["level"]),
+                "abilities": if has_ab { json!({ "Q": q, "W": w, "E": e, "R": r }) } else { Value::Null },
+            })
+        }),
         "players": players,
         "teams": { "blue": blue.to_json(), "red": red.to_json() },
+        "objectives": {
+            "lastDragonKillAt": last_dragon_kill_at,
+            "lastBaronKillAt": last_baron_kill_at,
+            "lastHeraldKillAt": last_herald_kill_at,
+            "inhibsDown": inhibs_vec,
+        },
         "feed": feed,
         "winnerTeam": winner_team,
     }))
@@ -783,7 +830,8 @@ pub fn parse_opgg_analysis(text: &str) -> Option<Value> {
     let idx = text.find("LolGetChampionAnalysis(")?;
     let body = &text[idx..];
 
-    let core_rx = Regex::new(r"CoreItems\(\[([0-9,\s]*)\],\[([^\]]*)\],(\d+),(\d+),([0-9.]+)\)").unwrap();
+    static CORE_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let core_rx = CORE_RX.get_or_init(|| Regex::new(r"CoreItems\(\[([0-9,\s]*)\],\[([^\]]*)\],(\d+),(\d+),([0-9.]+)\)").unwrap());
     let core_matches: Vec<(Vec<u64>, u64, u64, f64, f64)> = core_rx
         .captures_iter(body)
         .map(|c| {
@@ -820,19 +868,22 @@ pub fn parse_opgg_analysis(text: &str) -> Option<Value> {
         }
     }
 
-    let rune_rx = Regex::new(r#"Runes\(\d+,(\d+),"[^"]*",\[([0-9,\s]+)\],\[[^\]]*\],(\d+),"[^"]*",\[([0-9,\s]+)\],\[[^\]]*\],\[([0-9,\s]*)\],\[[^\]]*\],(\d+),(\d+)"#).unwrap();
+    static RUNE_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let rune_rx = RUNE_RX.get_or_init(|| Regex::new(r#"Runes\(\d+,(\d+),"[^"]*",\[([0-9,\s]+)\],\[[^\]]*\],(\d+),"[^"]*",\[([0-9,\s]+)\],\[[^\]]*\],\[([0-9,\s]*)\],\[[^\]]*\],(\d+),(\d+)"#).unwrap());
     let runes = rune_rx.captures(body).map(|c| {
         json!({
             "primaryStyleId": c[1].parse::<u64>().unwrap_or(0),
             "primaryIds": parse_csv_nums(&c[2]),
             "secondaryStyleId": c[3].parse::<u64>().unwrap_or(0),
             "secondaryIds": parse_csv_nums(&c[4]),
+            "statModIds": parse_csv_nums(&c[5]),
             "play": c[6].parse::<u64>().unwrap_or(0),
             "win": c[7].parse::<u64>().unwrap_or(0),
         })
     });
 
-    let skills_rx = Regex::new(r"Skills\(\[([^\]]+)\],(\d+),(\d+)").unwrap();
+    static SKILLS_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let skills_rx = SKILLS_RX.get_or_init(|| Regex::new(r"Skills\(\[([^\]]+)\],(\d+),(\d+)").unwrap());
     let skills_cap = skills_rx.captures(body);
     let order: Vec<String> = skills_cap
         .as_ref()
@@ -845,7 +896,8 @@ pub fn parse_opgg_analysis(text: &str) -> Option<Value> {
         })
         .unwrap_or_default();
 
-    let mastery_rx = Regex::new(r"SkillMasteries\(\[([^\]]+)\],(\d+),(\d+)").unwrap();
+    static MASTERY_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let mastery_rx = MASTERY_RX.get_or_init(|| Regex::new(r"SkillMasteries\(\[([^\]]+)\],(\d+),(\d+)").unwrap());
     let priority: Vec<String> = mastery_rx
         .captures(body)
         .map(|c| {
@@ -857,7 +909,8 @@ pub fn parse_opgg_analysis(text: &str) -> Option<Value> {
         })
         .unwrap_or_default();
 
-    let avg_rx = Regex::new(r"AverageStats\(([^)]+)\)").unwrap();
+    static AVG_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let avg_rx = AVG_RX.get_or_init(|| Regex::new(r"AverageStats\(([^)]+)\)").unwrap());
     let summary = avg_rx.captures(body).and_then(|c| {
         let p: Vec<f64> = c[1].split(',').map(|s| s.trim().parse::<f64>().unwrap_or(0.0)).collect();
         if p.len() >= 7 {
@@ -869,7 +922,8 @@ pub fn parse_opgg_analysis(text: &str) -> Option<Value> {
         }
     });
 
-    let counter_rx = Regex::new(r#"Counter\((\d+),"([^"]+)",(\d+),(\d+)\)"#).unwrap();
+    static COUNTER_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let counter_rx = COUNTER_RX.get_or_init(|| Regex::new(r#"Counter\((\d+),"([^"]+)",(\d+),(\d+)\)"#).unwrap());
     let counters: Vec<Value> = counter_rx
         .captures_iter(body)
         .take(6)
@@ -925,7 +979,8 @@ pub fn parse_opgg_tier_list(text: &str) -> Vec<Value> {
         return vec![];
     };
     let body = &text[idx..];
-    let rx = Regex::new(r#"(Top|Jungle|Mid|Adc|Support)\("([^"]+)",(true|false),(\d+),(\d+),(\d+),([0-9.]+),([0-9.]+),([0-9.]+),([0-9.]+),([0-9.]+),(\d+),(\d+),(\d+),(\d+)\)"#).unwrap();
+    static TIER_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let rx = TIER_RX.get_or_init(|| Regex::new(r#"(Top|Jungle|Mid|Adc|Support)\("([^"]+)",(true|false),(\d+),(\d+),(\d+),([0-9.]+),([0-9.]+),([0-9.]+),([0-9.]+),([0-9.]+),(\d+),(\d+),(\d+),(\d+)\)"#).unwrap());
     rx.captures_iter(body)
         .map(|c| {
             let role = match &c[1] {
@@ -959,7 +1014,8 @@ pub fn parse_opgg_synergies(text: &str) -> Vec<Value> {
         return vec![];
     };
     let body = &text[idx..];
-    let rx = Regex::new(r#"Synergie\(\d+,"([^"]+)","[^"]*",(\d+),"([^"]+)","[^"]*",\d+,[^,]+,(\d+),(\d+),([0-9.]+),SynergyTierData\((\d+)"#).unwrap();
+    static SYN_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let rx = SYN_RX.get_or_init(|| Regex::new(r#"Synergie\(\d+,"([^"]+)","[^"]*",(\d+),"([^"]+)","[^"]*",\d+,[^,]+,(\d+),(\d+),([0-9.]+),SynergyTierData\((\d+)"#).unwrap());
     rx.captures_iter(body)
         .map(|c| {
             let play = c[4].parse::<u64>().unwrap_or(0);
@@ -1090,14 +1146,15 @@ pub fn parse_opgg_pro_match(text: &str, champion_key: Option<&str>) -> Option<Va
 pub fn parse_opgg_summoner_profile(text: &str, champion_key: Option<&str>) -> Option<Value> {
     let idx = text.find("LolGetSummonerProfile(")?;
     let body = &text[idx..];
-    let head_rx = Regex::new(r#"Summoner\((?:"([^"]*)"|null),(\d+|null),\["#).unwrap();
+    static HEAD_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static SOLO_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static FLEX_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let head_rx = HEAD_RX.get_or_init(|| Regex::new(r#"Summoner\((?:"([^"]*)"|null),(\d+|null),\["#).unwrap());
     let head = head_rx.captures(body)?;
     let profile_image = head.get(1).map(|m| m.as_str().to_string()).filter(|s| !s.is_empty());
     let level = head.get(2).and_then(|m| if m.as_str() == "null" { None } else { m.as_str().parse::<u64>().ok() });
 
-    let parse_league = |qtype: &str| -> Value {
-        let pat = format!(r#"LeagueStat\("{qtype}",TierInfo\((?:"([^"]*)"|null),(\d+|null),(\d+|null)\),(\d+|null),(\d+|null),(true|false)\)"#);
-        let rx = Regex::new(&pat).unwrap();
+    let parse_league = |rx: &Regex| -> Value {
         let Some(c) = rx.captures(body) else {
             return Value::Null;
         };
@@ -1126,10 +1183,13 @@ pub fn parse_opgg_summoner_profile(text: &str, champion_key: Option<&str>) -> Op
         })
     };
 
-    let solo = parse_league("SOLORANKED");
-    let flex = parse_league("FLEXRANKED");
+    let solo_rx = SOLO_RX.get_or_init(|| Regex::new(r#"LeagueStat\("SOLORANKED",TierInfo\((?:"([^"]*)"|null),(\d+|null),(\d+|null)\),(\d+|null),(\d+|null),(true|false)\)"#).unwrap());
+    let flex_rx = FLEX_RX.get_or_init(|| Regex::new(r#"LeagueStat\("FLEXRANKED",TierInfo\((?:"([^"]*)"|null),(\d+|null),(\d+|null)\),(\d+|null),(\d+|null),(true|false)\)"#).unwrap());
+    let solo = parse_league(solo_rx);
+    let flex = parse_league(flex_rx);
 
-    let champ_rx = Regex::new(r"ChampionStat\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\)").unwrap();
+    static CHAMP_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let champ_rx = CHAMP_RX.get_or_init(|| Regex::new(r"ChampionStat\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\)").unwrap());
     let champs: Vec<Value> = champ_rx
         .captures_iter(body)
         .map(|c| {
@@ -1277,9 +1337,12 @@ pub fn parse_opgg_aram_augments(text: &str, limit: usize) -> Vec<Value> {
         return vec![];
     };
     let body = &text[idx..];
-    let rx = Regex::new(r#"Augment\((\d+),(?:"((?:\\.|[^"\\])*)"|null),(?:"((?:\\.|[^"\\])*)"|null),(\d+),([0-9.]+),([0-9.]+)\)"#).unwrap();
-    let tag_rx = Regex::new(r"<[^>]+>").unwrap();
-    let space_rx = Regex::new(r"\s+").unwrap();
+    static AUG_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static TAG_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static SPACE_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let rx = AUG_RX.get_or_init(|| Regex::new(r#"Augment\((\d+),(?:"((?:\\.|[^"\\])*)"|null),(?:"((?:\\.|[^"\\])*)"|null),(\d+),([0-9.]+),([0-9.]+)\)"#).unwrap());
+    let tag_rx = TAG_RX.get_or_init(|| Regex::new(r"<[^>]+>").unwrap());
+    let space_rx = SPACE_RX.get_or_init(|| Regex::new(r"\s+").unwrap());
 
     struct RawAug {
         id: u64,
@@ -1576,7 +1639,7 @@ fn game_type_to_queue_id(gt: &str) -> u64 {
 fn iso_to_epoch_ms(iso: &str) -> u64 {
     // Parse basic ISO-8601 "YYYY-MM-DDTHH:MM:SS(+HH:MM|-HH:MM|Z)" into Unix ms without extra crates.
     let s = iso.trim();
-    if s.len() < 19 {
+    if !s.is_ascii() || s.len() < 19 {
         return 0;
     }
     let y = s[0..4].parse::<i64>().unwrap_or(1970);
@@ -1776,7 +1839,8 @@ pub fn parse_opgg_game_detail(text: &str, game_id: &str) -> Option<Value> {
             "heal": heal,
             "vision": wards,
             "wardsPlaced": wards,
-            "wardsKilled": pink,
+            "wardsKilled": 0,
+            "controlWards": pink,
             "firstBlood": false,
             "multiKill": multi,
             "spells": spells,
@@ -2014,14 +2078,14 @@ mod tests {
         assert_eq!(prof["solo"]["tier"], json!("DIAMOND"));
         assert_eq!(prof["champStats"]["play"], json!(63));
 
-        let m_txt = r#"LolListSummonerMatches(Data([GameHistory("abc=","2026-12-27T07:16:24+09:00","SUMMONERS_RIFT","FLEXRANKED",1165,AverageTierInfo("MASTER",1),[Participant(Summoner("Hugo","Maria"),222,"BLUE","ADC",[1086,3032,3144],Rune(8008,8300),[21,4],Stats(10,15993,9845,3,2,11,6,1,104,0,6948,1002,"LOSE",3.11,9))])]))"#;
+        let m_txt = r#"LolListSummonerMatches(Data([GameHistory("abc=","2026-12-27T07:16:24+09:00","SUMMONERS_RIFT","FLEXRANKED",1165,AverageTierInfo("MASTER",1),[Participant(Summoner("Jugador","TST"),222,"BLUE","ADC",[1086,3032,3144],Rune(8008,8300),[21,4],Stats(10,15993,9845,3,2,11,6,1,104,0,6948,1002,"LOSE",3.11,9))])]))"#;
         let ms = parse_opgg_summoner_matches(m_txt);
         assert_eq!(ms.len(), 1);
         assert_eq!(ms[0]["championKey"], json!("222"));
         assert_eq!(ms[0]["queueId"], json!(440));
         assert_eq!(ms[0]["opScore"], json!(3.11));
 
-        let d_txt = r#"LolGetSummonerGameDetail(Data(GameDetail("2026-12-27T07:16:24+09:00","SUMMONERS_RIFT","FLEXRANKED",1165,[Team("BLUE",GameStat(false,15,0,0,0,0,1,35310),[54,60],[Participant(true,Summoner("Hugo","Maria"),222,"Jinx","BLUE","ADC",[1086,3032],[21,4],Stats(10,15993,9845,0,3,2,11,6,1,0,104,0,6948,1002,"LOSE",3.11,9))])])))"#;
+        let d_txt = r#"LolGetSummonerGameDetail(Data(GameDetail("2026-12-27T07:16:24+09:00","SUMMONERS_RIFT","FLEXRANKED",1165,[Team("BLUE",GameStat(false,15,0,0,0,0,1,35310),[54,60],[Participant(true,Summoner("Jugador","TST"),222,"Jinx","BLUE","ADC",[1086,3032],[21,4],Stats(10,15993,9845,0,3,2,11,6,1,0,104,0,6948,1002,"LOSE",3.11,9))])])))"#;
         let det = parse_opgg_game_detail(d_txt, "abc=").expect("opgg detail");
         assert_eq!(det["players"][0]["isMe"], json!(true));
         assert_eq!(det["teams"]["blue"]["kills"], json!(15));
@@ -2032,10 +2096,10 @@ mod tests {
         assert_eq!(mup["matchupGames"], json!(500));
         assert_eq!(mup["coreItems"], json!([3118, 4645, 3157]));
 
-        let tr_txt = r#"LolListChampionLeaderboard("LAS","103",[Leaderboard(1,Summoner("Mikel","SEEEX","https://img.example/a.jpg",2048,[LeagueStat("SOLORANKED",TierInfo("MASTER",1,494),414,415,true)]))])"#;
+        let tr_txt = r#"LolListChampionLeaderboard("LAS","103",[Leaderboard(1,Summoner("Jugador","LAS","https://img.example/a.jpg",2048,[LeagueStat("SOLORANKED",TierInfo("MASTER",1,494),414,415,true)]))])"#;
         let tr = parse_opgg_trending_leaders(tr_txt, "Ahri", "LAS");
         assert_eq!(tr.len(), 1);
-        assert_eq!(tr[0]["riotId"], json!("Mikel#SEEEX"));
+        assert_eq!(tr[0]["riotId"], json!("Jugador#LAS"));
         assert_eq!(tr[0]["tier"], json!("MASTER"));
         assert_eq!(tr[0]["lp"], json!(494));
         assert_eq!(tr[0]["hotStreak"], json!(true));

@@ -3,8 +3,8 @@ import { startWindowDrag } from './bridge/api';
 import { PHASE_LABEL, useBridge } from './bridge/client';
 import { clock } from './core/live';
 import { closeWindow, minimizeWindow, pushOverlayConfig, pushTrayConfig, pushUpdateConfig, refreshDesktopState, toggleMaximizeWindow, useDesktop } from './desktop';
+import { LEGAL_API_SHORT } from './core/types';
 import { LivePage, OverlayPage } from './pages/Live';
-import { HomePage, LEGAL_API } from './pages/Misc';
 import { saveSettings, useApp } from './store/store';
 import { applyTheme } from './theme';
 import { useRoom } from './net/p2pRoom';
@@ -14,6 +14,7 @@ import { SplashScreen } from './ui/SplashScreen';
 import { UpdateBanner } from './ui/UpdateBanner';
 
 // Cada sección se descarga al abrirla: la ventana del overlay solo carga lo que necesita.
+const HomePage = lazy(() => import('./pages/Misc').then((m) => ({ default: m.HomePage })));
 const QuickMatchPage = lazy(() => import('./pages/QuickMatch').then((m) => ({ default: m.QuickMatchPage })));
 const MyProfilePage = lazy(() => import('./pages/MyProfile').then((m) => ({ default: m.MyProfilePage })));
 const BuildsPage = lazy(() => import('./pages/Builds').then((m) => ({ default: m.BuildsPage })));
@@ -344,7 +345,7 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
         <div key={`${appMode}:${route.slice(0, 2).join('/')}`} className="page">
           <Suspense fallback={null}>{page(route)}</Suspense>
         </div>
-        <footer className="foot">{LEGAL_API}</footer>
+        <footer className="foot">{LEGAL_API_SHORT}</footer>
       </main>
       <ChampDatalist />
       <ConfirmHost />
@@ -361,7 +362,7 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
             <strong>{inChampSelect ? `Selección de campeones · ${bridge?.champSelect?.timeLeftSec ?? 0}s` : `Partida en curso · ${clock(bridge?.live?.gameTime ?? 0)}`}</strong>
             <small>{inChampSelect ? (bridge?.champSelect?.queueName ?? 'En sala de selección') : 'Marcador, builds y seguimiento en tiempo real'}</small>
           </div>
-          <button type="button" className="btn primary small" onClick={() => navigate('vivo')}>
+          <button type="button" className="btn primary sm" onClick={() => navigate('vivo')}>
             {inChampSelect ? 'Volver a Selección' : 'Volver a En vivo'}
           </button>
         </div>

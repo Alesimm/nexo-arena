@@ -368,7 +368,7 @@ export function exportData(): string {
 export function importData(json: string): void {
   const parsed = JSON.parse(json) as AppState;
   if (parsed.version !== 1 || !Array.isArray(parsed.players) || !Array.isArray(parsed.games)) {
-    throw new Error('El archivo no es una copia de seguridad válida de Nexo Arena.');
+    throw new Error('El archivo no es una copia de seguridad válida de VeyraLoL.');
   }
   setState(() => ({ ...initial(), ...parsed, settings: mergeSettings(parsed.settings) }));
 }

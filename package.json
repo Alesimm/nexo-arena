@@ -1,7 +1,7 @@
 {
   "name": "veyralol",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Plataforma privada de partidas personalizadas, torneos, tracker y marcador en vivo para League of Legends",
   "type": "module",
   "scripts": {
