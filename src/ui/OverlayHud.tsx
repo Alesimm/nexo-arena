@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { fetchLiveFast, fetchOpggBuild, type ActivePlayer, type OpggBuildData } from '../bridge/client';
 import { csBenchmark, HEAVY_HEALERS } from '../core/builds';
-import { computeBuyPlan, type BuyPlan } from '../core/buy';
+import { useActiveBuild } from '../core/activeBuild';
+import { computeBuyPlan, ownsItem, type BuyPlan } from '../core/buy';
+import { variantForKeystone, buildVariants } from '../core/variants';
 import {
   computeBackAdvice,
   computeInhibTimers,
@@ -11,6 +13,7 @@ import {
   computeNextSkillKey,
   detectMapId,
   fmtTimer,
+  type MapTimerItem,
 } from '../core/timers';
 import type { HudWidget, OverlaySettings } from '../core/types';
 import { img, useChampions } from '../data/ddragon';
@@ -28,11 +31,48 @@ const ARAM_RELIC_SPOTS = [
   { id: 'relic-r2', x: 0.75, y: 0.26 },
 ];
 
-// Coordenadas de los fosos en el mapa de juego (9866, 4414) y (5007, 10471) sobre 14870.
+// Centro de cada foso medido sobre el minimapa real, en fracciones de su lado.
 const PITS = {
-  dragon: { x: 0.664, y: 0.703 },
-  baron: { x: 0.337, y: 0.296 },
+  dragon: { x: 0.67, y: 0.702 },
+  baron: { x: 0.332, y: 0.291 },
 };
+
+const MAP_ICONS = 'https://raw.communitydragon.org/latest/game/assets/ux/minimap/icons/';
+const mapIcon = (t: MapTimerItem) =>
+  MAP_ICONS + (t.id === 'dragon' ? (t.label.includes('Ancestral') ? 'dragon_elder' : 'dragon') : t.id === 'grubs' ? 'grub' : t.id === 'herald' ? 'riftherald' : 'baron') + '.png';
+
+/** Tiempo que se celebra la aparición; después el propio juego ya dibuja al monstruo en ese sitio. */
+const SPAWN_FLASH_MS = 6000;
+
+/** Cuenta atrás dentro del foso: icono, anillo que se completa y tiempo debajo. */
+function PitTimer({ timer, pos, mapSize, keep }: { timer: MapTimerItem; pos: { x: number; y: number }; mapSize: number; keep: boolean }) {
+  const ready = timer.remainingSec <= 0;
+  const wasWaiting = useRef(!ready);
+  const [gone, setGone] = useState(ready);
+  useEffect(() => {
+    if (!ready) {
+      wasWaiting.current = true;
+      setGone(false);
+      return;
+    }
+    if (!wasWaiting.current) return;
+    const id = window.setTimeout(() => setGone(true), SPAWN_FLASH_MS);
+    return () => window.clearTimeout(id);
+  }, [ready]);
+  if (ready && gone && !keep) return null;
+  const size = clamp(mapSize * 0.082, 18, 34);
+  const state = ready ? 'ready' : timer.remainingSec <= 10 ? 'soon now' : timer.remainingSec <= 60 ? 'soon' : '';
+  return (
+    <span className={cx('pit', state)} style={{ left: `${pos.x * 100}%`, top: `${pos.y * 100}%`, width: size, height: size, fontSize: clamp(mapSize * 0.038, 10, 14) }}>
+      <svg viewBox="0 0 36 36" aria-hidden="true">
+        <circle cx="18" cy="18" r="16" />
+        <circle className="fill" cx="18" cy="18" r="16" pathLength={100} strokeDasharray={`${Math.round(timer.progress * 1000) / 10} 100`} />
+      </svg>
+      <img src={mapIcon(timer)} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
+      {!ready && <b>{fmtTimer(timer.remainingSec)}</b>}
+    </span>
+  );
+}
 
 /** Oro, nivel y habilidades leídos cada 150 ms: el aviso aparece y desaparece sin esperar al ciclo de 1 s. */
 function useFastActive(enabled: boolean): ActivePlayer | null {
@@ -111,28 +151,53 @@ function startDrag(e: ReactPointerEvent<HTMLElement>, onMove: (dx: number, dy: n
 
 const WIDGET_LABEL: Record<HudWidget, string> = { stats: 'CS y oro', buy: 'Próxima compra', tips: 'Consejo' };
 
-function BuyWidget({ plan, version }: { plan: BuyPlan; version: string }) {
-  const icon = (id: number, size: number) => <img key={id} src={img.item(version, id)} width={size} height={size} alt="" />;
+interface RouteStep {
+  id: number;
+  done: boolean;
+}
+
+function BuyWidget({ plan, version, route = [] }: { plan: BuyPlan; version: string; route?: RouteStep[] }) {
+  const icon = (id: number, size: number) => <img src={img.item(version, id)} width={size} height={size} alt="" />;
+  const steps = route.length > 1 && (
+    <span className="hud-route">
+      {route.map((s) => (
+        <span key={s.id} className={cx(s.done && 'done', s.id === plan.target.id && 'on')}>
+          {icon(s.id, 18)}
+        </span>
+      ))}
+    </span>
+  );
   if (plan.kind === 'starter') {
     return (
-      <div className="hud-buy ready">
-        <span className="hud-buy-parts">{plan.buyNow.map((it, i) => <span key={`${it.id}-${i}`}>{icon(it.id, 24)}</span>)}</span>
-        <span className="hud-buy-copy">
-          <strong>Compra inicial</strong>
-        </span>
+      <div className="hud-buy-box">
+        <div className="hud-buy ready">
+          <span className="hud-buy-parts">{plan.buyNow.map((it, i) => <span key={`${it.id}-${i}`}>{icon(it.id, 30)}</span>)}</span>
+          <span className="hud-buy-copy">
+            <strong>Compra inicial</strong>
+            <small>{plan.buyNow.reduce((sum, it) => sum + it.gold, 0)} oro</small>
+          </span>
+        </div>
+        {steps}
       </div>
     );
   }
   return (
-    <div className={cx('hud-buy', plan.ready && 'ready')}>
-      <span className="hud-ring" style={{ '--p': `${Math.round(plan.progress * 100)}%` } as CSSProperties}>
-        {icon(plan.target.id, 28)}
-      </span>
-      <span className="hud-buy-copy">
-        <strong>{plan.target.name}</strong>
-        <small>{plan.ready ? 'Ya te alcanza' : `Faltan ${plan.remaining}`}</small>
-      </span>
-      {!plan.ready && plan.buyNow.length > 0 && <span className="hud-buy-parts">{plan.buyNow.map((it, i) => <span key={`${it.id}-${i}`}>{icon(it.id, 20)}</span>)}</span>}
+    <div className="hud-buy-box">
+      <div className={cx('hud-buy', plan.ready && 'ready')}>
+        <span className="hud-ring" style={{ '--p': `${Math.round(plan.progress * 100)}%` } as CSSProperties}>
+          {icon(plan.target.id, 32)}
+        </span>
+        <span className="hud-buy-copy">
+          <strong>{plan.target.name}</strong>
+          <small>{plan.ready ? 'Ya te alcanza' : `Faltan ${plan.remaining}`}</small>
+        </span>
+        {!plan.ready && plan.buyNow.length > 0 && (
+          <span className="hud-buy-parts" title="Lo que puedes comprar ya">
+            {plan.buyNow.map((it, i) => <span key={`${it.id}-${i}`}>{icon(it.id, 24)}</span>)}
+          </span>
+        )}
+      </div>
+      {steps}
     </div>
   );
 }
@@ -182,12 +247,14 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
   const isAram = mapId === 12;
   const isArena = String(view?.live.gameMode ?? '').toUpperCase() === 'CHERRY' || String(queueName ?? '').toUpperCase().includes('ARENA');
   const isRift = !isAram && !isArena;
-  const position = me?.p.position ?? 'MID';
-  const role = position.toUpperCase();
-  const mode = queueName ?? (isAram ? 'ARAM' : 'Solo/Dúo');
-
   const champId = champ?.id;
   const champKey = champ?.key;
+  // La elección hecha en el tablero (rol, estilo y runas) manda también aquí.
+  const chosen = useActiveBuild(champId, mapId);
+  const position = mapId === 11 ? (chosen?.position ?? me?.p.position ?? 'MIDDLE') : 'MIDDLE';
+  const role: string = position;
+  const mode = queueName ?? (isAram ? 'ARAM' : 'Solo/Dúo');
+
   useEffect(() => {
     setBuild(null);
     if (!champId) return;
@@ -205,6 +272,16 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
       window.clearTimeout(retry);
     };
   }, [champId, champKey, position, mode]);
+
+  const myTeam = me?.p.team ?? 100;
+  const enemyKey = rows.filter((r) => r.p.team !== myTeam && r.champ).map((r) => r.champ!.id).join(',');
+  const variants = useMemo(() => {
+    if (!champ || !meta || !build || isArena) return [];
+    const enemies = enemyKey.split(',').flatMap((id) => champs?.byId[id] ?? []);
+    return buildVariants({ champ, meta, build, enemies, mapId, queueName: mode, position });
+  }, [champ, meta, build, isArena, enemyKey, champs, mapId, mode, position]);
+  const variantId = chosen?.variantId ?? variantForKeystone(variants, view?.live.active?.keystone ?? chosen?.keystone, build?.runes?.primaryIds[0]);
+  const route = (variants.find((v) => v.id === variantId) ?? variants[0])?.plan ?? null;
 
   const teams = view ? [view.live.teams.blue, view.live.teams.red] : [];
   const objs = view?.live.objectives;
@@ -261,19 +338,19 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
   // Con datos reales solo se muestra si queda un punto por gastar.
   const nextSkill = editing ? { key: 'Q' as const, urgentR: false } : computeNextSkillKey(level, order, priority, active?.abilities, champ?.id);
 
-  const myTeam = me?.p.team ?? 100;
+  const ownedIds = (me?.p.items ?? []).flatMap((it) => Array.from({ length: Math.max(1, it.count) }, () => it.id));
   const plan = isPreview
     ? PREVIEW_PLAN
-    : !isArena && build && meta
+    : route && meta
       ? computeBuyPlan({
           gold,
           gameTime,
           mapId,
-          ownedIds: (me?.p.items ?? []).flatMap((it) => Array.from({ length: Math.max(1, it.count) }, () => it.id)),
-          starterIds: build.starter?.ids,
-          coreIds: build.core?.ids ?? [],
-          bootsId: build.boots?.ids[0],
-          situationalIds: build.extraItems,
+          ownedIds,
+          starterIds: route.starting.map((it) => it.id),
+          coreIds: route.core.map((c) => c.item.id),
+          pathIds: route.completed.map((it) => it.id),
+          situationalIds: route.situational.map((x) => x.item.id),
           enemies: rows
             .filter((r) => r.p.team !== myTeam && r.champ)
             .map((r) => ({ tags: r.champ!.tags, magic: r.champ!.info.magic, attack: r.champ!.info.attack, kills: r.p.k ?? 0, healer: HEAVY_HEALERS.has(r.champ!.id) })),
@@ -299,7 +376,8 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
         </div>
       );
     }
-    if (plan && version) widgets.buy = <BuyWidget plan={plan} version={version} />;
+    const steps = route && meta && !isPreview ? route.completed.map((it) => ({ id: it.id, done: ownsItem(meta.itemsById, ownedIds, it.id) })) : [];
+    if (plan && version) widgets.buy = <BuyWidget plan={plan} version={version} route={steps} />;
   }
   if (tip || (isPreview && overlay.showBackAdvice !== false)) widgets.tips = <div className="hud-tip">{tip ?? 'Buen momento para volver a base'}</div>;
   if (isMoving) {
@@ -360,7 +438,6 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
       {label}
     </span>
   );
-  const timeLabel = (sec: number) => (sec <= 1 ? 'Listo' : fmtTimer(sec));
   const dragon = timers.find((t) => t.id === 'dragon');
   const pit = timers.find((t) => t.id === 'baron' || t.id === 'herald' || t.id === 'grubs');
   const showMap = overlay.showMinimapTimers !== false && overlay.showTimers !== false && !isArena;
@@ -400,8 +477,8 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
         >
           {isMoving && <span className="hud-label">Minimapa</span>}
           {isAram && timers[0] && ARAM_RELIC_SPOTS.map((spot) => pin(spot.id, spot, timers[0].remainingSec <= 1 ? '' : fmtTimer(timers[0].remainingSec), timers[0].status, 'heal'))}
-          {!isAram && dragon && pin('dragon', PITS.dragon, timeLabel(dragon.remainingSec), dragon.status)}
-          {!isAram && pit && pin('pit', PITS.baron, timeLabel(pit.remainingSec), pit.status)}
+          {!isAram && dragon && <PitTimer timer={dragon} pos={PITS.dragon} mapSize={geom.minimap.size} keep={editing} />}
+          {!isAram && pit && <PitTimer key={pit.id} timer={pit} pos={PITS.baron} mapSize={geom.minimap.size} keep={editing} />}
           {isRift && computeInhibTimers(gameTime, objs?.inhibsDown).map((inh) => pin(inh.id, inh, fmtTimer(inh.remainingSec), '', inh.team === 200 ? 'red' : 'blue'))}
         </div>
       )}

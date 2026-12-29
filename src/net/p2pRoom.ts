@@ -13,7 +13,9 @@ import {
   type RoomSnapshot,
   type RoomWheelEvent,
 } from '../core/room';
-import { getState, setState } from '../store/store';
+import { cleanPlayers, cleanTournaments } from '../core/appState';
+import type { AppState } from '../core/types';
+import { getState, setState, subscribeState } from '../store/store';
 
 export interface RoomClientState {
   role: 'idle' | 'host' | 'guest';
@@ -29,6 +31,8 @@ export interface RoomClientState {
     tournaments: boolean;
   };
   autoApply: boolean;
+  /** Tus datos están apartados y volverán al salir de la sala. */
+  ownDataSaved: boolean;
   lastSnapshotAt: number | null;
   lastWheel: RoomWheelEvent | null;
   reconnectAttempt: number;
@@ -46,6 +50,7 @@ const DEFAULT_STATE: RoomClientState = {
   peers: [],
   syncFlags: { players: true, pending: true, tournaments: true },
   autoApply: true,
+  ownDataSaved: false,
   lastSnapshotAt: null,
   lastWheel: null,
   reconnectAttempt: 0,
@@ -146,22 +151,86 @@ function hostBroadcast(msg: RoomMessage, excludePeerId?: string) {
   }
 }
 
-export function broadcastRoomSnapshot(): void {
+// ───────── Datos propios del invitado ─────────
+
+const OWN_DATA_KEY = 'veyralol/room-own-data';
+type SharedData = Pick<AppState, 'players' | 'pending' | 'tournaments'>;
+
+/** Aparta los datos del invitado antes de aplicar los del anfitrión por primera vez. */
+function keepOwnData(): boolean {
+  if (localStorage.getItem(OWN_DATA_KEY)) return true;
+  const { players, pending, tournaments } = getState();
+  try {
+    localStorage.setItem(OWN_DATA_KEY, JSON.stringify({ players, pending, tournaments } satisfies SharedData));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function restoreOwnData(): void {
+  const raw = localStorage.getItem(OWN_DATA_KEY);
+  if (!raw) return;
+  try {
+    const own = JSON.parse(raw) as SharedData;
+    setState((s) => ({ ...s, players: cleanPlayers(own.players), pending: own.pending ?? null, tournaments: cleanTournaments(own.tournaments) }));
+  } catch {
+    /* copia ilegible: se conserva lo que hay en pantalla */
+  }
+  localStorage.removeItem(OWN_DATA_KEY);
+}
+
+/** El invitado prefiere quedarse con los datos del anfitrión al salir. */
+export function keepRoomData(): void {
+  localStorage.removeItem(OWN_DATA_KEY);
+  leaveRoom();
+}
+
+// Si la app se cerró dentro de una sala, los datos propios vuelven al abrirla (solo en la ventana principal).
+if (typeof window !== 'undefined' && !window.location.hash.startsWith('#/overlay')) restoreOwnData();
+
+// ───────── Envío automático del anfitrión ─────────
+
+const AUTO_SEND_MS = 400;
+let autoSendTimer: number | undefined;
+let sentRefs: SharedData | null = null;
+
+subscribeState(() => {
+  if (roomState.role !== 'host' || !hostConns.size) return;
+  const s = getState();
+  const f = roomState.syncFlags;
+  const changed =
+    !sentRefs ||
+    (f.players && s.players !== sentRefs.players) ||
+    (f.pending && s.pending !== sentRefs.pending) ||
+    (f.tournaments && s.tournaments !== sentRefs.tournaments);
+  if (!changed) return;
+  window.clearTimeout(autoSendTimer);
+  autoSendTimer = window.setTimeout(() => broadcastRoomSnapshot(true), AUTO_SEND_MS);
+});
+
+export function broadcastRoomSnapshot(auto = false): void {
   if (roomState.role !== 'host' || !roomState.code) return;
   const snapshot = buildSnapshot();
   latestHostSnapshot = snapshot;
-  patchState({ lastSnapshotAt: snapshot.updatedAt, notice: 'Estado enviado a todos los participantes.' });
+  const { players, pending, tournaments } = getState();
+  sentRefs = { players, pending, tournaments };
+  patchState({ lastSnapshotAt: snapshot.updatedAt, ...(auto ? {} : { notice: 'Estado enviado a todos los participantes.' }) });
   hostBroadcast({ type: 'snapshot', snapshot });
 }
 
 export function applySnapshotToStore(snapshot: RoomSnapshot): void {
+  if (roomState.role === 'guest' && !keepOwnData()) {
+    patchState({ autoApply: false, error: 'No hay espacio para apartar tus datos, así que no se aplicaron los del anfitrión.' });
+    return;
+  }
   setState((s) => ({
     ...s,
-    ...(snapshot.syncFlags.players && Array.isArray(snapshot.players) ? { players: snapshot.players } : {}),
+    ...(snapshot.syncFlags.players && Array.isArray(snapshot.players) ? { players: cleanPlayers(snapshot.players) } : {}),
     ...(snapshot.syncFlags.pending && snapshot.pending !== undefined ? { pending: snapshot.pending } : {}),
-    ...(snapshot.syncFlags.tournaments && Array.isArray(snapshot.tournaments) ? { tournaments: snapshot.tournaments } : {}),
+    ...(snapshot.syncFlags.tournaments && Array.isArray(snapshot.tournaments) ? { tournaments: cleanTournaments(snapshot.tournaments) } : {}),
   }));
-  patchState({ lastSnapshotAt: snapshot.updatedAt, notice: `Datos sincronizados desde ${snapshot.hostName}.` });
+  patchState({ ownDataSaved: roomState.role === 'guest', lastSnapshotAt: snapshot.updatedAt, notice: `Datos sincronizados desde ${snapshot.hostName}.` });
 }
 
 export function applyLastHostSnapshot(): void {
@@ -289,6 +358,8 @@ function teardownPeer() {
     peerInstance = null;
   }
   latestHostSnapshot = null;
+  sentRefs = null;
+  window.clearTimeout(autoSendTimer);
 }
 
 export function leaveRoom(): void {
@@ -297,6 +368,7 @@ export function leaveRoom(): void {
     sendRaw(guestConn, { type: 'leave', peerId: roomState.selfId });
   }
   teardownPeer();
+  if (roomState.role === 'guest') restoreOwnData();
   roomState = DEFAULT_STATE;
   subs.forEach((fn) => fn());
 }
@@ -313,6 +385,8 @@ export function createRoom(displayName: string): void {
   intentionalLeave = false;
   teardownPeer();
   const gen = ++openGen;
+  // Al pasar de invitado a anfitrión se comparten los datos propios, no los de la sala anterior.
+  restoreOwnData();
   const cleanName = displayName.trim().slice(0, 28) || 'Anfitrión';
   let attempts = 0;
 

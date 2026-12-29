@@ -130,7 +130,7 @@ function General() {
             <i aria-hidden="true" />
             Versión
           </span>
-          <strong>v{desktop?.version ?? '1.3.0'}</strong>
+          <strong>{desktop ? `v${desktop.version}` : '—'}</strong>
         </div>
       </div>
 
@@ -551,7 +551,7 @@ function SystemAndData() {
   const [diskCache, setDiskCache] = useState<BackendCacheStats | null>(null);
   const [clientCache, setClientCache] = useState<ClientCacheStats>(() => getClientCacheStats());
   const [cacheMsg, setCacheMsg] = useState<string | null>(null);
-  const [dataMsg, setDataMsg] = useState<string | null>(null);
+  const [dataMsg, setDataMsg] = useState<{ text: string; tone: 'ok' | 'warn' } | null>(null);
 
   const checking = checkingLocal || updates?.status === 'checking';
   const downloading = downloadingLocal || updates?.status === 'downloading';
@@ -627,7 +627,7 @@ function SystemAndData() {
     <>
       <Group
         title="Actualizaciones"
-        hint={`Instalada v${desktop?.version ?? '1.3.0'} · ${statusLabel}${updates?.checkedAt ? ` · Revisada ${new Date(updates.checkedAt).toLocaleTimeString('es')}` : ''}`}
+        hint={`${desktop ? `Instalada v${desktop.version} · ` : ''}${statusLabel}${updates?.checkedAt ? ` · Revisada ${new Date(updates.checkedAt).toLocaleTimeString('es')}` : ''}`}
       >
         <Switch
           label="Buscar actualizaciones automáticamente"
@@ -686,21 +686,17 @@ function SystemAndData() {
         )}
       </Group>
 
-      <Group title="Caché local y rendimiento" hint="Mantiene VeyraLoL ágil reduciendo peticiones repetidas.">
+      <Group title="Datos en caché" hint="Builds y perfiles ya consultados, para que abran al instante.">
         <div className="set-status-bar">
           <div className="set-status-pill">
-            <span className="set-status-label">Disco SWR</span>
+            <span className="set-status-label">En disco</span>
             <strong>
-              {diskCache ? `${diskCache.diskFiles} arch. · ${(diskCache.diskBytes / 1024).toFixed(1)} KB` : '—'}
+              {diskCache ? `${diskCache.diskFiles} archivos · ${(diskCache.diskBytes / 1024).toFixed(1)} KB` : '—'}
             </strong>
           </div>
           <div className="set-status-pill">
-            <span className="set-status-label">Memoria UI</span>
+            <span className="set-status-label">En memoria</span>
             <strong>{clientCache.total} entradas</strong>
-          </div>
-          <div className="set-status-pill">
-            <span className="set-status-label">Perfiles LCU</span>
-            <strong>{bridge?.diagnostics?.riotCacheSize ?? 0}</strong>
           </div>
         </div>
         {bridge?.diagnostics?.lastError && (
@@ -708,7 +704,7 @@ function SystemAndData() {
         )}
         <div className="row gap-s wrap center-y">
           <Btn small onClick={refreshCacheStats}>
-            Actualizar métricas
+            Recalcular
           </Btn>
           <Btn small kind="ghost" onClick={() => void handleClearCache()}>
             Limpiar caché
@@ -759,14 +755,14 @@ function SystemAndData() {
               }
               try {
                 importData(await file.text());
-                setDataMsg('Respaldo restaurado correctamente.');
+                setDataMsg({ text: 'Respaldo restaurado correctamente.', tone: 'ok' });
               } catch (err) {
-                setDataMsg((err as Error).message || 'No se pudo leer el archivo.');
+                setDataMsg({ text: (err as Error).message || 'No se pudo leer el archivo.', tone: 'warn' });
               }
             }}
           />
         </div>
-        {dataMsg && <div className="notice ok">{dataMsg}</div>}
+        {dataMsg && <div className={`notice ${dataMsg.tone}`}>{dataMsg.text}</div>}
       </Group>
 
       <p className="set-legal-foot">

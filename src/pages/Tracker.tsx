@@ -933,7 +933,7 @@ function SearchTrackerView({
                         </strong>
                       </div>
                       <div>
-                        <small className="muted">Win Rate</small>
+                        <small className="muted">Victorias</small>
                         <strong className={summary.winrate >= 0.5 ? 'trk-wr good' : 'trk-wr bad'}>{pct(summary.winrate)}</strong>
                       </div>
                       <div>
@@ -1304,7 +1304,7 @@ export function TrackerPage() {
             <>
               <div className="stat-row">
                 <Stat label="Partidas" value={summary.games} sub={`${summary.wins}V · ${summary.losses}D`} />
-                <Stat label="Win Rate" value={pct(summary.winrate)} sub={summary.form.length ? `Últimas ${summary.form.length}` : undefined} />
+                <Stat label="Victorias" value={pct(summary.winrate)} sub={summary.form.length ? `Últimas ${summary.form.length}` : undefined} />
                 <Stat label="KDA medio" value={summary.avgKda ?? '—'} sub={isElo ? `${summary.mvps} MVP` : 'Promedio del filtro'} />
                 <Stat label="Racha actual" value={streakTxt} sub={`Mejor racha: ${summary.bestStreak}V`} />
                 <Stat

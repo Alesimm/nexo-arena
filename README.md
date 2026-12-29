@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versi%C3%B3n-1.0.0-ff4626?style=flat-square" alt="Versión 1.0.0" />
+  <img src="https://img.shields.io/badge/versi%C3%B3n-1.7.0-e07c18?style=flat-square" alt="Versión 1.6.0" />
   <img src="https://img.shields.io/badge/React-19-121316?style=flat-square&logo=react&logoColor=7aa8e8" alt="React 19" />
   <img src="https://img.shields.io/badge/TypeScript-7-121316?style=flat-square&logo=typescript&logoColor=7aa8e8" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Tauri%20v2-Rust-121316?style=flat-square&logo=tauri&logoColor=f0eee9" alt="Tauri v2 + Rust" />

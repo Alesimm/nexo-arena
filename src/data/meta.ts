@@ -160,11 +160,20 @@ export function useMetaData(version: string | null): { data: MetaData | null; er
   useEffect(() => {
     if (!version) return;
     let alive = true;
-    loadMetaData(version)
-      .then((data) => alive && setState({ data, error: null }))
-      .catch((e: Error) => alive && setState({ data: null, error: e.message }));
+    let timer: number | undefined;
+    const load = (wait: number) => {
+      loadMetaData(version)
+        .then((data) => alive && setState({ data, error: null }))
+        .catch((e: Error) => {
+          if (!alive) return;
+          setState((prev) => ({ data: prev.data, error: e.message }));
+          timer = window.setTimeout(() => load(Math.min(wait * 2, 60_000)), wait);
+        });
+    };
+    load(3_000);
     return () => {
       alive = false;
+      window.clearTimeout(timer);
     };
   }, [version]);
   return state;

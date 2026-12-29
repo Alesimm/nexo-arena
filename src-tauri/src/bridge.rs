@@ -135,44 +135,15 @@ fn find_lockfile() -> Option<(u16, String, String)> {
     None
 }
 
-fn read_env_key(root: &Path) -> Option<String> {
-    if let Ok(k) = std::env::var("RIOT_API_KEY") {
-        let t = k.trim().to_string();
-        if !t.is_empty() {
-            return Some(t);
-        }
+/// Decide si se conserva el dato anterior ante un fallo de red (estado 0) de las API locales de LoL.
+/// Tolera dos fallos seguidos; una respuesta real, aunque sea un error, siempre se respeta.
+fn keep_after_failure(status: u16, has_previous: bool, fails: &mut u8) -> bool {
+    if status != 0 || !has_previous || *fails >= 2 {
+        *fails = 0;
+        return false;
     }
-    for f in [".env.local", ".env"] {
-        if let Ok(raw) = std::fs::read_to_string(root.join(f)) {
-            for line in raw.lines() {
-                let tr = line.trim();
-                if let Some(rest) = tr.strip_prefix("RIOT_API_KEY") {
-                    let val = rest.trim_start().strip_prefix('=').unwrap_or("").trim().trim_matches(['"', '\'']);
-                    let clean = val.split('#').next().unwrap_or("").trim();
-                    if !clean.is_empty() {
-                        return Some(clean.to_string());
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn write_env_key(root: &Path, key: &str) -> std::io::Result<()> {
-    let file = root.join(".env");
-    let mut lines: Vec<String> = std::fs::read_to_string(&file)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with("RIOT_API_KEY"))
-        .map(|l| l.to_string())
-        .collect();
-    if !key.is_empty() {
-        lines.push(format!("RIOT_API_KEY={key}"));
-    }
-    std::fs::create_dir_all(root)?;
-    let content = if lines.is_empty() { String::new() } else { format!("{}\n", lines.join("\n")) };
-    std::fs::write(&file, content)
+    *fails += 1;
+    true
 }
 
 #[derive(Clone)]
@@ -199,7 +170,6 @@ struct LastGame {
 }
 
 pub struct BridgeInner {
-    pub root: PathBuf,
     pub lcu_connected: bool,
     pub lcu_phase: String,
     pub lcu_is_custom: bool,
@@ -219,9 +189,11 @@ pub struct BridgeInner {
     last_game: Option<LastGame>,
     dismissed_ids: HashSet<String>,
     session_puuids: HashMap<String, String>,
+    lcu_fails: u8,
+    cs_fails: u8,
+    live_fails: u8,
     build_cache: HashMap<String, CacheEntry>,
     scout_cache: HashMap<String, CacheEntry>,
-    profile_cache: HashMap<String, CacheEntry>,
     cdragon_aug_cache: Option<(Instant, Vec<CDragonAug>)>,
     champ_map_cache: Option<HashMap<String, (String, String, String)>>,
     pub current_patch: Option<String>,
@@ -276,7 +248,6 @@ impl BridgeEngine {
         let disk_cache = DiskCache::new(&root);
 
         let inner = Arc::new(Mutex::new(BridgeInner {
-            root,
             lcu_connected: false,
             lcu_phase: "None".into(),
             lcu_is_custom: false,
@@ -296,9 +267,11 @@ impl BridgeEngine {
             last_game: None,
             dismissed_ids: HashSet::new(),
             session_puuids: HashMap::new(),
+            lcu_fails: 0,
+            cs_fails: 0,
+            live_fails: 0,
             build_cache: HashMap::new(),
             scout_cache: HashMap::new(),
-            profile_cache: HashMap::new(),
             cdragon_aug_cache: None,
             champ_map_cache: None,
             current_patch: None,
@@ -373,6 +346,12 @@ impl BridgeEngine {
             if !matches!(eng.disk_cache.get(&tkey, 30 * 60_000, 12 * 3600_000, None), CacheHit::Fresh(_)) {
                 let q = format!("region={region}");
                 let _ = eng.handle_request("GET", "/bridge/tracker/trending", &q, None).await;
+            }
+            // La app puede pasar días en la bandeja o arrancar sin red: se vuelve a comprobar el parche.
+            loop {
+                let known = eng.inner.lock().unwrap().current_patch.is_some();
+                tokio::time::sleep(Duration::from_secs(if known { 1800 } else { 60 })).await;
+                eng.ensure_current_patch().await;
             }
         });
     }
@@ -456,6 +435,13 @@ impl BridgeEngine {
 
     async fn tick_inner(&self) {
         let (st, phase_val) = self.lcu_get("/lol-gameflow/v1/gameflow-phase").await;
+        {
+            // Un corte puntual del cliente no debe vaciar la partida ni la selección en pantalla.
+            let mut g = self.inner.lock().unwrap();
+            if keep_after_failure(st, g.lcu_connected && g.lockfile_path.is_some(), &mut g.lcu_fails) {
+                return;
+            }
+        }
         let connected = st == 200 && phase_val.as_ref().and_then(|v| v.as_str()).is_some();
         let phase = if connected {
             phase_val.as_ref().and_then(|v| v.as_str()).unwrap_or("None").to_string()
@@ -536,6 +522,9 @@ impl BridgeEngine {
                 let gd = &sj_val["gameData"];
                 if gd.is_object() {
                     let mut g = self.inner.lock().unwrap();
+                    if g.session_puuids.len() > 400 {
+                        g.session_puuids.clear();
+                    }
                     g.lcu_is_custom = gd["isCustomGame"].as_bool().unwrap_or(false);
                     if let Some(gid) = num_u64(&gd["gameId"]) {
                         g.lcu_game_id = Some(gid.to_string());
@@ -585,7 +574,10 @@ impl BridgeEngine {
             if parsed.is_some() {
                 g.demo_started_at = None;
             }
-            g.champ_select = parsed;
+            let has_prev = g.champ_select.is_some();
+            if !keep_after_failure(cs_st, has_prev, &mut g.cs_fails) {
+                g.champ_select = parsed;
+            }
         } else {
             self.inner.lock().unwrap().champ_select = None;
         }
@@ -611,7 +603,10 @@ impl BridgeEngine {
                     lg.last_live = Some(pv.clone());
                 }
             }
-            g.live = parsed;
+            let has_prev = g.live.is_some();
+            if !keep_after_failure(lv_st, has_prev, &mut g.live_fails) {
+                g.live = parsed;
+            }
         } else {
             self.inner.lock().unwrap().live = None;
         }
@@ -815,13 +810,11 @@ impl BridgeEngine {
 
     pub fn snapshot(&self) -> Value {
         let g = self.inner.lock().unwrap();
-        let has_key = read_env_key(&g.root).is_some();
         let diag = json!({
             "lockfilePath": g.lockfile_path,
             "lcuLastOkAt": g.lcu_last_ok_at,
             "liveLastOkAt": g.live_last_ok_at,
             "lastError": g.last_error,
-            "riotCacheSize": g.profile_cache.len(),
         });
         let demo = g.demo_started_at.is_some() && g.live.is_none() && g.champ_select.is_none();
         let live_val = if demo {
@@ -845,7 +838,6 @@ impl BridgeEngine {
             "live": live_val,
             "result": g.result,
             "demo": demo,
-            "riotKey": has_key,
             "diagnostics": diag,
         })
     }
@@ -1500,7 +1492,8 @@ impl BridgeEngine {
             let ck = params.get("championKey").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
             let pos = params.get("position").map(|s| s.trim().to_string()).unwrap_or_else(|| "MID".into());
             let mode = params.get("mode").map(|s| s.trim().to_string()).unwrap_or_else(|| "Solo/Dúo".into());
-            let key = format!("build:{champ}:{}:{pos}:{mode}", ck.as_deref().unwrap_or(""));
+            // «build2»: descarta lo guardado cuando las runas llegaban vacías.
+            let key = format!("build2:{champ}:{}:{pos}:{mode}", ck.as_deref().unwrap_or(""));
             let hit = { self.inner.lock().unwrap().build_cache.get(&key).filter(|e| e.at.elapsed() < Duration::from_secs(1800)).map(|e| e.data.clone()) };
             if let Some(v) = hit {
                 return (200, v);
@@ -1590,15 +1583,14 @@ impl BridgeEngine {
             if ps == 0 {
                 return (503, json!({ "error": "Abre League of Legends para exportar las runas." }));
             }
-            if let Some(arr) = pj.as_ref().and_then(|v| v.as_array()) {
-                // Solo reemplaza automáticamente una página creada previamente por VeyraLoL.
-                let veyra_id = arr
-                    .iter()
+            // Solo reemplaza automáticamente una página creada previamente por VeyraLoL.
+            let previous = pj.as_ref().and_then(|v| v.as_array()).and_then(|arr| {
+                arr.iter()
                     .find(|p| p["isEditable"].as_bool() == Some(true) && p["name"].as_str().map(|n| n.starts_with("VeyraLoL")).unwrap_or(false))
-                    .and_then(|p| p["id"].as_u64());
-                if let Some(id) = veyra_id {
-                    let _ = self.lcu_request("DELETE", &format!("/lol-perks/v1/pages/{id}"), None).await;
-                }
+                    .cloned()
+            });
+            if let Some(id) = previous.as_ref().and_then(|p| p["id"].as_u64()) {
+                let _ = self.lcu_request("DELETE", &format!("/lol-perks/v1/pages/{id}"), None).await;
             }
             let (cs, cj) = self.lcu_request("POST", "/lol-perks/v1/pages", Some(json!({
                 "name": name,
@@ -1609,6 +1601,16 @@ impl BridgeEngine {
             }))).await;
             if cs == 200 || cs == 201 {
                 return (200, json!({ "ok": true, "name": name }));
+            }
+            // Si el cliente rechaza la página nueva, se devuelve la anterior para no dejarte sin runas.
+            if let Some(old) = previous {
+                let _ = self.lcu_request("POST", "/lol-perks/v1/pages", Some(json!({
+                    "name": old["name"],
+                    "primaryStyleId": old["primaryStyleId"],
+                    "subStyleId": old["subStyleId"],
+                    "selectedPerkIds": old["selectedPerkIds"],
+                    "current": true,
+                }))).await;
             }
             let max_msg = cj
                 .as_ref()
@@ -1896,21 +1898,6 @@ impl BridgeEngine {
             let src = if used_opgg { "opgg" } else { "lcu" };
             return (200, json!({ "results": results, "partial": false, "source": src }));
         }
-        if pathname == "/bridge/riot/key" && method == "POST" {
-            let Some(key) = body.as_ref().and_then(|b| b["key"].as_str()).map(|s| s.trim().to_string()) else {
-                return (400, json!({ "error": "Falta la clave." }));
-            };
-            static KEY_RX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-            let key_rx = KEY_RX.get_or_init(|| regex::Regex::new(r"^RGAPI-[0-9a-fA-F-]{20,60}$").unwrap());
-            if !key.is_empty() && !key_rx.is_match(&key) {
-                return (400, json!({ "error": "La clave no tiene el formato de Riot (RGAPI-…)." }));
-            }
-            let root = self.inner.lock().unwrap().root.clone();
-            return match write_env_key(&root, &key) {
-                Ok(_) => (200, json!({ "ok": true })),
-                Err(_) => (500, json!({ "error": "No se pudo guardar la clave en este equipo." })),
-            };
-        }
         if pathname == "/bridge/tracker/trending" {
             let region = params.get("region").map(|s| s.trim().to_uppercase()).filter(|r| routing_for(r).is_some()).unwrap_or_else(|| "LAS".into());
             let ckey = format!("trktrend:{region}");
@@ -2124,42 +2111,49 @@ impl BridgeEngine {
         }
         if pathname == "/bridge/cache/stats" && method == "GET" {
             let (disk_files, disk_bytes) = self.disk_cache.stats();
-            let (mem_builds, mem_scouts, mem_profiles) = {
+            let (mem_builds, mem_scouts) = {
                 let g = self.inner.lock().unwrap();
-                (g.build_cache.len(), g.scout_cache.len(), g.profile_cache.len())
+                (g.build_cache.len(), g.scout_cache.len())
             };
             return (200, json!({
                 "diskFiles": disk_files,
                 "diskBytes": disk_bytes,
                 "memBuilds": mem_builds,
                 "memScouts": mem_scouts,
-                "memProfiles": mem_profiles,
             }));
         }
         if pathname == "/bridge/cache/clear" && method == "POST" {
             let removed_disk = self.disk_cache.clear();
             let removed_mem = {
                 let mut g = self.inner.lock().unwrap();
-                let total = g.build_cache.len() + g.scout_cache.len() + g.profile_cache.len();
+                let total = g.build_cache.len() + g.scout_cache.len();
                 g.build_cache.clear();
                 g.scout_cache.clear();
-                g.profile_cache.clear();
                 g.cdragon_aug_cache = None;
                 total
             };
             return (200, json!({ "ok": true, "removedDisk": removed_disk, "removedMem": removed_mem }));
         }
-        if pathname == "/bridge/riot/profile" {
-            return (412, json!({ "error": "No hay clave de API de Riot configurada." }));
-        }
-
         (404, json!({ "error": "Ruta desconocida." }))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{install_path_from_yaml, BridgeEngine};
+    use super::{install_path_from_yaml, keep_after_failure, BridgeEngine};
+
+    #[test]
+    fn tolerates_short_local_api_outages() {
+        let mut fails = 0;
+        assert!(keep_after_failure(0, true, &mut fails));
+        assert!(keep_after_failure(0, true, &mut fails));
+        assert!(!keep_after_failure(0, true, &mut fails));
+        assert!(!keep_after_failure(404, true, &mut fails));
+        assert!(!keep_after_failure(0, false, &mut fails));
+        assert!(keep_after_failure(0, true, &mut fails));
+        assert!(!keep_after_failure(200, true, &mut fails));
+        assert_eq!(fails, 0);
+    }
     use std::path::PathBuf;
     use crate::updater::{check_for_updates, UpdateState};
     use serde_json::json;

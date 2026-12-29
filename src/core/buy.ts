@@ -24,6 +24,8 @@ export interface BuyInput {
   coreIds: number[];
   bootsId?: number | null;
   situationalIds?: number[];
+  /** Build elegida, en orden y con las botas incluidas: se sigue tal cual. */
+  pathIds?: number[];
   enemies?: EnemyThreat[];
   mapId?: number;
   itemsById: ItemMap | undefined;
@@ -51,6 +53,9 @@ const children = (map: ItemMap, id: number) => (map[id]?.from ?? []).map(Number)
 function includes(map: ItemMap, owned: number, target: number, depth = 0): boolean {
   return owned === target || (depth < 5 && children(map, owned).some((c) => includes(map, c, target, depth + 1)));
 }
+
+/** Ya tienes el objeto (o una mejora suya) en el inventario. */
+export const ownsItem = (map: ItemMap, owned: number[], id: number): boolean => owned.some((o) => includes(map, o, id));
 
 /** Oro que falta por pagar y componentes pendientes; cada pieza del inventario se descuenta una sola vez. */
 function remainingFor(map: ItemMap, id: number, owned: number[]): { cost: number; missing: { item: BuyItem; cost: number }[] } {
@@ -126,9 +131,11 @@ export function computeBuyPlan(input: BuyInput): BuyPlan | null {
     return { kind: 'starter', target: starter[0], buyNow: starter, remaining: Math.max(0, cost - gold), progress: 1, ready: true, reason: 'Compra inicial' };
   }
 
+  const chosen = (input.pathIds ?? []).filter((id) => map[id]);
   const ownsBoots = owned.some((id) => isBoots(map[id]) && map[id].gold > 500);
-  const boots = input.bootsId && map[input.bootsId] && !ownsBoots ? input.bootsId : null;
-  const core = input.coreIds.filter((id) => map[id] && !isBoots(map[id]));
+  const bootsId = chosen.find((id) => isBoots(map[id])) ?? input.bootsId;
+  const boots = bootsId && map[bootsId] && !ownsBoots ? bootsId : null;
+  const core = (chosen.length ? chosen : input.coreIds).filter((id) => map[id] && !isBoots(map[id]));
   const situational = rankSituational((input.situationalIds ?? []).filter((id) => !core.includes(id) && !isBoots(map[id])), input.enemies ?? [], map);
   const why = new Map(situational.map((s) => [s.id, s.reason]));
 
@@ -140,7 +147,7 @@ export function computeBuyPlan(input: BuyInput): BuyPlan | null {
     if (late) why.set(boots, 'Vas tarde con las botas');
   }
   const threat = situational[0];
-  if (threat && threat.score >= 1.5 && core.length > 2) path.splice(path.indexOf(core[2]), 0, threat.id);
+  if (!chosen.length && threat && threat.score >= 1.5 && core.length > 2) path.splice(path.indexOf(core[2]), 0, threat.id);
   for (const s of situational) if (!path.includes(s.id)) path.push(s.id);
 
   const pending = path.filter((id) => !has(id) && map[id].gold >= 250);
@@ -151,7 +158,9 @@ export function computeBuyPlan(input: BuyInput): BuyPlan | null {
   // Si ya llevas piezas de otro objeto de la build, se termina ese primero.
   const base = targetId ? invested(targetId) : 0;
   const started = pending.map((id) => ({ id, paid: invested(id) })).sort((a, b) => b.paid - a.paid)[0];
-  if (started && started.id !== targetId && started.paid >= base + 300) {
+  // Con una build elegida hace falta llevarlo bastante avanzado: una pieza suelta no cambia el orden.
+  const enough = chosen.length && started ? started.paid >= map[started.id].gold * 0.4 : true;
+  if (started && enough && started.id !== targetId && started.paid >= base + 300) {
     targetId = started.id;
     reason = 'Ya llevas sus componentes';
   } else if (!started || started.paid === 0) {

@@ -12,7 +12,8 @@ import {
   type RiotAccountScout,
 } from '../bridge/client';
 import { teamComposition } from '../core/builds';
-import { compositionFit, counterEdge, guessLaneOpponent, type CounterMap } from '../core/picks';
+import { selectPosition } from '../core/selectRole';
+import { compositionFit, counterEdge, guessLaneOpponent, recommendBans, type CounterMap } from '../core/picks';
 import { classifyQueueMode, LANE_ROLE } from '../core/live';
 import { loadLastProfile, saveLastProfile } from '../core/profileCache';
 import { ROLES, ROLE_LABEL } from '../core/types';
@@ -68,7 +69,8 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
   const { data: meta } = useMetaData(version);
   const [counters, setCounters] = useState<{ key: string; map: CounterMap } | null>(null);
   const meSlot = cs.myTeam.find((m) => cs.localCellId != null && m.cellId === cs.localCellId);
-  const autoRole = meSlot?.position ? (LANE_ROLE[meSlot.position] ?? 'MID') : 'MID';
+  const myPos = selectPosition(cs, meta);
+  const autoRole = myPos ? LANE_ROLE[myPos] : 'MID';
   const modeInfo = useMemo(
     () =>
       classifyQueueMode({
@@ -99,8 +101,8 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
   }, [detectedAram]);
 
   useEffect(() => {
-    if (meSlot?.position && LANE_ROLE[meSlot.position]) setRole(LANE_ROLE[meSlot.position]);
-  }, [meSlot?.position]);
+    if (myPos) setRole(LANE_ROLE[myPos]);
+  }, [myPos]);
 
   // 1) Carga perfil personal del cliente (maestrías + últimas 20 partidas) con respaldo local si LoL está cerrado.
   useEffect(() => {
@@ -356,7 +358,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
         }
         if (comp.tankCount === 0 && isTank) {
           score += 5;
-          reasons.push('Falta frontline');
+          reasons.push('Falta primera línea');
         }
       }
 
@@ -378,6 +380,33 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
       .slice(0, 6)
       .map((p) => ({ ...p, score: Math.min(98, Math.max(30, Math.round(p.score))) }));
   }, [tierEntries, synEntries, allyPicks, unavailableKeys, personalByKey, mode, anchorAlly, role, vsCounters, vsChamp, enemyPicks]);
+
+  // Bloqueos: protegen a tu campeón más jugado en esta línea o, si no hay historial, al mejor recomendado.
+  const mainInRole = useMemo(
+    () => favoriteChamps.find((f) => f.stat.games >= 3 && tierEntries.some((t) => t.champ.key === f.champ.key))?.champ ?? suggestions[0]?.champ ?? null,
+    [favoriteChamps, tierEntries, suggestions],
+  );
+  const [mainCounters, setMainCounters] = useState<{ key: string; map: CounterMap } | null>(null);
+  const mainKey = viewMode === 'rift' && mainInRole ? `${mainInRole.id}:${role}` : null;
+  useEffect(() => {
+    if (!mainKey) return;
+    let alive = true;
+    const [id, pos] = mainKey.split(':');
+    void fetchCounters(id, pos).then((map) => {
+      if (alive && map) setMainCounters({ key: mainKey, map });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [mainKey]);
+  const bans = useMemo(
+    () =>
+      recommendBans(
+        tierEntries.map(({ entry, champ }) => ({ champ, tier: entry.tier, winRate: entry.winRate, pickRate: entry.pickRate })),
+        { exclude: unavailableKeys, main: mainInRole, mainCounters: mainCounters?.key === mainKey ? mainCounters?.map : null },
+      ),
+    [tierEntries, unavailableKeys, mainInRole, mainCounters, mainKey],
+  );
 
   if (!champs || !version) return <p className="muted">Cargando campeones y estadísticas del parche…</p>;
 
@@ -563,7 +592,6 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
         <aside className="csug-side">
           <div className="csug-card">
             <div className="csug-card-head">
-              <span className="csug-shield">★</span>
               <strong>Tier List · {ROLE_LABEL[role]}</strong>
             </div>
             {!tierEntries.length ? (
@@ -583,7 +611,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
                       </span>
                       <span className="csug-tname">
                         <strong>{champ.name}</strong>
-                        <small>{entry.play.toLocaleString('es')} PARTIDAS</small>
+                        <small>{entry.play.toLocaleString('es')} partidas</small>
                       </span>
                       <span className="csug-twr">
                         <small>WR</small>
@@ -600,6 +628,27 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
               </button>
             )}
           </div>
+
+          {bans.length > 0 && (
+            <div className="csug-card">
+              <div className="csug-card-head">
+                <strong>A quién bloquear</strong>
+              </div>
+              <div className="csug-list">
+                {bans.map((b) => (
+                  <button key={b.champ.id} type="button" className="csug-tier-row" onClick={() => setPreviewChamp(b.champ)} title={`Ver build de ${b.champ.name}`}>
+                    <span className="csug-thumb">
+                      <img src={img.square(version, b.champ.id)} width={34} height={34} alt="" />
+                    </span>
+                    <span className="csug-tname">
+                      <strong>{b.champ.name}</strong>
+                      <small className="csug-ban-why">{b.reason}</small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {anchorAlly && (
             <div className="csug-card">
@@ -622,7 +671,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
                       </span>
                       <span className="csug-tname">
                         <strong>{champ.name}</strong>
-                        <small>{syn.play.toLocaleString('es')} PARTIDAS</small>
+                        <small>{syn.play.toLocaleString('es')} partidas</small>
                       </span>
                       <span className="csug-twr">
                         <small>WR</small>
@@ -691,10 +740,10 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
                 Para mi cuenta
               </button>
               <button type="button" className={cx(mode === 'meta' && 'on')} onClick={() => setMode('meta')}>
-                Solo Meta
+                Solo meta
               </button>
               <button type="button" className={cx(mode === 'mains' && 'on')} onClick={() => setMode('mains')}>
-                Mis Mains
+                Mis campeones
               </button>
             </div>
           </div>
@@ -728,7 +777,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
               );
             })}
           </div>
-          <div className="csug-patch">Parche {version} · Fuentes públicas gratuitas + Estadísticas de tu cuenta</div>
+          <div className="csug-patch">Parche {version} · Fuentes públicas y estadísticas de tu cuenta</div>
         </div>
       </div>
     </section>

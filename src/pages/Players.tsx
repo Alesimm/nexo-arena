@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { fetchRiotProfile, matchPlayer, useBridge, type RiotProfile } from '../bridge/client';
+import { matchPlayer, useBridge } from '../bridge/client';
 import { computeStats } from '../core/stats';
 import { REGIONS, ROLE_LABEL, ROLES, type Avatar as AvatarT, type GameRecord, type Player, type Role } from '../core/types';
 import { img, TAG_LABEL, useChampions } from '../data/ddragon';
@@ -262,85 +262,20 @@ export function PlayersPage() {
   );
 }
 
-const QUEUE_LABEL: Record<string, string> = { RANKED_SOLO_5x5: 'Clasificatoria solo/dúo', RANKED_FLEX_SR: 'Clasificatoria flexible' };
-
+/** Acceso al historial público del jugador en el Tracker. */
 function RiotProfilePanel({ player }: { player: Player }) {
-  const bridge = useBridge();
-  const { data: champs } = useChampions();
-  const [profile, setProfile] = useState<RiotProfile | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  if (!bridge) return null;
-  const load = () => {
-    setLoading(true);
-    setError(null);
-    fetchRiotProfile(player.riotId, player.region, Boolean(profile))
-      .then(setProfile)
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false));
+  const open = () => {
+    try {
+      sessionStorage.setItem('veyralol/pending-search', JSON.stringify({ riotId: player.riotId, region: player.region }));
+    } catch {
+      /* sin almacenamiento de sesión: se abre el Tracker sin búsqueda */
+    }
+    navigate('tracker');
   };
-
+  const ready = player.riotId.includes('#');
   return (
-    <Panel
-      title="Perfil oficial de Riot"
-      actions={
-        bridge.riotKey &&
-        player.riotId && (
-          <Btn small onClick={load} disabled={loading}>
-            {loading ? 'Consultando…' : profile ? 'Actualizar' : 'Consultar'}
-          </Btn>
-        )
-      }
-    >
-      {!bridge.riotKey && (
-        <p className="muted">
-          Sin clave de API configurada. En <a href="#/riot">Riot y cliente</a> se explica cómo activarla.
-        </p>
-      )}
-      {bridge.riotKey && !player.riotId && <p className="muted">Añade su Riot ID para consultar el perfil.</p>}
-      {error && <div className="notice warn">{error}</div>}
-      {profile && (
-        <div className="col gap">
-          <div className="stat-row">
-            <Stat label="Nivel" value={profile.level ?? '—'} />
-            {profile.leagues.length === 0 && <Stat label="Clasificatorias" value="Sin clasificar" />}
-            {profile.leagues.map((l) => (
-              <Stat key={l.queue} label={QUEUE_LABEL[l.queue] ?? l.queue} value={`${l.tier} ${l.rank}`} sub={`${l.lp} PL · ${l.wins}V ${l.losses}D`} />
-            ))}
-          </div>
-          {profile.mastery.length > 0 && (
-            <div>
-              <p className="field-label">Mayor maestría</p>
-              <div className="row gap wrap">
-                {profile.mastery.map((m) => (
-                  <span key={m.championKey} className="champ-pill">
-                    <ChampIcon id={champs?.byKey[m.championKey]?.id} size={22} />
-                    {champs?.byKey[m.championKey]?.name ?? m.championKey} · {Math.round(m.points / 1000)}k
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-          {profile.matches.length > 0 && (
-            <div>
-              <p className="field-label">Últimas partidas públicas</p>
-              <ul className="history">
-                {profile.matches.map((m) => (
-                  <li key={m.id} className={m.win ? 'win' : 'loss'}>
-                    <ChampIcon id={champs?.byKey[m.championKey]?.id} size={26} />
-                    <span>{m.win ? 'Victoria' : 'Derrota'}</span>
-                    <span className="muted">
-                      {m.k}/{m.d}/{m.a} · {Math.round(m.durationSec / 60)} min · {fmtDate(m.at)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <p className="field-hint">La API de Riot no incluye las partidas personalizadas privadas: esas las registra esta plataforma.</p>
-            </div>
-          )}
-        </div>
-      )}
+    <Panel title="Cuenta de League of Legends" actions={ready && <Btn small onClick={open}>Ver rango e historial</Btn>}>
+      <p className="muted">{ready ? `${player.riotId} · ${player.region}` : 'Añade su Riot ID completo (Nombre#TAG) para consultar su rango y sus partidas.'}</p>
     </Panel>
   );
 }

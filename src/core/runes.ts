@@ -87,7 +87,10 @@ export function buildRuneOptions(input: {
   };
   const push = (list: RuneOption[], option: RuneOption | null) => option && list.push(option);
 
-  for (const page of matchup?.runePages ?? (matchup?.runes ? [matchup.runes] : [])) {
+  // Contra un rival concreto manda ganar, no la costumbre; con pocas partidas la tasa se acerca al 50 %.
+  const solid = (p: { play: number; win: number }) => (p.win + 100) / (p.play + 200);
+  const duel = [...(matchup?.runePages ?? (matchup?.runes ? [matchup.runes] : []))].sort((a, b) => solid(b) - solid(a));
+  for (const page of duel) {
     if (page.play >= MIN_MATCHUP_GAMES) push(vs, make(page, `Contra ${input.opponentName ?? 'tu rival'}`));
   }
   if (build?.runes) push(general, make(build.runes, 'Más usada'));

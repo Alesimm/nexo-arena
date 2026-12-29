@@ -6,6 +6,15 @@ import { ChampSelect } from '../ui/bits';
 import { BlitzBuildBoard, tierBadge } from '../ui/BlitzBuildBoard';
 import { Btn, cx, RoleIcon, Segmented } from '../ui/kit';
 
+type SortKey = 'tier' | 'winRate' | 'pickRate' | 'banRate' | 'kda';
+const COLUMNS: [SortKey, string][] = [
+  ['winRate', 'Victorias'],
+  ['pickRate', 'Elección'],
+  ['banRate', 'Bloqueo'],
+  ['kda', 'KDA'],
+];
+const FIRST_ROWS = 35;
+
 const POS_FOR_ROLE: Record<string, string> = { TOP: 'TOP', JUNGLE: 'JUNGLE', MID: 'MIDDLE', ADC: 'BOTTOM', SUPPORT: 'UTILITY' };
 const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
 
@@ -20,6 +29,9 @@ export function BuildsPage() {
   const [tierList, setTierList] = useState<OpggTierPick[]>([]);
   const [loadingTier, setLoadingTier] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+
+  const [sort, setSort] = useState<SortKey>('tier');
+  const [showAll, setShowAll] = useState(false);
 
   const version = champs?.version ?? null;
   const mapId = queueMode === 'ARAM' ? 12 : 11;
@@ -97,6 +109,8 @@ export function BuildsPage() {
     return out.sort((a, b) => a.pick.tier - b.pick.tier || b.pick.winRate - a.pick.winRate);
   }, [tierList, champByNorm, query, roleFilter]);
 
+  const rows = useMemo(() => (sort === 'tier' ? metaRows : [...metaRows].sort((a, b) => b.pick[sort] - a.pick[sort])), [metaRows, sort]);
+
   const searchMatches = useMemo(() => {
     if (!champs) return [];
     const q = norm(query);
@@ -165,28 +179,25 @@ export function BuildsPage() {
   }
 
   const featured = metaRows.slice(0, 6);
+  const sortHead = (key: SortKey, label: string) => (
+    <button type="button" className={cx('th-sort', sort === key && 'on')} onClick={() => setSort(key)}>
+      {label}
+      <span aria-hidden="true">{sort === key ? (key === 'tier' ? '▴' : '▾') : ''}</span>
+    </button>
+  );
 
   return (
     <div className="col gap">
       <header className="page-head">
         <div>
           <h1>Builds y Meta</h1>
-          <p className="muted">Mejores campeones del parche {version}, tier list actualizada y builds detalladas con estilos y counters.</p>
+          <p className="muted">Los campeones más fuertes de clasificatoria en el parche {version}. Abre uno para ver su build, también en Flexible y ARAM.</p>
         </div>
         <div className="row gap-s center-y wrap">
           <Btn small onClick={() => void loadTier(true)} disabled={loadingTier} title="Volver a consultar el meta actual">
             {loadingTier && <span className="btn-spin" aria-hidden="true" />}
             {loadingTier ? 'Actualizando…' : 'Actualizar meta'}
           </Btn>
-          <Segmented
-            value={queueMode}
-            onChange={setQueueMode}
-            options={[
-              { value: 'Solo/Dúo', label: 'Solo/Dúo' },
-              { value: 'Flexible', label: 'Flex' },
-              { value: 'ARAM', label: 'ARAM' },
-            ]}
-          />
         </div>
       </header>
 
@@ -264,7 +275,7 @@ export function BuildsPage() {
                     <div>
                       <strong>{champ.name}</strong>
                       <small>
-                        <b className="v-win">{(pick.winRate * 100).toFixed(1)}% WR</b> · {(pick.pickRate * 100).toFixed(1)}% Pick · {pick.kda.toFixed(1)} KDA
+                        <b className="v-win">{(pick.winRate * 100).toFixed(1)}% WR</b> · {(pick.pickRate * 100).toFixed(1)}% de elección · {pick.kda.toFixed(1)} KDA
                       </small>
                     </div>
                   </div>
@@ -281,7 +292,7 @@ export function BuildsPage() {
           <small className="muted builds-meta-stamp">
             {loadingTier ? 'Actualizando estadísticas…' : `${metaRows.length} campeones`}
             {updatedAt ? ` · Actualizado ${new Date(updatedAt).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}` : ''}
-            {' · Fuentes públicas gratuitas (Data Dragon + CDragon)'}
+            {' · Clasificatoria Solo/Dúo'}
           </small>
         </div>
         {metaRows.length === 0 ? (
@@ -293,16 +304,17 @@ export function BuildsPage() {
                 <th className="num">#</th>
                 <th>Campeón</th>
                 <th>Rol</th>
-                <th>Tier</th>
-                <th className="num">Win Rate</th>
-                <th className="num">Pick Rate</th>
-                <th className="num">Ban Rate</th>
-                <th className="num">KDA</th>
+                <th aria-sort={sort === 'tier' ? 'ascending' : undefined}>{sortHead('tier', 'Nivel')}</th>
+                {COLUMNS.map(([key, label]) => (
+                  <th key={key} className="num" aria-sort={sort === key ? 'descending' : undefined}>
+                    {sortHead(key, label)}
+                  </th>
+                ))}
                 <th />
               </tr>
             </thead>
             <tbody>
-              {metaRows.slice(0, 35).map(({ pick, champ }, i) => {
+              {(showAll ? rows : rows.slice(0, FIRST_ROWS)).map(({ pick, champ }, i) => {
                 const tb = tierBadge(pick.tier);
                 const pos = pick.position ?? (roleFilter === 'ALL' ? 'MID' : roleFilter);
                 return (
@@ -338,6 +350,11 @@ export function BuildsPage() {
               })}
             </tbody>
           </table>
+        )}
+        {rows.length > FIRST_ROWS && (
+          <Btn kind="ghost" className="table-more" onClick={() => setShowAll((v) => !v)}>
+            {showAll ? 'Ver solo los primeros' : `Ver los ${rows.length} campeones`}
+          </Btn>
         )}
       </section>
     </div>

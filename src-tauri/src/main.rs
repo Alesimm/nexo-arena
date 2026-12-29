@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backup;
 mod bridge;
 mod cache;
 mod demo;
@@ -33,7 +34,6 @@ struct ApiResponse {
 }
 
 struct AppCtx {
-    user_dir: PathBuf,
     backup_file: PathBuf,
     bridge: BridgeEngine,
     overlay: Arc<Mutex<OverlayState>>,
@@ -211,22 +211,16 @@ async fn api_request(
             if b["version"].as_u64() != Some(1) || !b["players"].is_array() || !b["games"].is_array() {
                 return Ok(ApiResponse { status: 400, body: json!({ "error": "Estado inválido." }) });
             }
-            let tmp = ctx.user_dir.join("app-state.json.tmp");
             let text = serde_json::to_string(&b).unwrap_or_default();
             if text.len() > 20 * 1024 * 1024 {
                 return Ok(ApiResponse { status: 413, body: json!({ "error": "Respaldo demasiado grande (máx. 20 MB)." }) });
             }
-            if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &ctx.backup_file).is_ok() {
+            if backup::save(&ctx.backup_file, &text, backup::has_data(&b)).is_ok() {
                 return Ok(ApiResponse { status: 200, body: json!({ "ok": true }) });
             }
             return Ok(ApiResponse { status: 500, body: json!({ "error": "No se pudo escribir el respaldo en disco." }) });
         }
-        if let Ok(raw) = std::fs::read_to_string(&ctx.backup_file) {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-                return Ok(ApiResponse { status: 200, body: json!({ "ok": true, "state": parsed }) });
-            }
-        }
-        return Ok(ApiResponse { status: 200, body: json!({ "ok": true, "state": null }) });
+        return Ok(ApiResponse { status: 200, body: json!({ "ok": true, "state": backup::load(&ctx.backup_file) }) });
     }
 
     if pathname == "/desktop/updates/check" {
@@ -555,7 +549,6 @@ fn main() {
     let autostart = Arc::new(AtomicBool::new(query_autostart()));
 
     let ctx = AppCtx {
-        user_dir,
         backup_file,
         bridge,
         overlay,
@@ -745,6 +738,7 @@ fn main() {
             let ah_poll = ah.clone();
             tauri::async_runtime::spawn(async move {
                 let overlay_file = resolve_user_data_dir().join("overlay.json");
+                let overlay_tmp = overlay_file.with_extension("json.tmp");
                 let mut last_saved = String::new();
                 loop {
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
@@ -754,7 +748,7 @@ fn main() {
                     }
                     let saved = ctx.overlay.lock().unwrap().to_saved();
                     if let Ok(text) = serde_json::to_string(&saved) {
-                        if text != last_saved && std::fs::write(&overlay_file, &text).is_ok() {
+                        if text != last_saved && std::fs::write(&overlay_tmp, &text).is_ok() && std::fs::rename(&overlay_tmp, &overlay_file).is_ok() {
                             last_saved = text;
                         }
                     }

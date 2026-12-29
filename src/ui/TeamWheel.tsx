@@ -169,7 +169,7 @@ export function TeamWheelDrawer({
         <div className="row gap-s wrap center">
           {!done && !autoRunning && (
             <Btn kind="primary" small onClick={startAutoDraw}>
-              🎡 Girar todos automáticamente
+              Girar todos automáticamente
             </Btn>
           )}
           {!done && autoRunning && (

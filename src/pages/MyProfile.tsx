@@ -67,15 +67,15 @@ function matchBadges(m: LcuMatchItem): { label: string; tone: 'gold' | 'good' | 
   const kda = (m.k + m.a) / Math.max(1, m.d);
   const dpm = m.damage / mins;
   const gpm = m.gold / mins;
-  if (m.win && kda >= 5) out.push({ label: '🏆 MVP', tone: 'gold' });
-  if (m.multiKill && m.multiKill >= 5) out.push({ label: '⚡ Pentakill', tone: 'gold' });
-  else if (m.multiKill === 4) out.push({ label: '⚡ Cuádruple', tone: 'gold' });
-  else if (m.multiKill === 3) out.push({ label: '⚡ Triple', tone: 'info' });
-  if (m.firstBlood) out.push({ label: '🩸 Primera Sangre', tone: 'gold' });
-  if (dpm >= 1100) out.push({ label: '💥 Daño masivo', tone: 'good' });
-  if (gpm >= 520) out.push({ label: '💰 Rico en oro', tone: 'gold' });
-  if (m.spree && m.spree >= 6) out.push({ label: `🔥 Racha ×${m.spree}`, tone: 'good' });
-  if (m.a >= 18) out.push({ label: '🤝 Gran soporte', tone: 'info' });
+  if (m.win && kda >= 5) out.push({ label: 'MVP', tone: 'gold' });
+  if (m.multiKill && m.multiKill >= 5) out.push({ label: 'Pentakill', tone: 'gold' });
+  else if (m.multiKill === 4) out.push({ label: 'Cuádruple', tone: 'gold' });
+  else if (m.multiKill === 3) out.push({ label: 'Triple', tone: 'info' });
+  if (m.firstBlood) out.push({ label: 'Primera sangre', tone: 'gold' });
+  if (dpm >= 1100) out.push({ label: 'Mucho daño', tone: 'good' });
+  if (gpm >= 520) out.push({ label: 'Mucho oro', tone: 'gold' });
+  if (m.spree && m.spree >= 6) out.push({ label: `Racha ×${m.spree}`, tone: 'good' });
+  if (m.a >= 18) out.push({ label: 'Gran apoyo', tone: 'info' });
   return out.slice(0, 4);
 }
 
@@ -108,7 +108,7 @@ function RankRow({ title, info }: { title: string; info: RiotRankInfo | null }) 
           <>
             <WinBar wins={info.wins} games={games} />
             <small className="muted">
-              {info.wins}V – {info.losses}D{info.hotStreak ? ' · 🔥 En racha' : ''}
+              {info.wins}V – {info.losses}D{info.hotStreak ? ' · En racha' : ''}
             </small>
           </>
         ) : (

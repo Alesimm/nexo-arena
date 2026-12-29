@@ -3,9 +3,11 @@ import { startWindowDrag } from '../bridge/api';
 import { PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
 import { classifyMatchWorth, clock } from '../core/live';
 import { computeStats } from '../core/stats';
+import { selectPosition } from '../core/selectRole';
 import { detectMapId } from '../core/timers';
 import { OVERLAY_CORNERS, type OverlayCorner, type OverlaySettings } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
+import { useMetaData } from '../data/meta';
 import { focusMainWindow, pushOverlayConfig, refreshDesktopState, resetOverlayPos, setCompactMove, setHudMove, setOverlayMode, useDesktop } from '../desktop';
 import { saveSettings, useApp } from '../store/store';
 import { Avatar, playerName, WinBar } from '../ui/bits';
@@ -33,6 +35,7 @@ export function LivePage() {
   const [csTab, setCsTab] = useState<'picks' | 'lobby' | 'build'>('picks');
   const [showPrePicks, setShowPrePicks] = useState(false);
   const { data: allChamps } = useChampions();
+  const { data: meta } = useMetaData(allChamps?.version ?? null);
 
   const runScout = (players: { riotId: string; championKey?: string; puuid?: string }[]) => {
     setScouting(true);
@@ -129,9 +132,10 @@ export function LivePage() {
             champ={meChamp}
             allyChamps={allyChamps}
             enemyChamps={enemyChamps}
-            mapId={cs.benchEnabled || cs.gameMode === 'ARAM' ? 12 : 11}
+            mapId={cs.benchEnabled ? 12 : detectMapId(cs.gameMode, cs.queueName ?? bridge.lcu.queueName)}
             queueName={cs.queueName ?? bridge.lcu.queueName}
-            position={meSlot?.position}
+            position={selectPosition(cs, meta)}
+            live
             compact
           />
         )}
@@ -160,7 +164,7 @@ export function LivePage() {
           </p>
           <div className="row gap wrap center">
             <Btn kind="primary" onClick={() => setShowPrePicks((v) => !v)}>
-              {showPrePicks ? 'Ocultar recomendador de picks' : '✨ Recomendador de picks (mi cuenta y línea)'}
+              {showPrePicks ? 'Ocultar recomendaciones' : 'Recomendar campeón'}
             </Btn>
             <Btn onClick={() => setDemo(true)}>Ver una partida simulada</Btn>
             <Btn onClick={() => navigate('ajustes/overlay')}>Configurar el overlay</Btn>
@@ -191,7 +195,7 @@ export function LivePage() {
   const myTeamId = focusRow?.p.team ?? 100;
   const allyChamps = allRows.filter((r) => r.p.team === myTeamId && r.champ).map((r) => r.champ as Champ);
   const enemyChamps = allRows.filter((r) => r.p.team !== myTeamId && r.champ).map((r) => r.champ as Champ);
-  const mapId = view.live.gameMode === 'ARAM' ? 12 : 11;
+  const mapId = detectMapId(view.live.gameMode, bridge.lcu.queueName);
   const scoutInput = allRows.filter((r) => r.p.riotId).map((r) => ({ riotId: r.p.riotId, championKey: r.champ?.key }));
   const liveClass = view.demo
     ? null
@@ -263,6 +267,9 @@ export function LivePage() {
           mapId={mapId}
           queueName={bridge.lcu.queueName}
           position={focusRow.p.position}
+          live={Boolean(view.me)}
+          keystone={view.live.active?.keystone}
+          ownedIds={view.me?.p.items?.flatMap((it) => Array.from({ length: Math.max(1, it.count) }, () => it.id))}
           gameTime={view.live.gameTime}
           currentCs={focusRow.p.cs}
         />
@@ -511,7 +518,7 @@ export function OverlayPage({ mode }: { mode: string }) {
         <strong>{view ? clock(view.live.gameTime) : 'VeyraLoL'}</strong>
         <div className="segmented">
           <button type="button" className={cx(tab === 'scout' && 'on')} onClick={() => setTab('scout')}>
-            Scouting 5v5
+            Jugadores
           </button>
           <button type="button" className={cx(tab === 'match' && 'on')} onClick={() => setTab('match')}>
             Marcador
@@ -602,6 +609,9 @@ export function OverlayPage({ mode }: { mode: string }) {
               mapId={mapId}
               queueName={bridge?.lcu.queueName}
               position={focusRow.p.position}
+              live={Boolean(view?.me)}
+              keystone={view?.live.active?.keystone}
+              ownedIds={view?.me?.p.items?.flatMap((it) => Array.from({ length: Math.max(1, it.count) }, () => it.id))}
               gameTime={view?.live.gameTime}
               currentCs={focusRow.p.cs}
               compact

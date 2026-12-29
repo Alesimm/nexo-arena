@@ -34,3 +34,42 @@ export function compositionFit(champ: Champ, enemies: Champ[]): { points: number
   if (soft >= 3 && champ.tags.includes('Assassin')) return { points: 4, reason: 'Castiga a sus campeones frágiles' };
   return null;
 }
+
+export interface BanEntry {
+  champ: Champ;
+  tier: number;
+  winRate: number;
+  pickRate: number;
+}
+
+export interface BanSuggestion {
+  champ: Champ;
+  score: number;
+  reason: string;
+}
+
+/**
+ * A quién bloquear en tu línea: lo que más gana y más te vas a cruzar en el parche y, si se conoce
+ * tu campeón principal (`main`), quién le gana de verdad. `mainCounters` trae el win rate de `main`.
+ */
+export function recommendBans(
+  entries: BanEntry[],
+  opts: { exclude: ReadonlySet<string>; main?: Champ | null; mainCounters?: CounterMap | null; limit?: number },
+): BanSuggestion[] {
+  return entries
+    .filter((e) => !opts.exclude.has(e.champ.key) && e.champ.key !== opts.main?.key)
+    .map((e) => {
+      const pick = Math.min(0.2, e.pickRate);
+      let score = (e.winRate - 0.5) * 200 + pick * 40 + Math.max(0, 3 - e.tier) * 1.5;
+      let reason = `${(e.winRate * 100).toFixed(1)}% victorias · ${Math.round(e.pickRate * 100)}% elección`;
+      // `counterEdge` devuelve la ventaja del otro campeón frente a `main`, justo lo que interesa evitar.
+      const edge = opts.main ? counterEdge(opts.mainCounters, e.champ.key) : null;
+      if (edge) {
+        score += edge.edge * 300;
+        if (edge.edge >= 0.01) reason = `Gana a ${opts.main!.name} el ${(edge.winRate * 100).toFixed(1)}%`;
+      }
+      return { champ: e.champ, score, reason };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, opts.limit ?? 3);
+}

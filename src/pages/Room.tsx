@@ -5,6 +5,7 @@ import {
   broadcastRoomSnapshot,
   createRoom,
   joinRoom,
+  keepRoomData,
   leaveRoom,
   requestRoomSync,
   retryRoomConnection,
@@ -13,7 +14,7 @@ import {
   useRoom,
 } from '../net/p2pRoom';
 import { useApp } from '../store/store';
-import { Btn, cx, Field, Panel, Switch } from '../ui/kit';
+import { askConfirm, Btn, cx, Field, Panel, Switch } from '../ui/kit';
 
 function defaultName(groupName: string): string {
   const saved = loadLastProfile();
@@ -25,7 +26,7 @@ const WHEEL_KIND_LABEL: Record<string, string> = {
   team: 'Equipos',
   role: 'Roles',
   champion: 'Campeón',
-  dice: 'Dado primer pick',
+  dice: 'Dado de primera elección',
   custom: 'Ruleta personalizada',
 };
 
@@ -78,7 +79,7 @@ export function RoomPage() {
           </Panel>
 
           <Panel title="Unirse a una sala">
-            <p className="muted">Pega el código que te compartió el anfitrión para recibir la plantilla, torneos y sorteos en tiempo real.</p>
+            <p className="muted">Pega el código que te compartió el anfitrión para recibir su plantilla, torneos y sorteos en tiempo real. Tus datos se apartan y vuelven al salir.</p>
             <Field label="Tu nombre visible en la sala">
               <input value={name} onChange={(e) => setName(e.target.value)} maxLength={28} placeholder="Ej. Invitado" />
             </Field>
@@ -133,6 +134,23 @@ export function RoomPage() {
       {room.error && <div className="notice warn">{room.error}</div>}
       {room.notice && !room.error && <div className="notice ok">{room.notice}</div>}
 
+      {!isHost && room.ownDataSaved && (
+        <div className="notice">
+          <span>Estás viendo los datos de {room.hostName ?? 'la sala'}. Los tuyos están guardados y vuelven al salir.</span>
+          <Btn
+            small
+            onClick={() =>
+              void askConfirm('Se sustituirán tus jugadores, tu partida en preparación y tus torneos por los de la sala.', {
+                title: 'Quedarte con los datos de la sala',
+                confirmLabel: 'Quedármelos y salir',
+              }).then((ok) => ok && keepRoomData())
+            }
+          >
+            Quedarme con estos datos
+          </Btn>
+        </div>
+      )}
+
       <section className="room-code-bar">
         <div className="col gap-s">
           <small className="muted">Código para compartir</small>
@@ -143,7 +161,7 @@ export function RoomPage() {
             {copied ? 'Copiado ✓' : 'Copiar código'}
           </Btn>
           {isHost ? (
-            <Btn small kind="primary" disabled={room.status !== 'connected'} onClick={broadcastRoomSnapshot}>
+            <Btn small kind="primary" disabled={room.status !== 'connected'} onClick={() => broadcastRoomSnapshot()}>
               Enviar estado actual ahora
             </Btn>
           ) : (
@@ -234,7 +252,7 @@ export function RoomPage() {
             </small>
           </div>
         ) : (
-          <p className="muted">Gira cualquier ruleta o el dado de primer pick en la sección Ruletas para verlo aparecer aquí en los equipos de todos.</p>
+          <p className="muted">Gira cualquier ruleta o el dado de primera elección en la sección Ruletas para verlo aparecer aquí en los equipos de todos.</p>
         )}
       </Panel>
     </div>

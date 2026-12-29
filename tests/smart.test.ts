@@ -96,6 +96,18 @@ describe('picks y runas', () => {
     expect(run(60)).toEqual([8112, 8010]);
     expect(run(5)).toEqual([8112]);
   });
+
+  it('contra un rival antepone la página que más gana, no la más jugada', () => {
+    const page = (keystone: number, play: number, wr: number) => ({ primaryStyleId: 8000, primaryIds: [keystone, 1, 2, 3], secondaryStyleId: 8400, secondaryIds: [4, 5], play, win: play * wr });
+    const order = buildRuneOptions({
+      matchup: { runes: null, runePages: [page(8010, 452, 0.427), page(8230, 161, 0.534), page(8437, 45, 0.6)] } as never,
+      build: null,
+      meta: null,
+      champKey: '1',
+      mapId: 11,
+    }).map((o) => o.primaryIds[0]);
+    expect(order).toEqual([8437, 8230, 8010]);
+  });
 });
 
 describe('perfil con LoL cerrado y migración del HUD', () => {

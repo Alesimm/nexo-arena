@@ -9,6 +9,7 @@ import { computeStats } from '../core/stats';
 import type { Player } from '../core/types';
 import { champFromLive, img, useChampions, type Champ } from '../data/ddragon';
 import { useMetaData } from '../data/meta';
+import { inferTeamPositions } from '../core/roles';
 import { useApp } from '../store/store';
 import { playerName } from './bits';
 import { cx, pct, RoleIcon } from './kit';
@@ -53,11 +54,27 @@ export function useLive(): { bridge: BridgeState | null; view: LiveView | null }
   const bridge = useBridge();
   const app = useApp();
   const { data: champs } = useChampions();
+  const { data: meta } = useMetaData(champs?.version ?? null);
   const stats = useMemo(() => computeStats(app.games, app.players), [app.games, app.players]);
   const live = bridge?.live ?? null;
+  const queueName = bridge?.lcu.queueName;
   const view = useMemo<LiveView | null>(() => {
     if (!live || !bridge) return null;
-    const rows: (LiveRow & { team: number; position?: string | null; itemGold?: number })[] = live.players.map((p) => {
+    // En personalizadas y práctica el juego no dice las posiciones: se deducen para no tratar a un jungla como si fuera medio.
+    const isRift = detectMapId(live.gameMode, queueName) === 11 && String(live.gameMode ?? '').toUpperCase() !== 'CHERRY';
+    const positions = new Map<LivePlayer, string | null>();
+    for (const side of isRift ? [100, 200] : []) {
+      const team = live.players.filter((p) => (p.team === 200 ? 200 : 100) === side);
+      const clues = team.map((p) => ({
+        position: p.position,
+        spells: p.spells,
+        itemIds: p.items?.map((it) => it.id),
+        championKey: champs ? champFromLive(champs, p.rawChampion, p.championName)?.key : undefined,
+      }));
+      inferTeamPositions(clues, meta?.recsByChampKey).forEach((pos, i) => positions.set(team[i], pos));
+    }
+    const rows: (LiveRow & { team: number; position?: string | null; itemGold?: number })[] = live.players.map((raw) => {
+      const p: LivePlayer = { ...raw, position: positions.get(raw) ?? raw.position };
       const player = matchPlayer(p, app.players);
       const champ = champs ? champFromLive(champs, p.rawChampion, p.championName) : undefined;
       const pStats = player ? stats.get(player.id) : undefined;
@@ -97,7 +114,7 @@ export function useLive(): { bridge: BridgeState | null; view: LiveView | null }
       chance: enough(allyRatings, myTeam) && enough(enemyRatings, enemyTeam) ? winChance(allyRatings, enemyRatings) : null,
       matched: allyRatings.length + enemyRatings.length,
     };
-  }, [live, bridge, app.players, champs, stats]);
+  }, [live, bridge, queueName, app.players, champs, stats, meta]);
   return { bridge, view };
 }
 

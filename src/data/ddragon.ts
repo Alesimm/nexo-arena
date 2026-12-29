@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { getState } from '../store/store';
 
 /**
@@ -86,33 +86,49 @@ export interface ChampState {
 }
 
 let shared: ChampState = { data: null, error: null };
+const champSubs = new Set<() => void>();
+let loadingChamps = false;
+let retryMs = 3_000;
 
-// La app vive días en la bandeja: cada 3 h se olvida la caché para recoger un parche nuevo.
+/** Carga compartida: conserva lo que ya hay si falla la red y reintenta sola hasta conseguirlo. */
+function refreshChampions(): void {
+  if (loadingChamps) return;
+  loadingChamps = true;
+  loadChampions()
+    .then((data) => {
+      shared = { data, error: null };
+      retryMs = 3_000;
+    })
+    .catch((e: Error) => {
+      shared = { data: shared.data, error: e.message };
+      window.setTimeout(refreshChampions, retryMs);
+      retryMs = Math.min(retryMs * 2, 60_000);
+    })
+    .finally(() => {
+      loadingChamps = false;
+      champSubs.forEach((l) => l());
+    });
+}
+
+// La app vive días en la bandeja: cada 3 h se vuelve a consultar para recoger un parche nuevo.
 if (typeof window !== 'undefined') {
   window.setInterval(() => {
     cache.clear();
-    shared = { data: null, error: null };
+    if (champSubs.size) refreshChampions();
+    else shared = { data: null, error: null };
   }, 3 * 3_600_000);
 }
 
+const subscribeChamps = (l: () => void) => {
+  champSubs.add(l);
+  if (!shared.data) refreshChampions();
+  return () => {
+    champSubs.delete(l);
+  };
+};
+
 export function useChampions(): ChampState {
-  const [st, setSt] = useState<ChampState>(shared);
-  useEffect(() => {
-    if (shared.data) return;
-    let alive = true;
-    loadChampions()
-      .then((data) => {
-        shared = { data, error: null };
-        if (alive) setSt(shared);
-      })
-      .catch((e: Error) => {
-        if (alive) setSt({ data: null, error: e.message });
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return st;
+  return useSyncExternalStore(subscribeChamps, () => shared);
 }
 
 const abilitiesCache = new Map<string, Promise<Record<string, ChampAbility[]>>>();

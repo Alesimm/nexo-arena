@@ -516,6 +516,7 @@ pub fn parse_active_player(a: &Value) -> Option<Value> {
         "gold": num_f64(&a["currentGold"]),
         "level": num_u64(&a["level"]),
         "abilities": ab.map(|_| json!({ "Q": lv("Q"), "W": lv("W"), "E": lv("E"), "R": lv("R") })),
+        "keystone": num_u64(&a["fullRunes"]["keystone"]["id"]),
     }))
 }
 
@@ -875,7 +876,10 @@ pub fn parse_opgg_analysis(text: &str) -> Option<Value> {
     }
 
     static RUNE_RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let rune_rx = RUNE_RX.get_or_init(|| Regex::new(r#"Runes\(\d+,(\d+),"[^"]*",\[([0-9,\s]+)\],\[[^\]]*\],(\d+),"[^"]*",\[([0-9,\s]+)\],\[[^\]]*\],\[([0-9,\s]*)\],\[[^\]]*\],(\d+),(\d+)"#).unwrap());
+    // La fuente manda la página con o sin identificador y nombres según la versión: se aceptan ambas formas.
+    let rune_rx = RUNE_RX.get_or_init(|| {
+        Regex::new(r#"Runes\((?:\d+,)??(\d+),(?:"[^"]*",)?\[([0-9,\s]+)\],(?:\["[^\]]*\],)?(\d+),(?:"[^"]*",)?\[([0-9,\s]+)\],(?:\["[^\]]*\],)?\[([0-9,\s]*)\],(?:\["[^\]]*\],)?(\d+),(\d+)"#).unwrap()
+    });
     let runes = rune_rx.captures(body).map(|c| {
         json!({
             "primaryStyleId": c[1].parse::<u64>().unwrap_or(0),
@@ -2056,6 +2060,21 @@ mod tests {
         ];
         let matched = match_on_screen_augments(&lines, &augs).expect("ocr match");
         assert_eq!(matched["cards"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn parses_runes_with_and_without_names() {
+        let short = r#"LolGetChampionAnalysis("LEE_SIN","JUNGLE",Data(Runes(8000,[8010,9111,9104,8014],8300,[8304,8347],[5005,5008,5001],94517,46442,0.58)))"#;
+        let long = r#"LolGetChampionAnalysis("X","MID",Data(Runes(1,8000,"Precision",[8010,9111,9104,8014],["Conqueror","a","b","c"],8300,"Inspiration",[8304,8347],["d","e"],[5005,5008,5001],["f","g","h"],94517,46442,0.58)))"#;
+        for text in [short, long] {
+            let r = parse_opgg_analysis(text).expect("análisis")["runes"].clone();
+            assert_eq!(r["primaryStyleId"], json!(8000), "{text}");
+            assert_eq!(r["primaryIds"], json!([8010, 9111, 9104, 8014]));
+            assert_eq!(r["secondaryStyleId"], json!(8300));
+            assert_eq!(r["secondaryIds"], json!([8304, 8347]));
+            assert_eq!(r["statModIds"], json!([5005, 5008, 5001]));
+            assert_eq!(r["play"], json!(94517));
+        }
     }
 
     #[test]

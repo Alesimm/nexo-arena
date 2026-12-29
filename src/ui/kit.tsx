@@ -122,7 +122,7 @@ export function Empty({ title, children, action }: { title: string; children?: R
     <div className="empty">
       <span className="empty-mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-          <path d="M12 5v14M5 12h14" />
+          <path d="M4 13h4l1.5 3h5L16 13h4M4 13l2.5-7h11L20 13v5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18z" strokeLinejoin="round" />
         </svg>
       </span>
       <h3>{title}</h3>

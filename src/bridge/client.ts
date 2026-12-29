@@ -52,6 +52,8 @@ export interface LiveGame {
     gold: number | null;
     level: number | null;
     abilities?: { Q: number; W: number; E: number; R: number } | null;
+    /** Piedra angular que llevas en esta partida. */
+    keystone?: number | null;
   } | null;
   players: LivePlayer[];
   teams: { blue: TeamTotals; red: TeamTotals };
@@ -127,7 +129,6 @@ export interface BridgeDiagnostics {
   lcuLastOkAt: number | null;
   liveLastOkAt: number | null;
   lastError: string | null;
-  riotCacheSize: number;
 }
 
 export interface BridgeState {
@@ -136,7 +137,6 @@ export interface BridgeState {
   champSelect: ChampSelectState | null;
   live: LiveGame | null;
   result: DetResult | null;
-  riotKey: boolean;
   /** La partida en vivo es la simulación de prueba, no una real. */
   demo: boolean;
   diagnostics?: BridgeDiagnostics;
@@ -254,23 +254,6 @@ export function applyDetection(
   })) as [GameSide, GameSide];
   const winner = votes[0] === votes[1] ? null : votes[0] > votes[1] ? 0 : 1;
   return { sides: filled, winner, matched, unmatched };
-}
-
-export interface RiotProfile {
-  riotId: string;
-  level: number | null;
-  profileIconId: number | null;
-  leagues: { queue: string; tier: string; rank: string; lp: number; wins: number; losses: number }[];
-  mastery: { championKey: string; level: number; points: number }[];
-  matches: { id: string; queueId: number; mode: string; at: number; durationSec: number; championKey: string; win: boolean; k: number; d: number; a: number }[];
-}
-
-export async function fetchRiotProfile(riotId: string, region: string, refresh = false): Promise<RiotProfile> {
-  const q = `riotId=${encodeURIComponent(riotId)}&region=${encodeURIComponent(region)}${refresh ? '&refresh=1' : ''}`;
-  const res = await apiFetch(`/bridge/riot/profile?${q}`);
-  const body = (await res.json().catch(() => null)) as (RiotProfile & { error?: string }) | null;
-  if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo consultar el perfil.');
-  return body;
 }
 
 export interface RiotRankInfo {
@@ -580,7 +563,6 @@ export interface BackendCacheStats {
   diskBytes: number;
   memBuilds: number;
   memScouts: number;
-  memProfiles: number;
 }
 
 export function getClientCacheStats(): ClientCacheStats {
@@ -866,14 +848,6 @@ export async function scoutRiotAccounts(
   const body = (await res.json().catch(() => null)) as { results?: Record<string, RiotAccountScout>; partial?: boolean; warning?: string; source?: string; error?: string } | null;
   if (!res.ok || !body?.results) throw new Error(body?.error ?? 'No se pudieron consultar las cuentas.');
   return { results: body.results, partial: body.partial, warning: body.warning, source: body.source };
-}
-
-/** Guarda (o borra, con cadena vacía) la clave de API en este equipo. */
-export async function saveRiotKey(key: string): Promise<void> {
-  const res = await apiFetch('/bridge/riot/key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
-  const body = (await res.json().catch(() => null)) as { error?: string } | null;
-  if (!res.ok) throw new Error(body?.error ?? 'No se pudo guardar la clave.');
-  void poll();
 }
 
 /** Activa o detiene la partida simulada (para probar el panel en vivo y el overlay). */

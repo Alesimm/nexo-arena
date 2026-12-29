@@ -139,6 +139,11 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
   const { overlay, autoOpenLive, closeToTray, autoCheckUpdates, uiScale } = app.settings;
   const appMode = app.settings.appMode ?? 'companion';
   const navItems = appMode === 'arena' ? ARENA_NAV : COMPANION_NAV;
+  const navRef = useRef<HTMLElement>(null);
+  // Con la ventana estrecha el menú se desplaza: la sección abierta siempre queda a la vista.
+  useEffect(() => {
+    navRef.current?.querySelector('a.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [current, appMode]);
   const [zoomToast, setZoomToast] = useState<number | null>(null);
   const zoomTimer = useRef<number | undefined>(undefined);
 
@@ -287,7 +292,8 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
           <ClientStatus />
         </div>
         <nav
-          className="topnav"
+          ref={navRef}
+          className={cx('topnav', navItems.length > 6 && 'dense')}
           aria-label="Secciones"
           onWheel={(e) => {
             if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) {

@@ -5,7 +5,7 @@ import { csPerMin, fmtGold, killShare, LANE_ROLE } from '../core/live';
 import { ROLE_LABEL } from '../core/types';
 import { img, type Champ } from '../data/ddragon';
 import { playerName } from './bits';
-import { cx, RoleIcon } from './kit';
+import { cx, plural, RoleIcon } from './kit';
 import type { LiveRow, LiveView } from './live';
 
 const TIER_ES: Record<string, string> = {
@@ -49,13 +49,13 @@ function buildPorofessorTags(row: LiveRow, scout: RiotAccountScout | undefined, 
     tags.push({ label: 'En racha', tone: 'good', title: 'Viene con racha activa de victorias en clasificatoria' });
   }
   if ((cs && cs.avgCs >= 195) || (liveRate != null && liveRate >= 7.2)) {
-    tags.push({ label: 'Buen farm', tone: 'good', title: liveRate != null ? `${liveRate.toFixed(1)} CS/min en partida` : `${cs?.avgCs} CS promedio` });
+    tags.push({ label: 'Buen farmeo', tone: 'good', title: liveRate != null ? `${liveRate.toFixed(1)} CS/min en partida` : `${cs?.avgCs} CS promedio` });
   }
   if (cs && cs.play >= 5 && (cs.avgK + cs.avgA) / Math.max(1, cs.avgD) >= 3.5) {
     tags.push({ label: 'Gran KDA', tone: 'good', title: `Promedio ${cs.avgK}/${cs.avgD}/${cs.avgA}` });
   }
   if (kp != null && kp >= 0.65 && teamKills >= 5) {
-    tags.push({ label: `KP ${Math.round(kp * 100)}%`, tone: 'good', title: 'Alta participación en los asesinatos del equipo' });
+    tags.push({ label: `Participa ${Math.round(kp * 100)}%`, tone: 'good', title: 'Alta participación en los asesinatos del equipo' });
   }
   if ((row.p.k ?? 0) >= 5 && (row.p.d ?? 0) <= 2) {
     tags.push({ label: 'Carry', tone: 'good', title: `Dominando con ${row.p.k}/${row.p.d}/${row.p.a}` });
@@ -344,7 +344,7 @@ export function PorofessorCards({
           </div>
           <div className="row gap center-y">
             <span className="muted" style={{ fontSize: 11.5 }}>
-              {totals.kills} kills · {totals.towers} torres · {totals.dragons.length} drag.
+              {plural(totals.kills, 'asesinato')} · {plural(totals.towers, 'torre')} · {plural(totals.dragons.length, 'dragón', 'dragones')}
             </span>
             <span className="pf-dmg-chip" title="Balance aproximado de daño físico vs mágico">
               <b className="ad">AD {dmg.ad}%</b>

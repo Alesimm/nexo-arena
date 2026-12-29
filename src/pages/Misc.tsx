@@ -27,7 +27,7 @@ const TIER_ES: Record<string, string> = {
 const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
 
 const COMPANION_ACTIONS: { path: string; title: string; text: string; icon: string }[] = [
-  { path: 'vivo', title: 'En vivo', text: 'Selección, scouting 5v5 y HUD', icon: 'M3 12h4l3-8 4 16 3-8h4' },
+  { path: 'vivo', title: 'En vivo', text: 'Selección, jugadores y HUD', icon: 'M3 12h4l3-8 4 16 3-8h4' },
   { path: 'tracker', title: 'Tracker', text: 'Jugadores, historial y multibúsqueda', icon: 'M4 17l5-5 4 4 7-8M20 8h-5M20 8v5' },
   { path: 'builds', title: 'Builds y meta', text: 'Tier list, runas y duelos', icon: 'M12 2l3 7h7l-5.5 4.2 2 7-6.5-4.4-6.5 4.4 2-7L2 9h7z' },
   { path: 'perfil', title: 'Mi perfil', text: 'Rango, maestrías e historial real', icon: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 9c0-3.5 3.1-6 7-6s7 2.5 7 6' },
@@ -281,7 +281,7 @@ function CompanionHome() {
               <span className={cx('scout-tag', overlay.enabled ? 'good' : 'info')}>{overlay.enabled ? 'Activo' : 'Apagado'}</span>
             </div>
             <small className="muted">
-              Marcador flotante, scouting 5v5, brillo Q/W/E/R, timers de minimapa y calificación de aumentos ARAM Caos.
+              Jugadores, habilidad que toca subir, tiempos del minimapa, próxima compra y calificación de aumentos.
             </small>
             <div className="row gap-s wrap">
               <Btn
@@ -336,7 +336,7 @@ function CompanionHome() {
                     <div>
                       <strong>{champ.name}</strong>
                       <small>
-                        <b className="v-win">{(pick.winRate * 100).toFixed(1)}% WR</b> · {(pick.pickRate * 100).toFixed(1)}% Pick · {pick.kda.toFixed(1)} KDA
+                        <b className="v-win">{(pick.winRate * 100).toFixed(1)}% WR</b> · {(pick.pickRate * 100).toFixed(1)}% de elección · {pick.kda.toFixed(1)} KDA
                       </small>
                     </div>
                   </div>

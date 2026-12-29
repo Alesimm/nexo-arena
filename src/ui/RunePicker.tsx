@@ -62,18 +62,20 @@ export function RunePicker({
                   {o.source}
                   {sub ? ` · ${sub.name}` : ''}
                 </small>
-                <small className="rune-option-state">
-                  {busyId === o.id
-                    ? 'Importando…'
-                    : importedId === o.id
-                      ? '✓ En tu cliente'
-                      : o.winRate != null && o.games
-                        ? `${(o.winRate * 100).toFixed(1)}% · ${o.games.toLocaleString('es')} partidas`
-                        : canImport
-                          ? 'Clic para importar'
-                          : 'Ver página'}
-                </small>
               </span>
+              <small className="rune-option-state">
+                {busyId === o.id
+                  ? 'Importando…'
+                  : importedId === o.id
+                    ? '✓ En tu cliente'
+                    : o.winRate != null && o.games
+                      ? <>
+                          <b>{(o.winRate * 100).toFixed(1)}%</b> {o.games.toLocaleString('es')} part.
+                        </>
+                      : canImport
+                        ? 'Importar'
+                        : 'Ver página'}
+              </small>
             </button>
           );
         })}

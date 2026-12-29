@@ -86,7 +86,8 @@ export function fmtTimer(sec: number): string {
 
 function makeSpawnTimer(id: string, label: string, gameTime: number, spawnAt: number, detail: string): MapTimerItem {
   const remainingSec = Math.max(0, spawnAt - gameTime);
-  const progress = Math.max(0, Math.min(1, gameTime / Math.max(1, spawnAt)));
+  // Cinco minutos es lo que tarda en volver un objetivo: el anillo se llena durante ese tramo.
+  const progress = Math.max(0, Math.min(1, 1 - remainingSec / Math.max(1, Math.min(spawnAt, 300))));
   const status = remainingSec <= 0 ? 'ready' : remainingSec <= 45 ? 'soon' : 'upcoming';
   return { id, label, remainingSec, progress, status, detail };
 }
@@ -174,7 +175,7 @@ const INHIB_COORDS: Record<'100' | '200', Record<'TOP' | 'MID' | 'BOT', { x: num
     BOT: { x: 0.24, y: 0.91 },
   },
   '200': {
-    TOP: { x: 0.76, y: 0.09 },
+    TOP: { x: 0.76, y: 0.08 },
     MID: { x: 0.78, y: 0.22 },
     BOT: { x: 0.92, y: 0.24 },
   },
@@ -237,7 +238,7 @@ export function computeBackAdvice(input: {
     const waveTip = cannon != null && cannon <= 25 ? `Sale oleada de cañón en ${cannon} s: empújala y vuelve.` : 'Buen pico de poder (componente clave + botas).';
     return {
       tone: 'good',
-      headline: `Buen back · ${g} oro`,
+      headline: `Buen momento para volver · ${g} oro`,
       detail: waveTip,
       targetGold: Math.max(targetGold, 2800),
       cannonInSec: cannon,
@@ -293,7 +294,15 @@ export interface AbilityLevels {
   R: number;
 }
 
-const FREE_R_CHAMPS = new Set(['jayce', 'nidalee', 'elise', 'karma', 'aphelios', 'udyr']);
+/** Campeones cuyos rangos no siguen el esquema 5/5/5/3 (según Data Dragon). `freeR`: la R viene dada al nivel 1. */
+const SKILL_RULES: Record<string, { basicMax: number; rMax: number; freeR: boolean; ultR: boolean }> = {
+  karma: { basicMax: 5, rMax: 4, freeR: true, ultR: true },
+  elise: { basicMax: 5, rMax: 4, freeR: true, ultR: true },
+  nidalee: { basicMax: 5, rMax: 4, freeR: true, ultR: true },
+  jayce: { basicMax: 6, rMax: 1, freeR: true, ultR: false },
+  udyr: { basicMax: 6, rMax: 6, freeR: false, ultR: false },
+};
+const STANDARD_RULES = { basicMax: 5, rMax: 3, freeR: false, ultR: true };
 
 /**
  * Determina exactamente qué tecla (Q/W/E/R) conviene subir en el nivel actual.
@@ -308,35 +317,47 @@ export function computeNextSkillKey(
   champId?: string | null,
 ): NextSkillRecommendation | null {
   const lv = Math.max(1, Math.min(18, Math.floor(level ?? 1)));
+  const id = champId?.toLowerCase() ?? '';
+  // Aphelios no sube habilidades sino estadísticas: marcarle una tecla solo confundiría.
+  if (id === 'aphelios') return null;
+  const rules = SKILL_RULES[id] ?? STANDARD_RULES;
 
   if (abilities) {
     let spent = (abilities.Q || 0) + (abilities.W || 0) + (abilities.E || 0) + (abilities.R || 0);
-    if (champId && FREE_R_CHAMPS.has(champId.toLowerCase()) && abilities.R >= 1) {
+    const freeR = rules.freeR && abilities.R >= 1 ? 1 : 0;
+    if (freeR) {
       spent = Math.max(0, spent - 1);
     }
     const unspent = lv - spent;
     if (unspent <= 0) {
       return null;
     }
-    const isMaxed = (k: SkillKey) => (k === 'R' ? abilities.R >= 3 : abilities[k] >= 5);
-    const expectedR = lv >= 16 ? 3 : lv >= 11 ? 2 : lv >= 6 ? 1 : 0;
+    const isMaxed = (k: SkillKey) => (k === 'R' ? abilities.R >= rules.rMax : abilities[k] >= rules.basicMax);
+    const expectedR = rules.ultR ? freeR + (lv >= 16 ? 3 : lv >= 11 ? 2 : lv >= 6 ? 1 : 0) : 0;
     if (abilities.R < expectedR && !isMaxed('R')) {
       return { key: 'R', urgentR: true, reason: `Definitiva · Niv. ${lv}` };
     }
-    const idx = Math.max(0, Math.min(17, spent));
-    const fromOrder = order?.[idx]?.toUpperCase();
-    if ((fromOrder === 'Q' || fromOrder === 'W' || fromOrder === 'E' || fromOrder === 'R') && !isMaxed(fromOrder)) {
-      return { key: fromOrder, urgentR: fromOrder === 'R', reason: `Niv. ${lv}` };
+    // El juego no deja subir una básica por encima de la mitad del nivel (rango 2 al 3, rango 3 al 5…).
+    const canLevel = (k: SkillKey) => !isMaxed(k) && (k === 'R' && rules.ultR ? abilities.R < expectedR : abilities[k] < Math.ceil(lv / 2));
+    // Se compara el orden de la build con lo que ya has subido: si te desviaste, propone lo primero que falta.
+    const seen: AbilityLevels = { Q: 0, W: 0, E: 0, R: freeR };
+    for (const step of order ?? []) {
+      const k = step.toUpperCase();
+      if (k !== 'Q' && k !== 'W' && k !== 'E' && k !== 'R') continue;
+      seen[k] += 1;
+      if (seen[k] > abilities[k] && canLevel(k)) {
+        return { key: k, urgentR: k === 'R', reason: `Niv. ${lv}` };
+      }
     }
     for (const k of priority) {
-      if (!isMaxed(k)) {
+      if (canLevel(k)) {
         return { key: k, urgentR: false, reason: `Niv. ${lv}` };
       }
     }
     return null;
   }
 
-  if (lv === 6 || lv === 11 || lv === 16) {
+  if (rules.ultR && (lv === 6 || lv === 11 || lv === 16)) {
     return { key: 'R', urgentR: true, reason: `Definitiva · Niv. ${lv}` };
   }
   const fromOrder = order?.[lv - 1]?.toUpperCase();

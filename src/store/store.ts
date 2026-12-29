@@ -1,12 +1,11 @@
 import { useSyncExternalStore } from 'react';
 import { isTauri } from '../bridge/api';
+import { emptyState, hasUserData, parseAppState } from '../core/appState';
 import { createBracket, sanitizeMatches } from '../core/bracket';
 import { uid } from '../core/rng';
 import { gameRatingDelta } from '../core/stats';
 import { loadDesktopBackup, saveDesktopBackup } from '../desktop';
 import {
-  defaultSettings,
-  mergeSettings,
   skillToRating,
   type AppState,
   type CustomWheel,
@@ -22,36 +21,37 @@ import {
 
 const KEY = 'nexo-arena/v1';
 
-const initial = (): AppState => ({
-  version: 1,
-  players: [],
-  games: [],
-  tournaments: [],
-  pending: null,
-  quizPacks: [],
-  wheels: [],
-  settings: defaultSettings(),
-});
+const initial = emptyState;
 
-function load(): AppState {
+/** Lee los datos guardados. `null` significa que no hay nada o que está dañado y conviene mirar el respaldo. */
+function read(): AppState | null {
+  const raw = localStorage.getItem(KEY);
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return initial();
-    const parsed = JSON.parse(raw) as AppState;
-    return { ...initial(), ...parsed, settings: mergeSettings(parsed.settings) };
+    const parsed = parseAppState(JSON.parse(raw));
+    if (parsed) return parsed;
   } catch {
-    return initial();
+    /* JSON dañado: se trata igual que un estado irreconocible */
   }
+  try {
+    localStorage.setItem(`${KEY}/danado`, raw);
+  } catch {
+    /* sin cuota */
+  }
+  return null;
 }
 
-let state: AppState = typeof localStorage === 'undefined' ? initial() : load();
+const saved = typeof localStorage === 'undefined' ? null : read();
+let state: AppState = saved ?? initial();
 const listeners = new Set<() => void>();
 let backupTimer: number | undefined;
+// Mientras se recupera el respaldo no se escribe nada en disco: pisaría justo lo que se quiere recuperar.
+let recovering = typeof window !== 'undefined' && isTauri() && !saved;
 
-function scheduleBackup(next: AppState): void {
-  if (typeof window === 'undefined' || !isTauri()) return;
+function scheduleBackup(): void {
+  if (typeof window === 'undefined' || !isTauri() || recovering) return;
   window.clearTimeout(backupTimer);
-  backupTimer = window.setTimeout(() => void saveDesktopBackup(next), 400);
+  backupTimer = window.setTimeout(() => void saveDesktopBackup(state), 400);
 }
 
 export const getState = () => state;
@@ -63,7 +63,7 @@ export function setState(fn: (s: AppState) => AppState): void {
   } catch {
     // Sin almacenamiento disponible: la sesión sigue funcionando en memoria.
   }
-  scheduleBackup(state);
+  scheduleBackup();
   listeners.forEach((l) => l());
 }
 
@@ -71,32 +71,29 @@ export function setState(fn: (s: AppState) => AppState): void {
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
     if (e.key !== KEY) return;
-    state = load();
+    state = read() ?? state;
     listeners.forEach((l) => l());
   });
-  // Si localStorage está vacío en la app de escritorio, intenta recuperar el respaldo en disco.
-  if (isTauri() && !localStorage.getItem(KEY)) {
-    void loadDesktopBackup().then((backup) => {
-      if (!backup || localStorage.getItem(KEY)) return;
-      if (!backup.players.length && !backup.games.length && !backup.tournaments.length) return;
-      state = { ...initial(), ...backup, settings: mergeSettings(backup.settings) };
-      try {
-        localStorage.setItem(KEY, JSON.stringify(state));
-      } catch {
-        /* sin cuota */
-      }
-      listeners.forEach((l) => l());
+  // Si no hay datos locales utilizables en la app de escritorio, recupera el respaldo en disco.
+  if (recovering) {
+    void loadDesktopBackup().then((raw) => {
+      recovering = false;
+      const backup = parseAppState(raw);
+      if (backup && hasUserData(backup) && !hasUserData(state)) setState(() => backup);
+      else scheduleBackup();
     });
   }
 }
 
-const subscribe = (l: () => void) => {
+export const subscribeState = (l: () => void) => {
   listeners.add(l);
-  return () => listeners.delete(l);
+  return () => {
+    listeners.delete(l);
+  };
 };
 
 export function useApp(): AppState {
-  return useSyncExternalStore(subscribe, getState);
+  return useSyncExternalStore(subscribeState, getState);
 }
 
 // ───────────────────────── Jugadores ─────────────────────────
@@ -366,11 +363,15 @@ export function exportData(): string {
 }
 
 export function importData(json: string): void {
-  const parsed = JSON.parse(json) as AppState;
-  if (parsed.version !== 1 || !Array.isArray(parsed.players) || !Array.isArray(parsed.games)) {
-    throw new Error('El archivo no es una copia de seguridad válida de VeyraLoL.');
+  let parsed: AppState | null = null;
+  try {
+    parsed = parseAppState(JSON.parse(json));
+  } catch {
+    /* no es JSON: se avisa igual que con cualquier archivo ajeno */
   }
-  setState(() => ({ ...initial(), ...parsed, settings: mergeSettings(parsed.settings) }));
+  if (!parsed) throw new Error('El archivo no es una copia de seguridad válida de VeyraLoL.');
+  const next = parsed;
+  setState(() => next);
 }
 
 export function resetAll(): void {

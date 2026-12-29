@@ -18,6 +18,11 @@ pub fn acquire_single_instance() -> bool {
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
 
+    // Solo en desarrollo: permite probar junto a la versión instalada sin cerrarla.
+    if cfg!(debug_assertions) && std::env::var_os("VEYRALOL_DEV").is_some() {
+        return true;
+    }
+
     unsafe {
         let handle = CreateMutexW(None, true, w!("Local\\VeyraLoL_SingleInstance_v1"));
         if handle.is_err() {

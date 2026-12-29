@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { fetchOpggBuild, importItemsToLcu, importRunesToLcu, importSpellsToLcu, useBridge } from '../bridge/client';
 import { defaultAutoImport, itemBlocks, orderSpells } from '../core/autoImport';
+import { classifyQueueMode } from '../core/live';
+import { selectPosition } from '../core/selectRole';
+import { useMetaData } from '../data/meta';
 import { useChampions } from '../data/ddragon';
 import { useApp } from '../store/store';
 
@@ -20,9 +23,15 @@ export function AutoImport() {
   const champ = me?.completed && me.championKey ? champs?.byKey[me.championKey] : undefined;
   const enabled = autoImport.runes || autoImport.items || autoImport.spells;
   const queueName = cs?.queueName ?? bridge?.lcu.queueName ?? null;
-  const mapId = cs?.benchEnabled || cs?.gameMode === 'ARAM' ? 12 : 11;
-  const position = me?.position ?? 'MID';
-  const key = enabled && champ ? champ.key : null;
+  const mode = classifyQueueMode({ queueId: cs?.queueId, gameMode: cs?.gameMode, queueName, isCustom: cs?.isCustom, benchEnabled: cs?.benchEnabled });
+  const mapId = mode.mapId === 12 ? 12 : 11;
+  const { data: meta } = useMetaData(enabled ? (champs?.version ?? null) : null);
+  const position = selectPosition(cs, meta) ?? 'MID';
+  const roleReady = mapId === 12 || Boolean(me?.position) || Boolean(meta);
+  // Arena no usa runas ni la tienda de la Grieta: importar una build normal estorbaría.
+  const key = enabled && champ && roleReady && mode.kind !== 'arena' ? champ.key : null;
+  const liveKey = useRef(key);
+  liveKey.current = key;
 
   useEffect(() => {
     if (!cs) done.current = null;
@@ -32,10 +41,16 @@ export function AutoImport() {
     if (!key || !champ || done.current === key) return;
     done.current = key;
     void (async () => {
-      const mode = queueName ?? (mapId === 12 ? 'ARAM' : 'Solo/Dúo');
-      const build = await fetchOpggBuild(champ.id, position, mode, champ.key);
+      const queue = queueName ?? (mapId === 12 ? 'ARAM' : 'Solo/Dúo');
+      let build = await fetchOpggBuild(champ.id, position, queue, champ.key);
+      for (let i = 0; !build && i < 2; i++) {
+        await new Promise((r) => window.setTimeout(r, 2500));
+        if (liveKey.current !== key) return;
+        build = await fetchOpggBuild(champ.id, position, queue, champ.key);
+      }
+      // Si durante la espera cambiaste de campeón o saliste, esta build ya no toca.
+      if (liveKey.current !== key) return;
       if (!build) {
-        done.current = null;
         setNotice({ text: `No hay datos de build para ${champ.name}; no se importó nada.`, tone: 'warn' });
         return;
       }

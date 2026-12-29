@@ -270,6 +270,7 @@ pub fn demo_game(t: f64) -> Value {
             "riotIdTagLine": "LAS",
             "currentGold": active_gold,
             "level": all_players[0]["level"],
+            "fullRunes": { "keystone": { "id": 8010 } },
         },
         "allPlayers": all_players,
         "events": { "Events": ev_json },

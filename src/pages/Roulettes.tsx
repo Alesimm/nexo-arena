@@ -113,7 +113,7 @@ function TeamRoulette() {
         actions={
           <div className="row gap-s wrap">
             <Btn small onClick={spinMode}>
-              🎡 Modo al azar
+              Modo al azar
             </Btn>
             <Btn small kind="ghost" onClick={() => (setSelected(app.players.map((p) => p.id)), setDrawn(null))}>
               Todos ({app.players.length})
@@ -175,7 +175,7 @@ function TeamRoulette() {
           actions={
             <div className="row gap-s wrap">
               <Btn small onClick={rollFirstPick} disabled={rollingDie}>
-                {rollingDie ? 'Lanzando…' : '🎲 Dado: ¿quién elige primero?'}
+                {rollingDie ? 'Lanzando…' : 'Sortear quién elige primero'}
               </Btn>
               {drawn && drawn.length === 2 && (
                 <Btn kind="primary" onClick={playMatch}>
@@ -187,7 +187,7 @@ function TeamRoulette() {
         >
           {firstPick && (
             <div className={cx('first-pick-die', firstPick.side)}>
-              <span className="die-num">🎲 {firstPick.roll}</span>
+              <span className="die-num">{firstPick.roll}</span>
               <span>
                 <strong>{firstPick.team}</strong> elige primero (Lado azul)
               </span>

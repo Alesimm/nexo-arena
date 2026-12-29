@@ -375,6 +375,15 @@ pub async fn download_update_asset(state_lock: Arc<Mutex<UpdateState>>, _client:
     s.error = None;
 }
 
+/// `cmd.exe` no entiende las comillas escapadas (`\"`) que genera `Command::args`: hay que pasarle la línea tal cual.
+#[cfg(windows)]
+fn shell_command(line: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("cmd.exe");
+    cmd.raw_arg(format!("/D /S /C \"{line}\""));
+    cmd
+}
+
 pub fn install_downloaded_update(state_lock: &Arc<Mutex<UpdateState>>) -> bool {
     let exe = {
         let s = state_lock.lock().unwrap();
@@ -404,8 +413,7 @@ pub fn install_downloaded_update(state_lock: &Arc<Mutex<UpdateState>>) -> bool {
             format!("ping 127.0.0.1 -n 2 > nul & start \"\" \"{exe_path}\"")
         };
 
-        return std::process::Command::new("cmd.exe")
-            .args(["/C", &cmd_str])
+        return shell_command(&cmd_str)
             .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
             .spawn()
             .is_ok();
@@ -427,6 +435,25 @@ mod tests {
         assert_eq!(parse_sha256_digest(&ok), Some("ab".repeat(32)));
         assert_eq!(parse_sha256_digest("md5:abcd"), None);
         assert_eq!(parse_sha256_digest("sha256:zz"), None);
+    }
+
+    /// Regresión: con las comillas escapadas el instalador descargado nunca llegaba a ejecutarse.
+    #[cfg(windows)]
+    #[test]
+    fn shell_command_runs_quoted_paths_with_spaces() {
+        let dir = std::env::temp_dir().join(format!("veyra prueba {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("instalador falso.cmd");
+        let out = dir.join("resultado.txt");
+        std::fs::write(&script, format!("@echo %1> \"{}\"\r\n@exit\r\n", out.display())).unwrap();
+        let line = format!("start \"\" /b /wait \"{}\" /S & del /f /q \"{}\"", script.display(), script.display());
+        let status = super::shell_command(&line).status().unwrap();
+        let written = std::fs::read_to_string(&out).unwrap_or_default();
+        let deleted = !script.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(status.success());
+        assert_eq!(written.trim(), "/S");
+        assert!(deleted);
     }
 
     #[test]
