@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { fetchLcuMatchDetail, fetchTrackerMatchDetail, type LcuMatchDetail, type TrackerMatchItem } from '../bridge/client';
 import { useHistory, useMyProfile } from '../bridge/profile';
 import { saveGoal } from '../core/history';
-import { analyzeGame, summarizeTrend } from '../core/postGame';
+import { analyzeGame, keyPoints, summarizeTrend } from '../core/postGame';
 import { buildGoals, filterGames, isRealGame, lastSession, series, sessionAdvice, timeBands, type Goal, type ProgressGame, type QueueFilter } from '../core/progress';
 import { ladderPoints, rankLabel } from '../core/ranks';
 import { img, useChampions } from '../data/ddragon';
@@ -88,6 +88,7 @@ export function AnalysisPage() {
   }, [all]);
   const current = detail && detail.id === activeId ? detail : null;
   const report = useMemo(() => (current?.data ? analyzeGame(current.data.players, current.data.durationSec) : null), [current]);
+  const points = useMemo(() => (report && active ? keyPoints(report, goals, active) : []), [report, goals, active]);
   const champ = (key: string) => champs?.byKey[key];
 
   if (!all.length) {
@@ -278,6 +279,13 @@ export function AnalysisPage() {
                   <p className="muted an-empty">Esta partida es demasiado corta para analizarla.</p>
                 ) : (
                   <>
+                    {points.length > 0 && (
+                      <ul className="key-points">
+                        {points.map((p) => (
+                          <li key={p.tone} className={p.tone}>{p.text}</li>
+                        ))}
+                      </ul>
+                    )}
                     <div className="duel" role="table" aria-label="Comparación con tu rival">
                       <div className="duel-row head" role="row">
                         <span role="columnheader">Tú</span>

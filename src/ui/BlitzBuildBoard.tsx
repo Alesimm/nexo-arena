@@ -18,6 +18,7 @@ import { LANE_POS_LABEL, LANE_POSITIONS, toLanePos } from '../core/roles';
 import { buildVariants, isFinished, variantForKeystone } from '../core/variants';
 import { img, loadAbilities, useChampions, type Champ, type ChampAbility } from '../data/ddragon';
 import { orderSpells } from '../core/autoImport';
+import { buildGamePlan } from '../core/gamePlan';
 import { buildRuneOptions, runePerks, type RuneOption } from '../core/runes';
 import { SPELL_BY_KEY, useMetaData } from '../data/meta';
 import { useApp } from '../store/store';
@@ -73,6 +74,7 @@ export function BlitzBuildBoard({
   live = false,
   keystone,
   ownedIds,
+  loading = false,
   headerRight,
   onSelectCounter,
 }: {
@@ -90,6 +92,8 @@ export function BlitzBuildBoard({
   /** Piedra angular que llevas en la partida en curso. */
   keystone?: number | null;
   ownedIds?: number[];
+  /** Pantalla de carga: el plan de partida pasa arriba, que es cuando da tiempo a leerlo. */
+  loading?: boolean;
   headerRight?: ReactNode;
   onSelectCounter?: (champ: Champ) => void;
 }) {
@@ -227,6 +231,22 @@ export function BlitzBuildBoard({
   const laneMine = advantageOf(matchup?.laneAdvantage ?? null, champ);
   const duelMine = advantageOf(matchup?.soloKillAdvantage ?? null, champ);
   const advice = matchup && laneOpponent ? laneAdvice({ lane: laneMine, duel: duelMine, winRate: matchup.matchupWinRate, games: matchup.matchupGames }, laneOpponent.name) : null;
+
+  const firstItem = plan?.core[0]?.item;
+  const steps = useMemo(
+    () => (live && gameTime == null && !borrowed ? buildGamePlan({ champ, opponent: laneOpponent, allies: allyChamps, enemies: enemyChamps, lane, mapId, advice, firstItem }) : []),
+    [live, gameTime, borrowed, champ, laneOpponent, allyChamps, enemyChamps, lane, mapId, advice, firstItem],
+  );
+  const planCard = steps.length > 0 && (
+    <section className="game-plan" aria-label="Plan de partida">
+      {steps.map((s) => (
+        <div key={s.id}>
+          <h4>{s.title}</h4>
+          <p>{s.detail}</p>
+        </div>
+      ))}
+    </section>
+  );
 
   if (!meta || !plan || !version) {
     return <p className="muted">{error ? `No se pudieron cargar los datos de builds (${error}).` : 'Cargando objetos, runas y habilidades del parche actual…'}</p>;
@@ -376,6 +396,8 @@ export function BlitzBuildBoard({
           No hay estadísticas públicas de {borrowed}. Esta build es de clasificatoria: úsala solo como orientación{kind === 'arena' ? ' y elige según tus aumentos' : ''}.
         </div>
       )}
+
+      {loading && planCard}
 
       <div className="blitz-body">
         <aside className="blitz-left">
@@ -604,6 +626,7 @@ export function BlitzBuildBoard({
         </div>
 
         <div className="blitz-wide">
+          {!loading && planCard}
           {mapId === 12 && opgg?.augments && opgg.augments.length > 0 && (
             <div className="blitz-row">
               <span className="blitz-sec-label">Aumentos recomendados (ARAM Caos)</span>

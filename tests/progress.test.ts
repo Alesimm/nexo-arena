@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LcuMatchItem, LcuMeProfile, TrackerSummonerData } from '../src/bridge/client';
-import { addMatches, loadHistory, recordProfile, saveGoal } from '../src/core/history';
+import { addMatches, exportHistory, importHistory, loadHistory, recordProfile, saveGoal } from '../src/core/history';
 import { profileFromPublic } from '../src/core/profileCache';
 import { buildGoals, filterGames, lastSession, sessionAdvice, timeBands } from '../src/core/progress';
 import { ladderPoints, rankLabel } from '../src/core/ranks';
@@ -64,6 +64,10 @@ describe('historial por cuenta', () => {
       getItem: (k: string) => data.get(k) ?? null,
       setItem: (k: string, v: string) => void data.set(k, v),
       removeItem: (k: string) => void data.delete(k),
+      key: (i: number) => [...data.keys()][i] ?? null,
+      get length() {
+        return data.size;
+      },
     });
     vi.stubGlobal('window', { dispatchEvent: () => true });
   });
@@ -93,6 +97,28 @@ describe('historial por cuenta', () => {
   });
   it('no duplica la misma partida leída de dos fuentes', () => {
     expect(addMatches([game(1, true)], [game(1, true, { id: 'otro' })])).toHaveLength(1);
+  });
+  it('la copia de seguridad devuelve historial, PL, objetivos y cuenta en un equipo nuevo', () => {
+    recordProfile(profile('Uno#LAS', [game(1, true)], 10));
+    saveGoal('Uno#LAS', 'cs', 8);
+    localStorage.setItem('nexo-arena/last-profile-v1', JSON.stringify({ ...profile('Uno#LAS', []), savedAt: 1 }));
+    const copy = JSON.parse(JSON.stringify(exportHistory()));
+    ['veyralol/history/uno#las', 'nexo-arena/last-profile-v1'].forEach((k) => localStorage.removeItem(k));
+    expect(importHistory(copy)).toBe(1);
+    expect(loadHistory('Uno#LAS')).toMatchObject({ matches: [{ id: 'g1' }], lp: [{ lp: 10 }], goals: { cs: 8 } });
+    expect(JSON.parse(localStorage.getItem('nexo-arena/last-profile-v1')!).riotId).toBe('Uno#LAS');
+  });
+  it('restaurar no borra partidas propias, no duplica y descarta lo dañado', () => {
+    recordProfile(profile('Uno#LAS', [game(1, true)], 10));
+    const copy = JSON.parse(JSON.stringify(exportHistory()));
+    recordProfile(profile('Uno#LAS', [game(500, false)], 32));
+    copy.accounts['uno#las'].matches.push({ id: 'rota' }, null);
+    importHistory(copy);
+    importHistory(copy);
+    const h = loadHistory('Uno#LAS');
+    expect(h.matches.map((m) => m.id)).toEqual(['g1', 'g500']);
+    expect(h.lp.map((p) => p.lp)).toEqual([10, 32]);
+    expect(importHistory('x')).toBe(0);
   });
   it('crea el perfil con datos públicos', () => {
     const p = profileFromPublic({ riotId: 'Uno#LAS', profileImageUrl: 'https://x/profileIcon785.jpg?v=1', level: 30, solo: null, flex: null, matches: [] } as unknown as TrackerSummonerData);

@@ -1,3 +1,5 @@
+import { goalValue, type Goal, type ProgressGame } from './progress';
+
 /** Análisis posterior a la partida: te compara con tu rival de línea y con tu propio historial. */
 
 export interface PostPlayer {
@@ -104,6 +106,31 @@ export function analyzeGame(players: PostPlayer[], durationSec: number): PostGam
   };
   const improvements = metrics.filter((m) => m.verdict === 'bad').map((m) => `${m.label}: ${advice[m.id]}`);
   return { metrics, strengths, improvements };
+}
+
+export interface KeyPoint {
+  tone: 'good' | 'bad' | 'goal';
+  text: string;
+}
+
+/** Lo esencial de la partida en tres frases como mucho: lo mejor, lo peor y tus objetivos. */
+export function keyPoints(report: PostGameReport, goals: Goal[], game: ProgressGame): KeyPoint[] {
+  // Cuánto te separa de tu rival en proporción; así se comparan entre sí daño, visión o muertes.
+  const gap = (m: Metric) => Math.abs(Math.log((m.mine + 0.5) / ((m.rival ?? 0) + 0.5)));
+  const top = (verdict: Metric['verdict']) => report.metrics.filter((m) => m.verdict === verdict && m.rival != null).sort((a, b) => gap(b) - gap(a))[0];
+  const versus = (m: Metric) => `${m.label}: ${m.mineText} frente a ${m.rivalText} de tu rival`;
+  const out: KeyPoint[] = [];
+  const best = top('good');
+  const worst = top('bad');
+  if (best) out.push({ tone: 'good', text: `Tu mayor ventaja · ${versus(best)}` });
+  if (worst) out.push({ tone: 'bad', text: `Lo que más te costó · ${versus(worst)}` });
+  if (goals.length) {
+    const missed = goals.filter((g) => (g.lowerIsBetter ? goalValue(g.id, game) > g.target : goalValue(g.id, game) < g.target));
+    const met = goals.length - missed.length;
+    const detail = missed.map((g) => `${g.label.toLowerCase()} ${goalValue(g.id, game).toFixed(g.digits)} (${g.lowerIsBetter ? 'máx.' : 'mín.'} ${g.target.toFixed(g.digits)})`);
+    out.push({ tone: 'goal', text: missed.length ? `Objetivos cumplidos: ${met} de ${goals.length} · Por mejorar: ${detail.join(', ')}` : `Cumpliste tus ${goals.length} objetivos` });
+  }
+  return out;
 }
 
 export interface TrendGame {

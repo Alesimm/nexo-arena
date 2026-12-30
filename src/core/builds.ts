@@ -45,7 +45,7 @@ export interface BuildPlan {
   abilityOrder: { priority: ('Q' | 'W' | 'E')[]; levels: ('Q' | 'W' | 'E' | 'R')[] };
 }
 
-function archetypeOf(c: Champ): 'marksman' | 'mage' | 'assassin-ap' | 'assassin-ad' | 'tank' | 'enchanter' | 'fighter' {
+export function archetypeOf(c: Champ): 'marksman' | 'mage' | 'assassin-ap' | 'assassin-ad' | 'tank' | 'enchanter' | 'fighter' {
   const [primary, secondary] = c.tags;
   if (primary === 'Marksman') return 'marksman';
   if (primary === 'Mage') return 'mage';

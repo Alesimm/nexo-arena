@@ -3,6 +3,7 @@ import { apiFetch } from './bridge/api';
 import { onHost, windowLabel } from './bridge/events';
 import { isAwake, onAwakeChange, setCovered } from './core/awake';
 import type { DetectedHud } from './core/timers';
+import type { HistoryBackup } from './core/history';
 import type { AppState, OverlaySettings } from './core/types';
 
 /** Lo que la app de escritorio sabe hacer además de la web: el overlay y su atajo global. */
@@ -169,8 +170,33 @@ export const installUpdate = () => call('updates/install', {}).then(set);
 export const dismissUpdate = (version: string) => call('updates/dismiss', { version }).then(set);
 export const pushUpdateConfig = (autoCheck: boolean) => call('updates/config', { autoCheck }).then(set);
 
+export interface Diagnostics {
+  version: string;
+  windows: string;
+  lolConnected: boolean;
+  phase: string;
+  queueId: number | null;
+  hudMeasured: boolean;
+  cacheFiles: number;
+  cacheKb: number;
+  /** Últimas entradas del registro, ya sin carpetas de usuario ni Riot ID. */
+  errors: string[];
+  errorCount: number;
+}
+
+export async function fetchDiagnostics(clear = false): Promise<Diagnostics | null> {
+  try {
+    const res = await apiFetch('/desktop/diagnostics', clear ? { method: 'POST', body: '{"clear":true}' } : { cache: 'no-store' });
+    return res.ok && res.headers.get('content-type')?.includes('json') ? ((await res.json()) as Diagnostics) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Guarda una copia automática en disco (%APPDATA%/VeyraLoL/app-state.json) en escritorio. */
-export async function saveDesktopBackup(state: AppState): Promise<void> {
+export type FullBackup = AppState & { history?: HistoryBackup };
+
+export async function saveDesktopBackup(state: FullBackup): Promise<void> {
   try {
     await apiFetch('/desktop/backup', {
       method: 'POST',
@@ -183,11 +209,11 @@ export async function saveDesktopBackup(state: AppState): Promise<void> {
 }
 
 /** Recupera el respaldo en disco si localStorage está vacío en la app de escritorio. */
-export async function loadDesktopBackup(): Promise<AppState | null> {
+export async function loadDesktopBackup(): Promise<FullBackup | null> {
   try {
     const res = await apiFetch('/desktop/backup', { cache: 'no-store' });
     if (!res.ok || !res.headers.get('content-type')?.includes('json')) return null;
-    const body = (await res.json()) as { state?: AppState | null };
+    const body = (await res.json()) as { state?: FullBackup | null };
     return body?.state && body.state.version === 1 && Array.isArray(body.state.players) ? body.state : null;
   } catch {
     return null;

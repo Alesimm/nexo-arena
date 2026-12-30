@@ -1,6 +1,6 @@
 import type { LcuMatchItem, LcuMeProfile } from '../bridge/client';
 import { mergeHistory } from './postGame';
-import { loadLastProfile, sameMatch } from './profileCache';
+import { loadLastProfile, sameMatch, saveLastProfile, type SavedLcuProfile } from './profileCache';
 import type { GoalId } from './progress';
 
 /** Historial, PL y objetivos guardados en este equipo, separados por cuenta. */
@@ -79,6 +79,63 @@ export function loadHistory(riotId: string | null | undefined): AccountHistory {
 export function addMatches(saved: LcuMatchItem[], fresh: LcuMatchItem[]): LcuMatchItem[] {
   const unseen = fresh.filter((m) => !saved.some((old) => old.id !== m.id && sameMatch(old, m)));
   return mergeHistory(saved, unseen, MAX_GAMES);
+}
+
+/** Todo el historial de este equipo, tal como viaja en la copia de seguridad. */
+export interface HistoryBackup {
+  accounts: Record<string, AccountHistory>;
+  /** Cuenta vinculada, para que un equipo nuevo sepa de quién es el historial. */
+  last: SavedLcuProfile | null;
+}
+
+const isObject = (x: unknown): x is Record<string, unknown> => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
+const isNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+
+const cleanMatches = (raw: unknown): LcuMatchItem[] =>
+  (Array.isArray(raw) ? raw : [])
+    .filter(
+      (m) =>
+        isObject(m) && typeof m.id === 'string' && typeof m.championKey === 'string' && ['at', 'durationSec', 'queueId', 'k', 'd', 'a', 'cs'].every((f) => isNumber(m[f])),
+    )
+    .map((m) => ({ ...m, gold: isNumber(m.gold) ? m.gold : 0, damage: isNumber(m.damage) ? m.damage : 0, items: Array.isArray(m.items) ? m.items : [] }) as LcuMatchItem);
+
+const cleanLp = (raw: unknown): LpPoint[] =>
+  (Array.isArray(raw) ? raw : []).filter((p) => isObject(p) && isNumber(p.at) && isNumber(p.lp) && typeof p.tier === 'string' && typeof p.rank === 'string');
+
+const cleanGoals = (raw: unknown): AccountHistory['goals'] =>
+  Object.fromEntries(Object.entries(isObject(raw) ? raw : {}).filter(([id, v]) => ['cs', 'deaths', 'damage'].includes(id) && isNumber(v)));
+
+export function exportHistory(): HistoryBackup {
+  const accounts: HistoryBackup['accounts'] = {};
+  try {
+    migrate();
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(PREFIX)) accounts[key.slice(PREFIX.length)] = loadHistory(key.slice(PREFIX.length));
+    }
+  } catch {
+    /* sin almacenamiento */
+  }
+  return { accounts, last: loadLastProfile() };
+}
+
+/** Une una copia con lo que ya hay: nunca quita partidas de este equipo. Devuelve cuántas cuentas trae. */
+export function importHistory(raw: unknown): number {
+  if (!isObject(raw)) return 0;
+  const last = isObject(raw.last) && typeof raw.last.riotId === 'string' && Array.isArray(raw.last.matches) ? raw.last : null;
+  // Antes que el historial: así, quien reciba el aviso ya encuentra la cuenta.
+  if (last && !loadLastProfile()) saveLastProfile({ ...last, matches: cleanMatches(last.matches) } as unknown as LcuMeProfile);
+  const entries = Object.entries(isObject(raw.accounts) ? raw.accounts : {}).filter((e): e is [string, Record<string, unknown>] => e[0].includes('#') && isObject(e[1]));
+  for (const [riotId, saved] of entries) {
+    const mine = loadHistory(riotId);
+    const seen = new Set(mine.lp.map((p) => p.at));
+    write(riotId, {
+      matches: addMatches(mine.matches, cleanMatches(saved.matches)),
+      lp: [...mine.lp, ...cleanLp(saved.lp).filter((p) => !seen.has(p.at))].sort((a, b) => a.at - b.at).slice(-200),
+      goals: { ...mine.goals, ...cleanGoals(saved.goals) },
+    });
+  }
+  return entries.length;
 }
 
 export function recordProfile(profile: LcuMeProfile, now = Date.now()): void {

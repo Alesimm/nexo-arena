@@ -4,6 +4,7 @@ mod backup;
 mod bridge;
 mod cache;
 mod demo;
+mod diagnostics;
 mod hud_detect;
 mod overlay;
 mod parsers;
@@ -330,6 +331,38 @@ async fn api_request(
         return Ok(ApiResponse { status: 200, body: json!({ "ok": true, "state": backup::load(&ctx.backup_file) }) });
     }
 
+    if pathname == "/desktop/log" {
+        if let Some(message) = body.as_ref().and_then(|b| b["message"].as_str()) {
+            diagnostics::record(&format!("interfaz ({})", window.label()), message);
+        }
+        return Ok(ApiResponse { status: 200, body: json!({ "ok": true }) });
+    }
+
+    if pathname == "/desktop/diagnostics" {
+        if method == "POST" && body.as_ref().is_some_and(|b| b["clear"] == true) {
+            diagnostics::clear();
+        }
+        let (errors, total) = diagnostics::recent(20);
+        let snap = ctx.bridge.snapshot();
+        let (cache_files, cache_bytes) = ctx.bridge.disk_cache.stats();
+        let hud = ctx.overlay.lock().unwrap().hud_detected.is_some();
+        return Ok(ApiResponse {
+            status: 200,
+            body: json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "windows": diagnostics::windows_version(),
+                "lolConnected": snap["lcu"]["connected"],
+                "phase": snap["lcu"]["phase"],
+                "queueId": snap["lcu"]["queueId"],
+                "hudMeasured": hud,
+                "cacheFiles": cache_files,
+                "cacheKb": cache_bytes / 1024,
+                "errors": errors,
+                "errorCount": total,
+            }),
+        });
+    }
+
     if pathname == "/desktop/updates/check" {
         let manual = body.as_ref().and_then(|b| b["manual"].as_bool()).unwrap_or(true);
         let _ = check_for_updates(ctx.updates.clone(), ctx.bridge.public_client.clone(), manual).await;
@@ -641,6 +674,7 @@ fn main() {
     }
 
     let user_dir = resolve_user_data_dir();
+    diagnostics::init(&user_dir);
     let backup_file = user_dir.join("app-state.json");
     let bridge = BridgeEngine::new(user_dir.clone());
     let overlay_file = resolve_user_data_dir().join("overlay.json");

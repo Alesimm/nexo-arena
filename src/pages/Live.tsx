@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
-import { PHASE_LABEL, scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
+import { PHASE_LABEL, scoutRiotAccounts, setDemo, type ChampSelectState, type RiotAccountScout } from '../bridge/client';
 import { classifyMatchWorth } from '../core/live';
-import { selectPosition } from '../core/selectRole';
+import { useActiveBuild } from '../core/activeBuild';
+import { toLanePos } from '../core/roles';
+import { selectOpponent, selectPosition } from '../core/selectRole';
 import { detectMapId } from '../core/timers';
-import { useChampions, type Champ } from '../data/ddragon';
+import { img, useChampions, type Champ } from '../data/ddragon';
 import { useMetaData } from '../data/meta';
 import { setOverlayMode, useDesktop } from '../desktop';
 import { useApp } from '../store/store';
@@ -15,6 +17,9 @@ import { PorofessorCards } from '../ui/PorofessorCards';
 import { BlitzMatchCards, ChampSelectBoard, LiveBoard, MyTiles, ObjectiveFeed, useLive } from '../ui/live';
 
 // ───────────────────────── Pantalla «En vivo» ─────────────────────────
+
+/** Última selección vista: sigue a mano en la pantalla de carga, cuando LoL ya no la envía. */
+let lastSelect: ChampSelectState | null = null;
 
 export function LivePage() {
   const app = useApp();
@@ -60,9 +65,22 @@ export function LivePage() {
   }, [autoKey, autoDone, view, app.settings.region]);
 
   // Al elegir (o preseleccionar) campeón se abren sus runas y build sin tener que buscarlas.
-  const csMe = bridge?.champSelect?.myTeam.find((m) => bridge.champSelect?.localCellId != null && m.cellId === bridge.champSelect.localCellId);
+  const selecting = bridge?.champSelect ?? null;
+  useEffect(() => {
+    if (selecting) lastSelect = selecting;
+  }, [selecting]);
+  const loadingGame = !view && !selecting && (bridge?.lcu.phase === 'GameStart' || bridge?.lcu.phase === 'InProgress') && lastSelect !== null;
+  const cs = selecting ?? (loadingGame ? lastSelect : null);
+  const csMe = cs?.myTeam.find((m) => cs.localCellId != null && m.cellId === cs.localCellId);
   const pickedKey = csMe?.championKey ?? null;
-  const inAram = Boolean(bridge?.champSelect?.benchEnabled);
+  const inAram = Boolean(cs?.benchEnabled);
+  const picked = pickedKey ? allChamps?.byKey[pickedKey] : undefined;
+  const chosenLane = toLanePos(useActiveBuild(!view ? picked?.id : undefined, 11)?.position);
+  const [rivalPick, setRivalPick] = useState<string | null>(null);
+  const hasSelect = cs !== null;
+  useEffect(() => {
+    if (!hasSelect) setRivalPick(null);
+  }, [hasSelect]);
   useEffect(() => {
     setCsTab(pickedKey && !inAram ? 'build' : 'picks');
   }, [pickedKey, inAram]);
@@ -81,8 +99,7 @@ export function LivePage() {
     );
   }
 
-  if (!view && bridge.champSelect) {
-    const cs = bridge.champSelect;
+  if (!view && cs) {
     const csPlayers = [...cs.myTeam, ...cs.theirTeam]
       .filter((m) => m.riotId || m.puuid)
       .map((m) => ({ riotId: m.riotId, championKey: m.championKey, puuid: m.puuid }));
@@ -90,21 +107,28 @@ export function LivePage() {
     const meChamp = meSlot?.championKey && allChamps ? allChamps.byKey[meSlot.championKey] : undefined;
     const allyChamps = allChamps ? cs.myTeam.map((m) => (m.championKey ? allChamps.byKey[m.championKey] : undefined)).filter((c): c is Champ => Boolean(c)) : [];
     const enemyChamps = allChamps ? cs.theirTeam.map((m) => (m.championKey ? allChamps.byKey[m.championKey] : undefined)).filter((c): c is Champ => Boolean(c)) : [];
-    const activeTab = csTab === 'build' && !meChamp ? 'picks' : csTab;
+    const activeTab = loadingGame && csTab === 'picks' ? 'lobby' : csTab === 'build' && !meChamp ? 'picks' : csTab;
+    const mapId = cs.benchEnabled ? 12 : detectMapId(cs.gameMode, cs.queueName ?? bridge.lcu.queueName);
+    const position = selectPosition(cs, meta);
+    const found = mapId === 11 ? selectOpponent(cs, meta, chosenLane ?? position) : null;
+    const rivalKey = rivalPick ?? found?.championKey ?? null;
+    const rival = rivalKey ? enemyChamps.find((c) => c.key === rivalKey) : undefined;
 
     return (
       <>
         <header className="page-head">
           <div>
-            <h1>Selección de campeones</h1>
-            <p className="muted">Picks según el meta y los rivales. Al elegir campeón se abren sus runas: un clic las importa.</p>
+            <h1>{loadingGame ? 'Cargando partida' : 'Selección de campeones'}</h1>
+            <p className="muted">
+              {loadingGame ? 'Tu plan y tu build para esta partida. El marcador aparece al terminar la carga.' : 'Picks según el meta y los rivales. Al elegir campeón se abren sus runas: un clic las importa.'}
+            </p>
           </div>
           <div className="row gap wrap center-y">
             <Segmented
               value={activeTab}
               onChange={setCsTab}
               options={[
-                { value: 'picks', label: 'Sugerencias' },
+                ...(loadingGame ? [] : [{ value: 'picks' as const, label: 'Sugerencias' }]),
                 { value: 'lobby', label: 'Sala y cuentas' },
                 ...(meChamp ? [{ value: 'build' as const, label: `Build · ${meChamp.name}` }] : []),
               ]}
@@ -120,14 +144,29 @@ export function LivePage() {
         {scoutMsg && <div className="notice">{scoutMsg}</div>}
         {activeTab === 'picks' && <ChampSuggestions cs={cs} />}
         {activeTab === 'lobby' && <ChampSelectBoard cs={cs} scouts={scouts} />}
+        {activeTab === 'build' && meChamp && mapId === 11 && enemyChamps.length > 0 && allChamps && (
+          <div className="rival-pick" role="group" aria-label="Rival de línea">
+            <span>
+              Rival de línea
+              <small>{rivalPick ? 'elegido por ti' : !rival ? 'aún sin saber: tócalo si lo conoces' : found?.confirmed ? 'confirmado por LoL' : 'estimado: tócalo si es otro'}</small>
+            </span>
+            {enemyChamps.map((c) => (
+              <button key={c.key} type="button" className={cx(c === rival && 'on')} aria-pressed={c === rival} title={c.name} onClick={() => setRivalPick(rivalPick === c.key ? null : c.key)}>
+                <img src={img.square(allChamps.version, c.id)} width={30} height={30} alt={c.name} />
+              </button>
+            ))}
+          </div>
+        )}
         {activeTab === 'build' && meChamp && (
           <BlitzBuildBoard
             champ={meChamp}
             allyChamps={allyChamps}
             enemyChamps={enemyChamps}
-            mapId={cs.benchEnabled ? 12 : detectMapId(cs.gameMode, cs.queueName ?? bridge.lcu.queueName)}
+            laneOpponent={rival}
+            mapId={mapId}
             queueName={cs.queueName ?? bridge.lcu.queueName}
-            position={selectPosition(cs, meta)}
+            position={position}
+            loading={loadingGame}
             live
             compact
           />

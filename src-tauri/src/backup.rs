@@ -14,6 +14,15 @@ pub fn has_data(state: &Value) -> bool {
     ["players", "games", "tournaments"].iter().any(|k| state[k].as_array().is_some_and(|a| !a.is_empty()))
 }
 
+/// Partidas y PL propios: también merecen copia, aunque el grupo esté vacío.
+fn has_history(state: &Value) -> bool {
+    state["history"]["accounts"].as_object().is_some_and(|a| !a.is_empty())
+}
+
+fn has_notes(state: &Value) -> bool {
+    state["notes"].as_object().is_some_and(|n| !n.is_empty())
+}
+
 fn read_valid(path: &Path) -> Option<Value> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     (v["version"].as_u64() == Some(1)).then_some(v)
@@ -23,8 +32,8 @@ fn read_valid(path: &Path) -> Option<Value> {
 /// y otra aparte justo antes de que un estado con datos pase a estar vacío.
 pub fn save(main: &Path, text: &str, new_has_data: bool) -> std::io::Result<()> {
     if let Some(current) = read_valid(main) {
-        if has_data(&current) {
-            if !new_has_data {
+        if has_data(&current) || has_history(&current) || has_notes(&current) {
+            if has_data(&current) && !new_has_data {
                 let _ = std::fs::copy(main, sibling(main, "antes-de-vaciar"));
             }
             let first = sibling(main, "1");
@@ -75,6 +84,20 @@ mod tests {
         put(&state(&["c"]));
         put(&state(&[]));
         assert_eq!(read_valid(&sibling(&main, "antes-de-vaciar")), Some(state(&["c"])));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_a_copy_of_personal_history_without_group_data() {
+        let dir = std::env::temp_dir().join(format!("veyra-historial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("app-state.json");
+        let mut own = state(&[]);
+        own["history"] = serde_json::json!({ "accounts": { "uno#las": { "matches": [] } } });
+        save(&main, &own.to_string(), has_data(&own)).unwrap();
+        save(&main, &state(&[]).to_string(), false).unwrap();
+        assert_eq!(read_valid(&sibling(&main, "1")), Some(own));
+        assert!(!sibling(&main, "antes-de-vaciar").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

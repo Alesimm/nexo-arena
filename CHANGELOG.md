@@ -1,5 +1,18 @@
 # Historial de cambios
 
+## 1.11.0 — 30/12/2026
+
+**Nuevo**
+- Plan de partida en tres puntos: cómo empezar, cuándo eres fuerte y qué hacer en las peleas. Se lee en la selección y arriba del todo en la pantalla de carga.
+- La build y las runas siguen a la vista mientras carga la partida.
+- Rival de línea en la selección. Usa el rol que enseña LoL cuando está disponible (parche 27.1); si no, lo estima con los cinco rivales a la vista. Se puede cambiar con un clic.
+- Resumen de cada partida en Análisis: tu mayor ventaja, lo que más te costó y qué objetivos cumpliste.
+- Registro local de errores y botón «Copiar diagnóstico» en Ajustes, sin datos personales.
+- Preparado para la runa Titanborn del parche 27.1.
+
+**Corregido**
+- La copia de seguridad no incluía el historial de partidas, los PL ni los objetivos. Ahora los guarda, y al importarla se unen con los que ya tengas.
+
 ## 1.10.0 — 29/12/2026
 
 **Rendimiento**

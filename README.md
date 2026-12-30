@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versi%C3%B3n-1.10.0-e07c18?style=flat-square" alt="Versión 1.10.0" />
+  <img src="https://img.shields.io/badge/versi%C3%B3n-1.11.0-e07c18?style=flat-square" alt="Versión 1.11.0" />
   <img src="https://img.shields.io/badge/React-19-121316?style=flat-square&logo=react&logoColor=7aa8e8" alt="React 19" />
   <img src="https://img.shields.io/badge/TypeScript-7-121316?style=flat-square&logo=typescript&logoColor=7aa8e8" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Tauri%20v2-Rust-121316?style=flat-square&logo=tauri&logoColor=f0eee9" alt="Tauri v2 + Rust" />
@@ -22,12 +22,12 @@
 
 | Módulo | Qué incluye |
 | :--- | :--- |
-| **En vivo & Selección** | Detección automática del cliente de LoL (LCU) y partida en curso (`127.0.0.1:2999`). Recomendaciones de pick cruzando meta de línea/modo con tus estadísticas personales. |
+| **En vivo & Selección** | Detección automática del cliente de LoL (LCU) y partida en curso (`127.0.0.1:2999`). Recomendaciones de pick cruzando meta de línea/modo con tus estadísticas personales, **rival de línea** y **plan de partida** para leer en la pantalla de carga. |
 | **Scouting 5v5** | Vista interactiva de 2 filas × 5 tarjetas con rangos reales, winrates, etiquetas conductuales, balance AD/AP y cajón desplegable de objetos. |
 | **Builds y Meta** | Buscador, Tier List por línea/modo, variantes recomendadas, builds Pro/OTP, runas, hechizos y orden de habilidades (Q/W/E/R). **Mejores compañeros** por línea y **notas propias** por campeón y rival, visibles también en partida. |
 | **Overlay y HUD en juego** | Mini marcador flotante (*click-through*), panel interactivo 5v5 con atajo global (`Ctrl + Shift + Espacio`), **brillo en ranuras Q/W/E/R**, **timers en minimapa** (curas ARAM / Dragón / Jungla) y **calificador S–D de Aumentos** vía OCR nativo WinRT. |
 | **Tracker propio** | Historial local gratuito con curva de Elo interno, rachas, KDA, resumen de sesión, top campeones y filtros por modo/rol/periodo. |
-| **Análisis** | Sesión de juego, objetivos personales, evolución de PL, comparación con tu rival de línea y franjas del día en las que rindes mejor. Historial guardado por cuenta en tu equipo. |
+| **Análisis** | Resumen de cada partida en tres frases, sesión de juego, objetivos personales, evolución de PL, comparación con tu rival de línea y franjas del día en las que rindes mejor. Historial guardado por cuenta en tu equipo. |
 | **Mi perfil** | Se vincula con tu Riot ID, sin contraseña ni LoL abierto. Emblemas reales de rango SoloQ/Flex, maestrías e historial con detalle completo de partida y respaldo offline automático. |
 | **Partida, Torneos y Salas P2P** | Equipos equilibrados por Elo o al azar, sorteo de roles, eliminación directa/doble/liga, ruletas animadas y **Salas online P2P** gratuitas entre amigos (WebRTC). |
 | **Instalador nativo (Rust + Tauri v2)** | Instalador ligero (`~3 MB`), arranque instantáneo (`< 1 s`), **consumo mínimo en partida** (lo que no se ve no se dibuja), bandeja del sistema y auto-actualizador directo desde GitHub Releases. |
@@ -81,6 +81,7 @@ npm run dist     # Compila el binario Rust y genera el instalador NSIS
 
 ## Privacidad y cumplimiento con Riot
 
-- **100 % local y gratis:** tus datos (`jugadores`, `partidas`, `torneos`, `notas`, `ajustes`) se guardan solo en tu equipo (`%APPDATA%/VeyraLoL/app-state.json`).
+- **100 % local y gratis:** tus datos (`jugadores`, `partidas`, `torneos`, `historial`, `notas`, `ajustes`) se guardan solo en tu equipo (`%APPDATA%/VeyraLoL/app-state.json`).
+- **Registro de errores:** se guarda solo en tu equipo, sin tu Riot ID ni tu usuario de Windows. Se comparte únicamente si copias el diagnóstico desde Ajustes.
 - **Políticas de Riot:** solo consulta la API local oficial (`127.0.0.1:2999`), el cliente local (LCU) y OCR de ventana. **No** lee memoria, **no** inyecta código en el juego, **no** automatiza acciones ni muestra información oculta.
 - **Overlay:** requiere configurar League of Legends en modo **Sin bordes**.

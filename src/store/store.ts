@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { isTauri } from '../bridge/api';
 import { emptyState, hasUserData, parseAppState } from '../core/appState';
 import { createBracket, sanitizeMatches } from '../core/bracket';
+import { exportHistory, HISTORY_EVENT, importHistory } from '../core/history';
 import { withNote } from '../core/notes';
 import { uid } from '../core/rng';
 import { gameRatingDelta } from '../core/stats';
@@ -52,7 +53,7 @@ let recovering = typeof window !== 'undefined' && isTauri() && !saved;
 function scheduleBackup(): void {
   if (typeof window === 'undefined' || !isTauri() || recovering) return;
   window.clearTimeout(backupTimer);
-  backupTimer = window.setTimeout(() => void saveDesktopBackup(state), 400);
+  backupTimer = window.setTimeout(() => void saveDesktopBackup({ ...state, history: exportHistory() }), 400);
 }
 
 export const getState = () => state;
@@ -80,10 +81,13 @@ if (typeof window !== 'undefined') {
     void loadDesktopBackup().then((raw) => {
       recovering = false;
       const backup = parseAppState(raw);
+      if (raw?.history) importHistory(raw.history);
       if (backup && hasUserData(backup) && !hasUserData(state)) setState(() => backup);
       else scheduleBackup();
     });
   }
+  // Las partidas, los PL y los objetivos personales van aparte, pero viajan en la misma copia.
+  window.addEventListener(HISTORY_EVENT, scheduleBackup);
 }
 
 export const subscribeState = (l: () => void) => {
@@ -365,18 +369,22 @@ export function saveSettings(settings: Partial<Settings>): void {
 }
 
 export function exportData(): string {
-  return JSON.stringify(state, null, 2);
+  return JSON.stringify({ ...state, history: exportHistory() }, null, 2);
 }
 
 export function importData(json: string): void {
   let parsed: AppState | null = null;
+  let history: unknown = null;
   try {
-    parsed = parseAppState(JSON.parse(json));
+    const raw = JSON.parse(json);
+    parsed = parseAppState(raw);
+    history = raw?.history;
   } catch {
     /* no es JSON: se avisa igual que con cualquier archivo ajeno */
   }
   if (!parsed) throw new Error('El archivo no es una copia de seguridad válida de VeyraLoL.');
   const next = parsed;
+  importHistory(history);
   setState(() => next);
 }
 

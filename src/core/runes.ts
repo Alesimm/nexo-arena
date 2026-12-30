@@ -29,6 +29,7 @@ const KEYSTONE_STYLE: Record<number, string> = {
   8437: 'Intercambios cortos',
   8439: 'Iniciar peleas',
   8465: 'Proteger aliados',
+  8466: 'Aguantar y golpear',
   8351: 'Control',
   8360: 'Flexible',
   8369: 'Daño y oro',

@@ -101,6 +101,9 @@ const GOALS: { id: GoalId; label: string; lowerIsBetter: boolean; step: number; 
   { id: 'damage', label: 'Daño por minuto', lowerIsBetter: false, step: 50, digits: 0, min: 50, of: (g) => g.damage / (g.durationSec / 60) },
 ];
 
+/** Lo que hiciste en una partida concreta respecto a un objetivo. */
+export const goalValue = (id: GoalId, g: ProgressGame): number => GOALS.find((d) => d.id === id)!.of(g);
+
 /** Objetivos sobre las últimas 10 partidas. Sin meta elegida se propone una algo mejor que tu media. */
 export function buildGoals(games: ProgressGame[], targets: Partial<Record<GoalId, number>> = {}): Goal[] {
   const real = games.filter(isRealGame);

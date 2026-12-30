@@ -56,6 +56,13 @@ export function useMyProfile(region: string) {
     [],
   );
 
+  // Al recuperar una copia aparece la cuenta vinculada sin reiniciar la app.
+  useEffect(() => {
+    const sync = () => setProfile((cur) => cur ?? loadLastProfile());
+    window.addEventListener(HISTORY_EVENT, sync);
+    return () => window.removeEventListener(HISTORY_EVENT, sync);
+  }, []);
+
   const forget = useCallback(() => {
     request.current++;
     const old = loadLastProfile();

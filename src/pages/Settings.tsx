@@ -1,4 +1,5 @@
 import { defaultAutoImport } from '../core/autoImport';
+import { diagnosticsText } from '../core/errorLog';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   clearAllCaches,
@@ -24,6 +25,7 @@ import {
 import { useChampions } from '../data/ddragon';
 import {
   checkUpdates,
+  fetchDiagnostics,
   downloadUpdate,
   installUpdate,
   openExternalUrl,
@@ -552,6 +554,8 @@ function SystemAndData() {
   const [diskCache, setDiskCache] = useState<BackendCacheStats | null>(null);
   const [clientCache, setClientCache] = useState<ClientCacheStats>(() => getClientCacheStats());
   const [cacheMsg, setCacheMsg] = useState<string | null>(null);
+  const [errorCount, setErrorCount] = useState<number | null>(null);
+  const [diagMsg, setDiagMsg] = useState<string | null>(null);
   const [dataMsg, setDataMsg] = useState<{ text: string; tone: 'ok' | 'warn' } | null>(null);
 
   const checking = checkingLocal || updates?.status === 'checking';
@@ -566,7 +570,21 @@ function SystemAndData() {
 
   useEffect(() => {
     refreshCacheStats();
+    void fetchDiagnostics().then((d) => setErrorCount(d?.errorCount ?? null));
   }, []);
+
+  const copyDiagnostics = async () => {
+    const d = await fetchDiagnostics();
+    try {
+      if (!d) throw new Error();
+      const view = { width: Math.round(screen.width * devicePixelRatio), height: Math.round(screen.height * devicePixelRatio), scale: devicePixelRatio, userAgent: navigator.userAgent };
+      await navigator.clipboard.writeText(diagnosticsText(d, view));
+      setErrorCount(d.errorCount);
+      setDiagMsg('Copiado. Pégalo donde quieras pedir ayuda.');
+    } catch {
+      setDiagMsg('No se pudo copiar el diagnóstico.');
+    }
+  };
 
   const runCheck = async () => {
     setCheckingLocal(true);
@@ -716,7 +734,7 @@ function SystemAndData() {
 
       <Group
         title="Copia de seguridad y datos"
-        hint={`${app.players.length} jugadores · ${app.games.length} partidas · ${app.tournaments.length} torneos guardados localmente.`}
+        hint={`${app.players.length} jugadores · ${app.games.length} partidas · ${app.tournaments.length} torneos guardados localmente. El respaldo incluye además tu historial, tus PL, tus objetivos y tus notas.`}
       >
         <div className="row gap-s wrap">
           <Btn kind="primary" onClick={downloadBackup}>
@@ -747,7 +765,7 @@ function SystemAndData() {
               e.target.value = '';
               if (!file) return;
               if (
-                !(await askConfirm('Importar un respaldo reemplazará todos los datos actuales. ¿Continuar?', {
+                !(await askConfirm('Importar un respaldo reemplazará los datos de tu grupo y los ajustes. Tu historial de partidas se une con el del respaldo. ¿Continuar?', {
                   title: 'Importar respaldo',
                   confirmLabel: 'Importar',
                 }))
@@ -764,6 +782,35 @@ function SystemAndData() {
           />
         </div>
         {dataMsg && <div className={`notice ${dataMsg.tone}`}>{dataMsg.text}</div>}
+      </Group>
+
+      <Group
+        title="Diagnóstico"
+        hint={
+          errorCount === null
+            ? 'Disponible en la app de escritorio.'
+            : `${errorCount ? `${errorCount} ${errorCount === 1 ? 'error guardado' : 'errores guardados'} en este equipo.` : 'Sin errores guardados.'} El informe no incluye tu Riot ID ni tu usuario de Windows, y solo se envía si tú lo pegas.`
+        }
+      >
+        <div className="row gap-s wrap center-y">
+          <Btn small disabled={errorCount === null} onClick={() => void copyDiagnostics()}>
+            Copiar diagnóstico
+          </Btn>
+          <Btn
+            small
+            kind="ghost"
+            disabled={!errorCount}
+            onClick={() =>
+              void fetchDiagnostics(true).then((d) => {
+                setErrorCount(d?.errorCount ?? null);
+                setDiagMsg('Registro vaciado.');
+              })
+            }
+          >
+            Vaciar registro
+          </Btn>
+          {diagMsg && <small className="muted" role="status">{diagMsg}</small>}
+        </div>
       </Group>
 
       <p className="set-legal-foot">

@@ -3,8 +3,11 @@ import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/inter';
 import './styles.css';
 import { getState } from './store/store';
+import { logError, watchErrors } from './core/errorLog';
 import { hideSplash } from './splash';
 import { applyTheme } from './theme';
+
+watchErrors();
 
 const isOverlay = location.hash.startsWith('#/overlay');
 // Cada ventana carga solo su parte: las del overlay no traen la app entera.
@@ -18,6 +21,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
   componentDidCatch(error: Error, info: ErrorInfo) {
     hideSplash();
     console.error('VeyraLoL UI error:', error, info.componentStack);
+    logError(error);
   }
   render() {
     if (!this.state.error) return this.props.children;

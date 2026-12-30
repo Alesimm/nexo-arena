@@ -2127,3 +2127,20 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 /* Oculto se queda en blanco, para no enseñar datos viejos al volver al juego; entonces aparece con un fundido. */
 .hud-fade { transition: opacity .14s ease-out; }
 html.asleep .hud-fade { opacity: .001; }
+
+/* Rival de línea, plan de partida y resumen */
+.rival-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.rival-pick > span { display: grid; margin-right: 6px; font-size: 13px; font-weight: 600; }
+.rival-pick small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.rival-pick button { padding: 2px; border: 2px solid transparent; border-radius: 10px; background: none; opacity: .55; transition: opacity .14s; }
+.rival-pick button:hover { opacity: .85; }
+.rival-pick button.on { opacity: 1; border-color: var(--accent); }
+.rival-pick img { display: block; border-radius: 7px; }
+.game-plan { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 24px; padding: 14px 16px; border-radius: var(--radius); background: color-mix(in srgb, var(--surface) 88%, transparent); border: 1px solid var(--border); }
+.game-plan h4 { margin: 0 0 4px; font-size: 13px; font-weight: 640; }
+.game-plan p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-2); text-wrap: pretty; }
+.key-points { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13.5px; }
+.key-points li { display: flex; align-items: baseline; gap: 9px; }
+.key-points li::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.key-points .good::before { background: var(--ok); }
+.key-points .bad::before { background: var(--warn); }
