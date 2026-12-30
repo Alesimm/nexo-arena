@@ -122,7 +122,7 @@ export function classifyQueueMode(input: {
       isAram: false,
       isRanked: false,
       hasAugments: true,
-      strategy: 'Prioriza dúos con buen escalado y aumentos Tier S/A en pantalla.',
+      strategy: 'Prioriza dúos con buen escalado.',
     };
   }
   if (gm === 'KIWI' || qn.includes('CAOS') || qn.includes('MAYHEM')) {
@@ -134,7 +134,7 @@ export function classifyQueueMode(input: {
       isAram: true,
       isRanked: false,
       hasAugments: true,
-      strategy: 'Evalúa la banca con el meta ARAM y activa el calificador automático D–S de aumentos.',
+      strategy: 'Compara los campeones de tu banca con el meta de ARAM.',
     };
   }
   if (gm === 'ARAM' || qid === 450 || input.benchEnabled || qn.includes('ARAM')) {

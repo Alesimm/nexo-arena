@@ -185,7 +185,7 @@ function BuyWidget({ plan, version, route = [] }: { plan: BuyPlan; version: stri
     <span className="hud-route">
       {route.map((s) => (
         <span key={s.id} className={cx(s.done && 'done', s.id === plan.target.id && 'on')}>
-          {icon(s.id, 18)}
+          {icon(s.id, 22)}
         </span>
       ))}
     </span>
@@ -207,12 +207,13 @@ function BuyWidget({ plan, version, route = [] }: { plan: BuyPlan; version: stri
   return (
     <div className="hud-buy-box">
       <div className={cx('hud-buy', plan.ready && 'ready')}>
-        <span className="hud-ring" style={{ '--p': `${Math.round(plan.progress * 100)}%` } as CSSProperties}>
-          {icon(plan.target.id, 32)}
-        </span>
+        {icon(plan.target.id, 36)}
         <span className="hud-buy-copy">
           <strong>{plan.target.name}</strong>
-          <small>{plan.ready ? 'Ya te alcanza' : `Faltan ${plan.remaining}`}</small>
+          <small>{plan.ready ? 'Ya te alcanza' : `Faltan ${plan.remaining} de oro`}</small>
+          <span className="hud-bar" aria-hidden="true">
+            <i style={{ transform: `scaleX(${plan.ready ? 1 : plan.progress})` }} />
+          </span>
         </span>
         {!plan.ready && plan.buyNow.length > 0 && (
           <span className="hud-buy-parts" title="Lo que puedes comprar ya">

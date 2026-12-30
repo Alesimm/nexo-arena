@@ -85,12 +85,12 @@ function OverlayAugments({ scale, opacity = 1 }: { scale: number; opacity?: numb
       {augs.cards.map((c) => {
         const extra = c as typeof c & { verdict?: string; lowSample?: boolean; estimated?: boolean };
         const unsure = extra.estimated || extra.lowSample;
-        const tierTxt = unsure ? 'Sin muestra' : `Tier ${extra.tierLabel}`;
+        const tierTxt = unsure ? 'Sin muestra' : `Nota ${extra.tierLabel}`;
         const verdictTxt = unsure ? '' : (extra.verdict ?? '');
         return (
           <div
             key={`${c.slot}-${c.id}`}
-            className={cx('ov-aug-pill compact', AUG_TIER_COLOR[extra.tierLabel] ?? 'tier-c', c.bestPick && 'best', extra.estimated && 'est')}
+            className={cx('ov-aug-pill compact', AUG_TIER_COLOR[extra.tierLabel] ?? 'tier-c', extra.estimated && 'est')}
             style={{ left: `${c.cx * 100}%` }}
           >
             {ver && augs.championId && <img src={img.square(ver, augs.championId)} width={18} height={18} alt="" />}
@@ -98,7 +98,6 @@ function OverlayAugments({ scale, opacity = 1 }: { scale: number; opacity?: numb
               <b>{tierTxt}</b>
               <small>{verdictTxt || augs.championName || ''}</small>
             </span>
-            {c.bestPick && <em className="ov-aug-best">MEJOR</em>}
           </div>
         );
       })}
@@ -294,7 +293,7 @@ export function OverlayPage({ mode }: { mode: string }) {
           </button>
         </div>
         <span className="ov-hint" title="Arrastra desde esta barra para mover el panel">
-          {scouting ? 'Actualizando perfiles…' : `Arrastra · ${hotkeyLabel(overlay.hotkey)}`}
+          {scouting ? 'Actualizando perfiles…' : hotkeyLabel(overlay.hotkey)}
         </span>
         {view && !view.demo && scoutInput.length > 0 && (
           <Btn small kind="ghost" onClick={runOverlayScout} disabled={scouting} title="Actualizar perfiles y rangos">
@@ -390,7 +389,6 @@ export function OverlayPage({ mode }: { mode: string }) {
             <PorofessorCards
               view={view}
               scouts={scouts}
-              compact
               onSelectOpponent={(ch) => {
                 setTargetOpponent(ch);
                 setTab('assist');
@@ -407,7 +405,7 @@ export function OverlayPage({ mode }: { mode: string }) {
         ) : (
           <div className="live-wait">
             <h2>Sin partida en curso</h2>
-            <p>{bridge?.lcu.connected ? 'El cliente está conectado. El panel se llenará al cargar la partida.' : 'Abre League of Legends y entra a una partida para ver el scouting aquí.'}</p>
+            <p>{bridge?.lcu.connected ? 'El cliente está conectado. El panel se llenará al cargar la partida.' : 'Abre League of Legends y entra a una partida para ver aquí a los jugadores.'}</p>
             <Btn kind="primary" onClick={() => setDemo(true)}>
               Ver una partida simulada
             </Btn>

@@ -6,6 +6,7 @@ import { clock, csPerMin, fmtGold, goldLead, killShare, LANE_ROLE, lanePairs, wi
 import { scoutPlayer, type ScoutTag } from '../core/scouting';
 import { detectMapId } from '../core/timers';
 import { computeStats } from '../core/stats';
+import { TIER_ES } from '../core/ranks';
 import type { Player } from '../core/types';
 import { champFromLive, img, useChampions, type Champ } from '../data/ddragon';
 import { useMetaData } from '../data/meta';
@@ -23,7 +24,7 @@ export interface LiveRow {
   champ?: Champ;
   /** Historial del jugador con este campeón dentro del grupo. */
   record?: { games: number; wins: number };
-  /** Etiquetas estilo Porofessor calculadas desde el historial del grupo. */
+  /** Etiquetas calculadas desde el historial del grupo. */
   tags: ScoutTag[];
   isMe: boolean;
 }
@@ -192,19 +193,6 @@ function Items({ row, version, max = 7 }: { row: LiveRow; version: string | null
   );
 }
 
-const TIER_ES: Record<string, string> = {
-  IRON: 'Hierro',
-  BRONZE: 'Bronce',
-  SILVER: 'Plata',
-  GOLD: 'Oro',
-  PLATINUM: 'Platino',
-  EMERALD: 'Esmeralda',
-  DIAMOND: 'Diamante',
-  MASTER: 'Maestro',
-  GRANDMASTER: 'Gran Maestro',
-  CHALLENGER: 'Retador',
-};
-
 function RiotScoutBadges({ scout }: { scout?: RiotAccountScout }) {
   if (!scout) return null;
   const q = scout.solo ?? scout.flex;
@@ -261,7 +249,7 @@ function Cell({ row, side, view, dense, scout }: { row?: LiveRow; side: 'blue' |
           {p.k ?? 0}/{p.d ?? 0}/{p.a ?? 0}
         </strong>
         <small title="Súbditos y súbditos por minuto">
-          {p.cs ?? 0} sub{rate != null ? ` · ${rate.toFixed(1)}/min` : ''}
+          {p.cs ?? 0} CS{rate != null ? ` · ${rate.toFixed(1)}/min` : ''}
         </small>
       </span>
       <Items row={row} version={view.version} max={dense ? 6 : 7} />
@@ -290,7 +278,7 @@ export function LiveBoard({ view, dense, scouts }: { view: LiveView; dense?: boo
         </div>
         <div className="lb-team red">
           <Objectives team={enemy} />
-          <span className="lb-side">{hasMe ? 'Enemigos' : 'Lado rojo'}</span>
+          <span className="lb-side">{hasMe ? 'Rivales' : 'Lado rojo'}</span>
         </div>
       </header>
       <GoldMeter ally={ally} enemy={enemy} hasMe={hasMe} />
@@ -318,7 +306,7 @@ export function LiveBoard({ view, dense, scouts }: { view: LiveView; dense?: boo
   );
 }
 
-/** Tarjetas de partida estilo Blitz con la skin real de cada jugador y barras de daño AD/AP (sin anuncios). */
+/** Tarjetas de partida con la skin real de cada jugador y barras de daño AD/AP (sin anuncios). */
 export function BlitzMatchCards({ view, scouts }: { view: LiveView; scouts?: Record<string, RiotAccountScout> }) {
   const allies = view.pairs.map((p) => p.blue).filter((r): r is LiveRow => Boolean(r));
   const enemies = view.pairs.map((p) => p.red).filter((r): r is LiveRow => Boolean(r));

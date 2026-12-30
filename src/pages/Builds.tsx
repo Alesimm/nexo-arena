@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchOpggPicks, type OpggTierPick } from '../bridge/client';
+import { savedDay } from '../core/matchFormat';
 import { ROLES, ROLE_LABEL } from '../core/types';
 import { img, TAG_LABEL, useChampions, type Champ } from '../data/ddragon';
 import { ChampSelect } from '../ui/bits';
@@ -29,6 +30,7 @@ export function BuildsPage() {
   const [tierList, setTierList] = useState<OpggTierPick[]>([]);
   const [loadingTier, setLoadingTier] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  const [staleSince, setStaleSince] = useState<number | undefined>();
 
   const [sort, setSort] = useState<SortKey>('tier');
   const [showAll, setShowAll] = useState(false);
@@ -41,6 +43,7 @@ export function BuildsPage() {
     return fetchOpggPicks(roleFilter, null, null, force)
       .then((res) => {
         if (res?.tierList) setTierList(res.tierList);
+        if (res) setStaleSince(res.staleSince);
         if (res?.updatedAt) setUpdatedAt(res.updatedAt);
         else if (res) setUpdatedAt(Date.now());
       })
@@ -67,6 +70,7 @@ export function BuildsPage() {
       if (!alive) return;
       setTierList(res?.tierList ?? []);
       setUpdatedAt(res?.updatedAt ?? (res ? Date.now() : null));
+      setStaleSince(res?.staleSince);
       setLoadingTier(false);
     });
     // Refresco automático gratuito del meta cada 15 minutos mientras la vista está abierta.
@@ -75,6 +79,7 @@ export function BuildsPage() {
         if (!alive || !res) return;
         setTierList(res.tierList ?? []);
         setUpdatedAt(res.updatedAt ?? Date.now());
+        setStaleSince(res.staleSince);
       });
     }, 15 * 60_000);
     return () => {
@@ -139,7 +144,7 @@ export function BuildsPage() {
         <div className="builds-detail-bar">
           <div className="row gap-s center-y wrap">
             <Btn small kind="ghost" onClick={() => setSelectedId(null)}>
-              ← Mejores del meta
+              ← Volver a la lista
             </Btn>
             <ChampSelect compact value={selectedChamp.id} onChange={(id) => id && setSelectedId(id)} placeholder="Cambiar campeón" />
             <ChampSelect compact value={rivalId || undefined} onChange={(id) => setRivalId(id ?? '')} placeholder="Contra rival (opcional)" />
@@ -178,7 +183,7 @@ export function BuildsPage() {
     );
   }
 
-  const featured = metaRows.slice(0, 6);
+  const featured = metaRows.slice(0, 3);
   const sortHead = (key: SortKey, label: string) => (
     <button type="button" className={cx('th-sort', sort === key && 'on')} onClick={() => setSort(key)}>
       {label}
@@ -190,8 +195,8 @@ export function BuildsPage() {
     <div className="col gap">
       <header className="page-head">
         <div>
-          <h1>Builds y Meta</h1>
-          <p className="muted">Los campeones más fuertes de clasificatoria en el parche {version}. Abre uno para ver su build, también en Flexible y ARAM.</p>
+          <h1>Builds</h1>
+          <p className="muted">Clasificatoria, parche {version}. Abre un campeón para ver su build, también en Flexible y ARAM.</p>
         </div>
         <div className="row gap-s center-y wrap">
           <Btn small onClick={() => void loadTier(true)} disabled={loadingTier} title="Volver a consultar el meta actual">
@@ -211,7 +216,7 @@ export function BuildsPage() {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar cualquier campeón (Ahri, Lee Sin, Jinx, Darius…)"
+            placeholder="Buscar campeón"
             aria-label="Buscar campeón"
           />
         </div>
@@ -250,7 +255,11 @@ export function BuildsPage() {
 
       {!query.trim() && featured.length > 0 && (
         <section className="col gap-s">
-          <div className="blitz-sec-label">Mejores campeones del meta ({roleFilter === 'ALL' ? 'Todas las líneas' : ROLE_LABEL[roleFilter]})</div>
+          {staleSince && (
+            <div className="notice warn" role="status">
+              La fuente de builds no responde. Esta lista es del {savedDay(staleSince)}.
+            </div>
+          )}
           <div className="builds-featured">
             {featured.map(({ pick, champ }) => {
               const tb = tierBadge(pick.tier);
@@ -265,7 +274,7 @@ export function BuildsPage() {
                   <span className="builds-feat-bg" style={{ backgroundImage: `url(${img.splash(champ.id)})` }} aria-hidden="true" />
                   <span className="builds-feat-scrim" aria-hidden="true" />
                   <div className="builds-feat-top">
-                    <span className={cx('tier-pill', tb.cls)}>Tier {tb.label}</span>
+                    <span className={cx('tier-pill', tb.cls)}>{tb.label}</span>
                     <span className="builds-feat-role">
                       <RoleIcon role={pos} size={12} /> {ROLE_LABEL[pos] ?? pos}
                     </span>
@@ -275,7 +284,7 @@ export function BuildsPage() {
                     <div>
                       <strong>{champ.name}</strong>
                       <small>
-                        <b className="v-win">{(pick.winRate * 100).toFixed(1)}% WR</b> · {(pick.pickRate * 100).toFixed(1)}% de elección · {pick.kda.toFixed(1)} KDA
+                        <b className="v-win">{(pick.winRate * 100).toFixed(1)}% de victorias</b> · {(pick.pickRate * 100).toFixed(1)}% de elección · {pick.kda.toFixed(1)} KDA
                       </small>
                     </div>
                   </div>
@@ -288,7 +297,7 @@ export function BuildsPage() {
 
       <section className="bp-card">
         <div className="row between center-y wrap gap-s">
-          <div className="blitz-sec-label">Tier List del parche {version}</div>
+          <h2>Lista de campeones</h2>
           <small className="muted builds-meta-stamp">
             {loadingTier ? 'Actualizando estadísticas…' : `${metaRows.length} campeones`}
             {updatedAt ? ` · Actualizado ${new Date(updatedAt).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}` : ''}
@@ -310,7 +319,6 @@ export function BuildsPage() {
                     {sortHead(key, label)}
                   </th>
                 ))}
-                <th />
               </tr>
             </thead>
             <tbody>
@@ -340,11 +348,6 @@ export function BuildsPage() {
                     <td className="num muted">{(pick.pickRate * 100).toFixed(1)}%</td>
                     <td className="num muted">{(pick.banRate * 100).toFixed(1)}%</td>
                     <td className="num">{pick.kda.toFixed(2)}</td>
-                    <td className="num">
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        Ver build →
-                      </span>
-                    </td>
                   </tr>
                 );
               })}

@@ -410,8 +410,8 @@ function Overlay() {
       <Group title="Aumentos, panel y barra superior">
         <Switch
           label="Calificar aumentos en ARAM Caos y Arena"
-          hint="Dibuja el nivel S–D sobre cada carta."
-          checked={o.augmentOverlay !== false}
+          hint="Una nota orientativa sobre cada carta, sin porcentajes. Riot limita las estadísticas de aumentos: actívalo si te sirve."
+          checked={o.augmentOverlay === true}
           onChange={(augmentOverlay) => set({ augmentOverlay })}
         />
         <Switch label="Barra superior compacta" hint="Marcador, oro y objetivos." checked={o.autoShow} onChange={(autoShow) => set({ autoShow })} disabled={!o.enabled} />

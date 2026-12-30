@@ -37,7 +37,7 @@ impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            augment_overlay: true,
+            augment_overlay: false,
             show_skill_glow: true,
             show_minimap_timers: true,
             show_cs_gold: true,
@@ -733,6 +733,8 @@ mod tests {
         let mut ov = OverlayState::default();
         assert_eq!(ov.next_to_prewarm(true, |_| false), None, "overlay desactivado");
         ov.config.enabled = true;
+        assert_eq!(ov.next_to_prewarm(true, |l| l != "augments"), None, "notas de aumentos apagadas por defecto");
+        ov.config.augment_overlay = true;
         assert_eq!(ov.next_to_prewarm(true, |_| false), Some("hud"));
         assert_eq!(ov.next_to_prewarm(true, |l| l == "hud"), Some("panel"));
         assert_eq!(ov.next_to_prewarm(true, |l| l != "augments"), Some("augments"));

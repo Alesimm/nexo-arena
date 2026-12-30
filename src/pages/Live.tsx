@@ -259,8 +259,8 @@ export function LivePage() {
             value={liveLayout}
             onChange={setLiveLayout}
             options={[
-              { value: 'poro', label: 'Tarjetas 5v5' },
-              { value: 'cards', label: 'Skins' },
+              { value: 'poro', label: 'Jugadores' },
+              { value: 'cards', label: 'Aspectos' },
               { value: 'board', label: 'Marcador' },
             ]}
           />

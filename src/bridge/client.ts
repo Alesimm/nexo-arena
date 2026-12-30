@@ -366,6 +366,8 @@ export interface OpggProBuild {
 
 export interface OpggBuildData {
   source: 'opgg';
+  /** La fuente no respondió: es la última copia guardada, de esta fecha. */
+  staleSince?: number;
   summary: { games: number; winRate: number; pickRate: number; banRate: number; kda?: number; tier: number; rank?: number } | null;
   core: { ids: number[]; play: number; win: number; winRate: number; pickRate: number } | null;
   altCore?: {
@@ -421,7 +423,7 @@ export async function fetchOpggBuild(champion: string, position: string, mode: s
     const res = await apiFetch(`/bridge/meta/build?${q}`);
     if (!res.ok) return null;
     const data = (await res.json()) as OpggBuildData;
-    setBounded(buildClientCache, ckey, data, 30);
+    if (!data.staleSince) setBounded(buildClientCache, ckey, data, 30);
     return data;
   } catch {
     return null;
@@ -591,6 +593,8 @@ export interface OpggPicksData {
   source: 'opgg';
   sources?: string[];
   updatedAt?: number;
+  /** La fuente no respondió: es la última copia guardada, de esta fecha. */
+  staleSince?: number;
   position: string;
   tierList: OpggTierPick[];
   synergies: OpggSynergyPick[];
@@ -675,7 +679,7 @@ export async function fetchOpggPicks(position: string, ally?: string | null, all
     const res = await apiFetch(`/bridge/meta/picks?${q}`);
     if (!res.ok) return null;
     const data = (await res.json()) as OpggPicksData;
-    setBounded(picksClientCache, ckey, data, 24);
+    if (!data.staleSince) setBounded(picksClientCache, ckey, data, 24);
     return data;
   } catch {
     return null;

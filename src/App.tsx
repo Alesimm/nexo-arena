@@ -1,7 +1,11 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { startWindowDrag } from './bridge/api';
 import { PHASE_LABEL, useBridge, useBridgeValue } from './bridge/client';
+import { HISTORY_EVENT } from './core/history';
 import { clock } from './core/live';
+import { loadLastProfile } from './core/profileCache';
+import { rankLabel } from './core/ranks';
+import { img, useChampions } from './data/ddragon';
 import { closeWindow, minimizeWindow, pushOverlayConfig, pushTrayConfig, pushUpdateConfig, toggleMaximizeWindow, useDesktop } from './desktop';
 import { LEGAL_API_SHORT } from './core/types';
 import { saveSettings, useApp } from './store/store';
@@ -33,7 +37,7 @@ const AnalysisPage = lazy(() => import('./pages/Analysis').then((m) => ({ defaul
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })));
 
 const icon = (d: ReactNode) => (
-  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {d}
   </svg>
 );
@@ -175,6 +179,79 @@ function FloatingReturn({ inChampSelect }: { inChampSelect: boolean }) {
   );
 }
 
+/** La cuenta vinculada, para tenerla a mano en el menú. Se relee cuando cambia el historial. */
+function useSavedAccount() {
+  const [me, setMe] = useState(loadLastProfile);
+  useEffect(() => {
+    // El aviso sale justo antes de guardar el perfil: se lee en la vuelta siguiente.
+    const sync = () => window.setTimeout(() => setMe(loadLastProfile()), 0);
+    window.addEventListener(HISTORY_EVENT, sync);
+    return () => window.removeEventListener(HISTORY_EVENT, sync);
+  }, []);
+  return me;
+}
+
+function SideBar({ appMode, current, onMode, inGame, inChampSelect }: { appMode: 'companion' | 'arena'; current: string; onMode: (m: 'companion' | 'arena') => void; inGame: boolean; inChampSelect: boolean }) {
+  const pending = Boolean(useApp().pending);
+  const inRoom = useRoom().status === 'connected';
+  const me = useSavedAccount();
+  const { data: champs } = useChampions();
+  const items = appMode === 'arena' ? ARENA_NAV : COMPANION_NAV;
+  const busy = inGame || inChampSelect;
+  const dotOf = (path: string) =>
+    path === 'vivo' && busy ? 'live' : (path === 'partida' && pending) || (path === 'salas' && inRoom) ? '' : null;
+  return (
+    <aside className="side">
+      <button
+        type="button"
+        className="brand"
+        onClick={() => navigate('')}
+        onMouseDown={(e) => {
+          if (e.button === 0 && e.target === e.currentTarget) startWindowDrag();
+        }}
+      >
+        <img className="brand-logo" src="./logo-64.webp" width={26} height={26} alt="" />
+        <strong>VeyraLoL</strong>
+      </button>
+      <div className="mode-switch" role="tablist" aria-label="Modo de la aplicación">
+        <button type="button" role="tab" aria-selected={appMode === 'companion'} className={cx(appMode === 'companion' && 'on')} onClick={() => onMode('companion')} title="Partidas en vivo, builds, historial y perfil">
+          <span data-short="C">Companion</span>
+          {appMode !== 'companion' && busy && <i className="nav-dot live" />}
+        </button>
+        <button type="button" role="tab" aria-selected={appMode === 'arena'} className={cx(appMode === 'arena' && 'on')} onClick={() => onMode('arena')} title="Partidas personalizadas, torneos y ranking con amigos">
+          <span data-short="A">Arena</span>
+          {appMode !== 'arena' && (inRoom || pending) && <i className="nav-dot" />}
+        </button>
+      </div>
+      <nav className="side-nav" aria-label="Secciones">
+        {items.map((n) => {
+          const dot = dotOf(n.path);
+          return (
+            <a key={`${appMode}-${n.path}`} href={`#/${n.path}`} className={cx(current === n.path && 'on')} aria-current={current === n.path ? 'page' : undefined} title={n.label}>
+              {n.icon}
+              <span>{n.label}</span>
+              {dot != null && <i className={cx('nav-dot', dot)} />}
+            </a>
+          );
+        })}
+      </nav>
+      <div className="side-foot">
+        <a href="#/ajustes" className={cx((current === 'ajustes' || current === 'riot') && 'on')} title="Ajustes">
+          {icon(<path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4.5v5M10 14.5v5" />)}
+          <span>Ajustes</span>
+        </a>
+        <a href="#/perfil" className="side-me" title={me?.riotId ?? 'Vincular cuenta'}>
+          {me?.profileIconId != null && champs ? <img src={img.profileIcon(champs.version, me.profileIconId)} width={32} height={32} alt="" /> : <i aria-hidden="true">{me ? me.riotId.slice(0, 1).toUpperCase() : '+'}</i>}
+          <span>
+            <strong>{me ? me.riotId.split('#')[0] : 'Vincular cuenta'}</strong>
+            <small>{me ? rankLabel(me.solo ?? me.flex) : 'Solo con tu Riot ID'}</small>
+          </span>
+        </a>
+      </div>
+    </aside>
+  );
+}
+
 export function App() {
   const route = useRoute();
   const { accent, density, fontSize, uiScale, motion } = useApp().settings;
@@ -186,16 +263,9 @@ export function App() {
 function Shell({ route }: { route: string[] }) {
   const app = useApp();
   const desktop = useDesktop();
-  const room = useRoom();
   const current = route[0] ?? '';
   const { overlay, autoOpenLive, closeToTray, autoCheckUpdates, uiScale } = app.settings;
   const appMode = app.settings.appMode ?? 'companion';
-  const navItems = appMode === 'arena' ? ARENA_NAV : COMPANION_NAV;
-  const navRef = useRef<HTMLElement>(null);
-  // Con la ventana estrecha el menú se desplaza: la sección abierta siempre queda a la vista.
-  useEffect(() => {
-    navRef.current?.querySelector('a.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [current, appMode]);
   const [zoomToast, setZoomToast] = useState<number | null>(null);
   const zoomTimer = useRef<number | undefined>(undefined);
 
@@ -283,90 +353,39 @@ function Shell({ route }: { route: string[] }) {
   }, [resultId, autoOpenLive, appMode, current]);
 
   return (
-    <div className="shell top-layout">
+    <div className="shell">
+      <SideBar appMode={appMode} current={current} onMode={switchMode} inGame={inGame} inChampSelect={inChampSelect} />
       <header
         className="topbar"
         onMouseDown={(e) => {
-          if (e.button === 0 && !(e.target as HTMLElement).closest('a, button, input, select, textarea, .topnav, .win-controls, .segmented')) {
+          if (e.button === 0 && !(e.target as HTMLElement).closest('a, button, input, .win-controls')) {
             startWindowDrag();
           }
         }}
         onDoubleClick={(e) => {
-          if (desktop && !(e.target as HTMLElement).closest('a, button, input, select, textarea, .topnav, .win-controls, .segmented')) {
+          if (desktop && !(e.target as HTMLElement).closest('a, button, input, .win-controls')) {
             void toggleMaximizeWindow();
           }
         }}
       >
-        <div className="topbar-left">
-          <button type="button" className="brand compact" onClick={() => navigate('')}>
-            <img className="brand-logo" src="./logo-64.webp" width={28} height={28} alt="" />
-            <strong>VeyraLoL</strong>
-          </button>
-          <div className="mode-switch" role="tablist" aria-label="Modo de la aplicación">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={appMode === 'companion'}
-              className={cx(appMode === 'companion' && 'on')}
-              onClick={() => switchMode('companion')}
-              title="Tracker, partidas en vivo, builds y perfil de League of Legends"
-            >
-              <span>Companion</span>
-              {(inGame || inChampSelect) && <i className="mode-dot live" aria-hidden="true" />}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={appMode === 'arena'}
-              className={cx(appMode === 'arena' && 'on')}
-              onClick={() => switchMode('arena')}
-              title="Partidas personalizadas, torneos, salas online, ranking y ruletas con amigos"
-            >
-              <span>Arena</span>
-              {(room.status === 'connected' || Boolean(app.pending)) && <i className="mode-dot" aria-hidden="true" />}
-            </button>
-          </div>
-          <ClientStatus />
-        </div>
-        <nav
-          ref={navRef}
-          className={cx('topnav', navItems.length > 6 && 'dense')}
-          aria-label="Secciones"
-          onWheel={(e) => {
-            if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) {
-              e.currentTarget.scrollLeft += e.deltaY * 0.7;
-            }
-          }}
-        >
-          {navItems.map((n) => (
-            <a key={`${appMode}-${n.path}`} href={`#/${n.path}`} className={cx(current === n.path && 'on')} aria-current={current === n.path ? 'page' : undefined}>
-              {n.icon}
-              <span>{n.label}</span>
-              {n.path === 'partida' && app.pending && <i className="nav-dot" title="Partida en preparación" />}
-              {n.path === 'vivo' && (inGame || inChampSelect) && <i className="nav-dot live" title={inGame ? 'Partida en curso' : 'Selección de campeones'} />}
-              {n.path === 'salas' && room.status === 'connected' && <i className="nav-dot" title="Conectado a una sala en línea" />}
-            </a>
-          ))}
-        </nav>
+        <button type="button" className="search-hint" onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))}>
+          {icon(<path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zm9 2-4-4" />)}
+          <span>Buscar campeón, sección o Nombre#TAG</span>
+          <kbd>Ctrl K</kbd>
+        </button>
         <div className="topbar-right">
-          <button type="button" className="search-hint" title="Búsqueda rápida" onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))}>
-            Ctrl K
-          </button>
+          <ClientStatus />
           {desktop && (
             <button
               type="button"
               className={cx('ov-subtle-toggle', overlay.enabled && 'on')}
+              aria-pressed={overlay.enabled}
               onClick={() => saveSettings({ overlay: { ...overlay, enabled: !overlay.enabled } })}
               title={overlay.enabled ? 'Overlay activo dentro de partida (clic para desactivar)' : 'Overlay apagado (clic para activar)'}
             >
-              <i aria-hidden="true" />
-              <span>Overlay</span>
+              Overlay {overlay.enabled ? 'activo' : 'apagado'}
             </button>
           )}
-          <a href="#/ajustes" className={cx('top-settings', (current === 'ajustes' || current === 'riot') && 'on')} title="Ajustes">
-            {icon(<path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4.5v5M10 14.5v5" />)}
-            <span>Ajustes</span>
-          </a>
           {desktop && (
             <div className="win-controls" aria-label="Controles de ventana">
               <button type="button" className="win-btn" aria-label="Minimizar" title="Minimizar" onClick={() => void minimizeWindow()}>

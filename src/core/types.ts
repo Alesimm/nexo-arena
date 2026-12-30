@@ -298,7 +298,7 @@ export const defaultSettings = (): Settings => ({
   autoImport: defaultAutoImport(),
   overlay: {
     enabled: false,
-    augmentOverlay: true,
+    augmentOverlay: false,
     hotkey: OVERLAY_HOTKEYS[0],
     autoShow: false,
     corner: 'top-center',

@@ -323,7 +323,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
           const wrPct = Math.round(myStat.winRate * 100);
           const mult = mode === 'mains' ? 2.2 : mode === 'balanced' ? 1.3 : 0.4;
           score += ((myStat.winRate - 0.48) * 45 + Math.min(10, myStat.games * 0.9)) * mult;
-          reasons.unshift(`Tu WR ${wrPct}% (${myStat.games}P)`);
+          reasons.unshift(`Ganas el ${wrPct}% (${myStat.games}P)`);
         } else if (myStat.masteryLevel) {
           const bonus = mode === 'mains' ? 18 : mode === 'balanced' ? 8 : 2;
           score += Math.min(bonus, 3 + myStat.masteryLevel * 1.1);
@@ -450,7 +450,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
       <section className="csug-shell">
         <header className="csug-top">
           <div className="row gap-s center-y wrap">
-            <span className="csug-pill">{modeInfo.hasAugments ? 'Aumentos D–S · ' : ''}{modeInfo.isAram ? modeInfo.label : 'ARAM / Caos'}</span>
+            <span className="csug-pill">{modeInfo.isAram ? modeInfo.label : 'ARAM / Caos'}</span>
             <span className="muted" style={{ fontSize: 12 }}>
               {modeInfo.strategy}
               {hasRoomPicks ? ` · Equipo: ${comp.adPct}% AD / ${comp.apPct}% AP` : ''}
@@ -497,11 +497,11 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
                     </span>
                     <strong>{champ.name}</strong>
                     <small className="csug-rank">
-                      {ev ? `Tier ${tb.label} · ${(ev.winRate * 100).toFixed(1)}% WR ARAM` : 'Evaluando estadísticas…'}
+                      {ev ? `Tier ${tb.label} · ${(ev.winRate * 100).toFixed(1)}% de victorias en ARAM` : 'Evaluando estadísticas…'}
                     </small>
                     <span className="csug-hint">
                       {myStat && myStat.games >= 1
-                        ? `Tu cuenta: ${Math.round(myStat.winRate * 100)}% WR (${myStat.games}P) · Ver build`
+                        ? `Tu cuenta: ${Math.round(myStat.winRate * 100)}% de victorias (${myStat.games}P) · Ver build`
                         : 'Clic para ver build y aumentos'}
                     </span>
                   </button>
@@ -549,7 +549,6 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
             <span className={cx('queue-pill', modeInfo.kind === 'ranked_solo' ? 'solo' : modeInfo.kind === 'ranked_flex' ? 'flex' : modeInfo.isAram ? 'aram' : '')}>
               {modeInfo.label}
             </span>
-            {modeInfo.hasAugments && <span className="scout-tag good">Aumentos D–S activos</span>}
           </div>
           <small className="muted">{modeInfo.strategy}</small>
         </div>
@@ -614,7 +613,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
                         <small>{entry.play.toLocaleString('es')} partidas</small>
                       </span>
                       <span className="csug-twr">
-                        <small>WR</small>
+                        <small>Victorias</small>
                         <b className={entry.winRate >= 0.51 ? 'good' : ''}>{(entry.winRate * 100).toFixed(1)}%</b>
                       </span>
                     </button>
@@ -674,7 +673,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
                         <small>{syn.play.toLocaleString('es')} partidas</small>
                       </span>
                       <span className="csug-twr">
-                        <small>WR</small>
+                        <small>Victorias</small>
                         <b className={syn.winRate >= 0.52 ? 'good' : ''}>{(syn.winRate * 100).toFixed(1)}%</b>
                       </span>
                     </button>
@@ -704,7 +703,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
                     type="button"
                     className="csug-fav-btn"
                     onClick={() => setPreviewChamp(champ)}
-                    title={`${champ.name}${stat.games ? ` · ${Math.round(stat.winRate * 100)}% WR (${stat.games}P)` : ''}${stat.masteryLevel ? ` · Maestría ${stat.masteryLevel}` : ''}`}
+                    title={`${champ.name}${stat.games ? ` · ${Math.round(stat.winRate * 100)}% de victorias (${stat.games}P)` : ''}${stat.masteryLevel ? ` · Maestría ${stat.masteryLevel}` : ''}`}
                   >
                     <img src={img.square(version, champ.id)} width={44} height={44} alt={champ.name} />
                     {stat.games > 0 && <em className={cx('csug-fav-wr', stat.winRate >= 0.52 && 'good')}>{Math.round(stat.winRate * 100)}%</em>}
@@ -755,7 +754,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
               const off = dash - (dash * s.score) / 100;
               return (
                 <button key={s.champ.id} type="button" className="csug-pick-card" onClick={() => setPreviewChamp(s.champ)}>
-                  <span className="csug-score" title={`Afinidad ${s.score}/100 · ${(s.winRate * 100).toFixed(1)}% WR en el parche`}>
+                  <span className="csug-score" title={`Afinidad ${s.score}/100 · ${(s.winRate * 100).toFixed(1)}% de victorias en el parche`}>
                     {s.score}
                     <svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true">
                       <circle cx="9" cy="9" r="7" fill="none" stroke="rgba(255,255,255,.14)" strokeWidth="2.2" />
@@ -769,7 +768,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
                   </span>
                   <strong>{s.champ.name}</strong>
                   <small className="csug-rank">
-                    #{idx + 1} · Meta {(s.winRate * 100).toFixed(1)}% WR
+                    #{idx + 1} · Meta {(s.winRate * 100).toFixed(1)}% de victorias
                     {s.myWr != null ? ` · Tú ${s.myWr}%` : ''}
                   </small>
                   <span className="csug-hint">{s.reasons.slice(0, 2).join(' · ') || 'Clic para ver build'}</span>

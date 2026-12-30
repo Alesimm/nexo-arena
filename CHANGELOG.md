@@ -1,5 +1,23 @@
 # Historial de cambios
 
+## 1.12.0 — 30/12/2026
+
+**Diseño nuevo**
+- Menú lateral con todas las secciones y tu cuenta siempre a mano; arriba quedan la búsqueda (Ctrl + K), el estado de LoL y el overlay. En ventanas estrechas el menú pasa a iconos.
+- Colores, letra, esquinas y espacios unificados en toda la app. Los bloques se separan por tono y el color de acento queda para lo elegido y la acción principal.
+- Inicio con tu perfil, tus últimas partidas, tus campeones y los mejores de cada línea.
+- Jugadores de la partida en dos tablas, una por equipo, con rango, temporada, resultados con el campeón, KDA y súbditos. Un clic abre objetos y la build contra ese rival.
+- Overlay a juego: panel más limpio, pestañas visibles también en el tamaño mínimo y una barra de oro para la próxima compra.
+- Builds, Análisis, Mi perfil, Tracker y las pantallas de Arena siguen el mismo estilo.
+
+**Cambiado**
+- Si la fuente de builds no responde, se enseña la última copia guardada con su fecha, también tras un cambio de parche.
+- Las notas de aumentos vienen apagadas en instalaciones nuevas y ya no señalan una carta como la mejor. Se activan en Ajustes → Overlay y HUD.
+
+**Proyecto**
+- Licencia MIT.
+- Pruebas automáticas en GitHub con cada cambio.
+
 ## 1.11.0 — 30/12/2026
 
 **Nuevo**

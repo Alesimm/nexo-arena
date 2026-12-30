@@ -11,11 +11,22 @@ export const ACCENT_COLORS: Record<Accent, { label: string; base: string; hover:
 };
 
 /** Aplica al documento el acento, densidad, tamaño de fuente, escala y animaciones. */
+/** Tinta que mejor se lee sobre un color de fondo (contraste WCAG). */
+function inkOn(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return 1.05 / (lum + 0.05) > (lum + 0.05) / 0.056 ? '#ffffff' : '#140c04';
+}
+
 export function applyTheme(settings: Pick<Settings, 'accent' | 'density' | 'fontSize' | 'uiScale' | 'motion'>): void {
   const root = document.documentElement;
   const c = ACCENT_COLORS[settings.accent] ?? ACCENT_COLORS.amber;
   const safeScale = Math.max(0.8, Math.min(1.25, Number(settings.uiScale) || 0.96));
   root.style.setProperty('--accent', c.base);
+  root.style.setProperty('--on-accent', inkOn(c.base));
   root.style.setProperty('--accent-hover', c.hover);
   root.style.setProperty('--accent-text', c.text);
   root.style.setProperty('--ui-scale', String(safeScale));

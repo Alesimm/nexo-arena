@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { fetchTrackerMatchDetail, matchPlayer, useBridgeValue, type LcuMatchItem, type RiotRankInfo, type TrackerMatchItem } from '../bridge/client';
 import { useMyProfile } from '../bridge/profile';
+import { fmtAgo, fmtDur, QUEUE_NAME } from '../core/matchFormat';
 import { rankLabel, TIER_COLOR, TIER_ES } from '../core/ranks';
 import { img, useChampions } from '../data/ddragon';
 import { SPELL_BY_KEY } from '../data/meta';
@@ -9,33 +10,6 @@ import { ChampIcon, WinBar } from '../ui/bits';
 import { MatchDetailModal } from '../ui/MatchDetailModal';
 import { askConfirm, Btn, cx, Empty, Panel, pct, plural, Segmented } from '../ui/kit';
 import { LinkAccount } from '../ui/LinkAccount';
-
-const QUEUE_NAME: Record<number, string> = {
-  400: 'Normal reclutamiento',
-  420: 'Solo / Dúo',
-  430: 'Selección a ciegas',
-  440: 'Flexible',
-  450: 'ARAM',
-  480: 'Partida rápida',
-  490: 'Partida rápida',
-  1700: 'Arena',
-  0: 'Personalizada',
-};
-
-function fmtAgo(at: number): string {
-  const diff = Math.max(0, Date.now() - at);
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 60) return `Hace ${Math.max(1, mins)} min`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `Hace ${hrs} h`;
-  return `Hace ${Math.floor(hrs / 24)} d`;
-}
-
-function fmtDur(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
 
 function matchBadges(m: LcuMatchItem): { label: string; tone: 'gold' | 'good' | 'info' }[] {
   const out: { label: string; tone: 'gold' | 'good' | 'info' }[] = [];
@@ -363,7 +337,6 @@ export function MyProfilePage() {
                             </span>
                             <span>· {fmtDur(m.durationSec)}</span>
                             <span>· {fmtAgo(m.at)}</span>
-                            <span className="bp-match-cta">Ver detalles →</span>
                           </div>
                           <div className="bp-match-metrics">
                             <div>
@@ -373,7 +346,7 @@ export function MyProfilePage() {
                               </small>
                             </div>
                             <div>
-                              <strong>{dpm} daño/min</strong>
+                              <strong>{dpm.toLocaleString('es')} daño/min</strong>
                               <small>{m.damage.toLocaleString('es')} en total</small>
                             </div>
                             <div>

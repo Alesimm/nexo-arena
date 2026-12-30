@@ -3,25 +3,19 @@ import { fetchOpggPicks, type OpggTierPick } from '../bridge/client';
 import { useHistory, useMyProfile } from '../bridge/profile';
 import { resolveBracket, tournamentChampion } from '../core/bracket';
 import { isRealGame, lastSession, sessionAdvice } from '../core/progress';
+import { fmtAgo, QUEUE_NAME } from '../core/matchFormat';
 import { rankLabel } from '../core/ranks';
 import { computeStats } from '../core/stats';
-import { FORMAT_LABEL, REGIONS, ROLE_LABEL } from '../core/types';
+import { FORMAT_LABEL, REGIONS, ROLE_LABEL, ROLES } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
 import { useDesktop } from '../desktop';
 import { loadDemoPlayers, saveSettings, useApp } from '../store/store';
 import { Avatar, playerName } from '../ui/bits';
-import { Btn, cx, fmtDate, navigate, Panel, pct, plural, RoleIcon, tierBadge } from '../ui/kit';
+import { Btn, cx, fmtDate, navigate, Panel, pct, plural, RoleIcon } from '../ui/kit';
 import { LinkAccount } from '../ui/LinkAccount';
 import { LiveBanner } from '../ui/LiveBanner';
 
 const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
-
-const ARENA_ACTIONS: { path: string; title: string; text: string; icon: string }[] = [
-  { path: 'partida', title: 'Partida personalizada', text: 'Reparte equipos equilibrados y roles', icon: 'M4 4l10 10M20 4 10 14M6 16l2 2M18 16l-2 2M4 20l3-3M20 20l-3-3' },
-  { path: 'torneos', title: 'Torneos', text: 'Cuadros BO1, BO3 o BO5 en vivo', icon: 'M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 3 1.5 5 4 5m8-5h4c0 3-1.5 5-4 5m-4 3v4m-4 2h8' },
-  { path: 'salas', title: 'Salas en línea', text: 'Conecta con amigos P2P gratis', icon: 'M16 11a3 3 0 1 0-3-3m3 13v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m19 0v-2a3.5 3.5 0 0 0-2.5-3.4M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z' },
-  { path: 'ruletas', title: 'Ruletas', text: 'Equipos, roles y dado de primer pick', icon: 'M12 3v18m9-9H3m15.4-6.4L5.6 18.4m12.8 0L5.6 5.6M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z' },
-];
 
 // ───────────────────────── Inicio: Modo Companion LoL ─────────────────────────
 
@@ -56,22 +50,27 @@ function CompanionHome() {
     return map;
   }, [champs]);
 
-  const topMeta = useMemo(() => {
-    const seen = new Set<string>();
-    const out: { pick: OpggTierPick; champ: Champ }[] = [];
-    for (const pick of tierList) {
-      const champ = champByNorm.get(norm(pick.name));
-      if (!champ || seen.has(champ.id)) continue;
-      seen.add(champ.id);
-      out.push({ pick, champ });
-    }
-    return out.sort((a, b) => a.pick.tier - b.pick.tier || b.pick.winRate - a.pick.winRate).slice(0, 6);
-  }, [tierList, champByNorm]);
+  /** Los cuatro mejores de cada línea. */
+  const byRole = useMemo(
+    () =>
+      ROLES.map((role) => ({
+        role,
+        picks: tierList
+          .filter((t) => t.position === role)
+          .flatMap((pick) => {
+            const champ = champByNorm.get(norm(pick.name));
+            return champ ? [{ pick, champ }] : [];
+          })
+          .sort((a, b) => a.pick.tier - b.pick.tier || b.pick.winRate - a.pick.winRate)
+          .slice(0, 4),
+      })).filter((r) => r.picks.length > 0),
+    [tierList, champByNorm],
+  );
 
   const games = history.matches.length ? history.matches : (me?.matches ?? []);
   const session = useMemo(() => lastSession(games), [games]);
   const advice = sessionAdvice(session);
-  const last = games.filter(isRealGame).slice(0, 10);
+  const last = games.filter(isRealGame).slice(0, 8);
   const mains = useMemo(() => {
     const by = new Map<string, { games: number; wins: number }>();
     for (const g of games.slice(0, 60).filter(isRealGame)) {
@@ -82,9 +81,9 @@ function CompanionHome() {
       .map(([key, v]) => ({ champ: champs?.byKey[key], ...v }))
       .filter((m): m is { champ: Champ; games: number; wins: number } => Boolean(m.champ))
       .sort((a, b) => b.games - a.games)
-      .slice(0, 5);
+      .slice(0, 8);
   }, [games, champs]);
-  const art = mains[0]?.champ.id ?? topMeta[0]?.champ.id;
+  const art = mains[0]?.champ.id ?? byRole[0]?.picks[0]?.champ.id;
 
   const submitSearch = (e: FormEvent) => {
     e.preventDefault();
@@ -119,217 +118,208 @@ function CompanionHome() {
     navigate('builds');
   };
 
+  const search = (
+    <form className="comp-search-bar" onSubmit={submitSearch}>
+      <div className="trk-search-input-wrap">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="M21 21l-4.35-4.35" />
+        </svg>
+        <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar jugador: Nombre#TAG" aria-label="Buscar jugador por Riot ID" autoComplete="off" spellCheck={false} />
+      </div>
+      <select value={region} onChange={(e) => setRegion(e.target.value)} aria-label="Región" className="trk-region-sel">
+        {REGIONS.map((r) => (
+          <option key={r} value={r}>
+            {r}
+          </option>
+        ))}
+      </select>
+      <Btn kind="primary" type="submit">
+        Buscar
+      </Btn>
+      <Btn type="button" kind="ghost" onClick={openMulti}>
+        Varios a la vez
+      </Btn>
+    </form>
+  );
+  const wins = last.filter((g) => g.win).length;
+
   return (
     <div className="comp-home">
-      <section className="comp-hero">
+      <section className={cx('comp-hero', me && 'known')}>
         {art && <div key={art} className="comp-hero-art" style={{ backgroundImage: `url(${img.splash(art)})` }} aria-hidden="true" />}
-        <h1>{me ? `Hola, ${me.riotId.split('#')[0]}` : 'Tu ventaja en cada partida'}</h1>
-        <p className="hero-sub">
-          {me ? 'Busca a un jugador o sigue donde lo dejaste.' : 'Builds, runas en un clic, historial de cualquier jugador y ayuda dentro de la partida. Gratis.'}
-        </p>
-
-        <form className="comp-search-bar" onSubmit={submitSearch}>
-          <div className="trk-search-input-wrap">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="7" />
-              <path d="M21 21l-4.35-4.35" />
-            </svg>
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Buscar jugador por Riot ID (ej. Nombre#LAS)"
-              aria-label="Buscar jugador por Riot ID"
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </div>
-          <select value={region} onChange={(e) => setRegion(e.target.value)} aria-label="Región" className="trk-region-sel">
-            {REGIONS.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
-          <Btn kind="primary" type="submit">
-            Buscar jugador
-          </Btn>
-          <Btn type="button" onClick={openMulti}>
-            Multibúsqueda
-          </Btn>
-        </form>
+        {me ? (
+          <>
+            <a href="#/perfil" className="hero-me">
+              {me.profileIconId != null && champs?.version && <img src={img.profileIcon(champs.version, me.profileIconId)} width={64} height={64} alt="" />}
+              <span>
+                <h1>
+                  {me.riotId.split('#')[0]}
+                  <small>#{me.riotId.split('#')[1] ?? ''}</small>
+                </h1>
+                <small>Nivel {me.level ?? '—'}</small>
+              </span>
+            </a>
+            <div className="hero-ranks">
+              {[
+                ['Solo / Dúo', me.solo] as const,
+                ['Flexible', me.flex] as const,
+              ].map(([label, q]) => (
+                <div key={label}>
+                  <img src={img.rankCrest(q?.tier)} width={46} height={46} alt="" />
+                  <span>
+                    <small>{label}</small>
+                    <strong>{rankLabel(q)}</strong>
+                    {q && (
+                      <small>
+                        {q.wins}V {q.losses}D · {pct(q.wins / Math.max(1, q.wins + q.losses))}
+                      </small>
+                    )}
+                  </span>
+                </div>
+              ))}
+              {session && (
+                <div className="hero-session">
+                  <span>
+                    <small>{session.active ? 'Sesión en curso' : 'Última sesión'}</small>
+                    <strong>
+                      {session.wins}V {session.losses}D
+                    </strong>
+                    <small>{session.kda.toFixed(1)} KDA</small>
+                  </span>
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <h1>Todo lo que necesitas para jugar mejor</h1>
+            <p className="hero-sub">Builds y runas en un clic, el historial de cualquier jugador y ayuda dentro de la partida.</p>
+          </>
+        )}
+        {search}
       </section>
 
       <LiveBanner action />
+      {advice && <div className="notice warn">{advice}</div>}
 
       {!me ? (
         <LinkAccount onLink={link} loading={loading} error={error} />
       ) : (
-        <div className="home-cards">
-          <section className="home-card">
-            <header>
-              <h2>Tu cuenta</h2>
-              <a href="#/perfil">Ver perfil</a>
-            </header>
-            <div className="home-me">
-              {me.profileIconId != null && champs?.version && <img src={img.profileIcon(champs.version, me.profileIconId)} width={48} height={48} alt="" />}
-              <div>
-                <strong>{me.riotId}</strong>
-                <small>Nivel {me.level ?? '—'}</small>
-              </div>
-            </div>
-            {[
-              ['Solo / Dúo', me.solo] as const,
-              ['Flexible', me.flex] as const,
-            ].map(([label, q]) => (
-              <div key={label} className="home-rank">
-                <img src={img.rankCrest(q?.tier)} width={30} height={30} alt="" />
-                <span>
-                  <small>{label}</small>
-                  <strong>{rankLabel(q)}</strong>
-                </span>
-                {q && <em>{pct(q.wins / Math.max(1, q.wins + q.losses))}</em>}
-              </div>
-            ))}
-          </section>
-
-          <section className="home-card">
-            <header>
-              <h2>Tu progreso</h2>
-              <a href="#/analisis">Ver análisis</a>
-            </header>
-            {session ? (
-              <>
-                <div className="home-session">
-                  <strong>
-                    {session.wins}V {session.losses}D
-                  </strong>
-                  <small>
-                    {session.active ? 'en la sesión de ahora' : 'en tu última sesión'} · {session.kda.toFixed(1)} KDA
-                  </small>
-                </div>
-                <div className="home-form" aria-label={`Últimas ${last.length} partidas`}>
-                  {last.map((g) => {
-                    const c = champs?.byKey[g.championKey];
-                    return (
-                      <span key={g.id} className={g.win ? 'win' : 'loss'} title={`${c?.name ?? 'Campeón'} · ${g.win ? 'Victoria' : 'Derrota'} · ${g.k}/${g.d}/${g.a}`}>
-                        {c && champs ? <img src={img.square(champs.version, c.id)} width={30} height={30} alt="" /> : <i />}
-                      </span>
-                    );
-                  })}
-                </div>
-                <p>{advice ?? `${pct(last.filter((g) => g.win).length / last.length)} de victorias en las últimas ${last.length}, de la más reciente a la más antigua.`}</p>
-              </>
+        <div className="home-cols">
+          <Panel
+            title="Últimas partidas"
+            actions={
+              <a href="#/analisis" className="more">
+                {last.length ? `${wins}V ${last.length - wins}D · ` : ''}Ver análisis
+              </a>
+            }
+          >
+            {last.length ? (
+              <ul className="mini-matches">
+                {last.map((g) => {
+                  const c = champs?.byKey[g.championKey];
+                  return (
+                    <li key={g.id}>
+                      <a href="#/analisis" className={g.win ? 'win' : 'loss'}>
+                        {c && champs ? <img src={img.square(champs.version, c.id)} width={36} height={36} alt="" /> : <i />}
+                        <span>
+                          <strong>{c?.name ?? 'Campeón'}</strong>
+                          <small>
+                            {QUEUE_NAME[g.queueId] ?? g.mode} · {fmtAgo(g.at).toLowerCase()}
+                          </small>
+                        </span>
+                        <b className="res">{g.win ? 'Victoria' : 'Derrota'}</b>
+                        <span className="nums">
+                          <strong>
+                            {g.k}/{g.d}/{g.a}
+                          </strong>
+                          <small>{((g.k + g.a) / Math.max(1, g.d)).toFixed(1)} KDA</small>
+                        </span>
+                        <span className="nums">
+                          <strong>{(g.cs / Math.max(1, g.durationSec / 60)).toFixed(1)}</strong>
+                          <small>CS/min</small>
+                        </span>
+                        <span className="items">
+                          {champs && g.items.filter(Boolean).slice(0, 6).map((id, i) => <img key={i} src={img.item(champs.version, id)} width={24} height={24} alt="" loading="lazy" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />)}
+                        </span>
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
             ) : (
-              <p>Tu próxima partida aparecerá aquí con su análisis.</p>
+              <p className="muted">Tu próxima partida aparecerá aquí con su análisis.</p>
             )}
-          </section>
+          </Panel>
 
-          <section className="home-card">
-            <header>
-              <h2>Tus campeones</h2>
-              <a href="#/builds">Todas las builds</a>
-            </header>
+          <Panel
+            title="Tus campeones"
+            actions={
+              <a href="#/perfil" className="more">
+                Ver todos
+              </a>
+            }
+          >
             {mains.length ? (
               <ul className="home-mains">
                 {mains.map((m) => (
                   <li key={m.champ.id}>
                     <button type="button" onClick={() => openBuild(m.champ)} title={`Ver la build de ${m.champ.name}`}>
-                      {champs && <img src={img.square(champs.version, m.champ.id)} width={30} height={30} alt="" />}
+                      {champs && <img src={img.square(champs.version, m.champ.id)} width={32} height={32} alt="" />}
                       <strong>{m.champ.name}</strong>
                       <small>{plural(m.games, 'partida')}</small>
-                      <em>{pct(m.wins / m.games)}</em>
+                      <em className={m.games < 3 ? undefined : m.wins / m.games >= 0.5 ? 'up' : 'down'}>{pct(m.wins / m.games)}</em>
                     </button>
                   </li>
                 ))}
               </ul>
             ) : (
-              <p>Aquí verás los campeones que más juegas y su build a un clic.</p>
+              <p className="muted">Aquí verás los campeones que más juegas y su build a un clic.</p>
             )}
-          </section>
+          </Panel>
         </div>
       )}
 
-      {desktop && (
-        <section className="home-overlay">
-          <span className={cx('home-overlay-dot', overlay.enabled && 'on')} aria-hidden="true" />
-          <div>
-            <strong>{overlay.enabled ? 'El overlay está listo para tu próxima partida' : 'El overlay está apagado'}</strong>
-            <small>Habilidad que toca subir, tiempos del minimapa y próxima compra, sobre el juego.</small>
-          </div>
-          <Btn small kind="ghost" onClick={() => navigate('ajustes/overlay')}>
-            Configurar
-          </Btn>
-          {!overlay.enabled && (
-            <Btn small kind="primary" onClick={() => saveSettings({ overlay: { ...overlay, enabled: true } })}>
-              Activar
-            </Btn>
-          )}
-        </section>
-      )}
-
-      {topMeta.length > 0 && champs?.version && (
+      {byRole.length > 0 && champs?.version && (
         <Panel
-          title="Los más fuertes del parche"
+          title={`Mejores campeones del parche ${champs.version.split('.').slice(0, 2).join('.')}`}
           actions={
-            <Btn small kind="ghost" onClick={() => navigate('builds')}>
-              Ver la lista completa
-            </Btn>
+            <a href="#/builds" className="more">
+              Lista completa
+            </a>
           }
         >
-          <div className="builds-featured">
-            {topMeta.map(({ pick, champ }) => {
-              const tb = tierBadge(pick.tier);
-              const pos = pick.position ?? 'MID';
-              return (
-                <button
-                  key={`${champ.id}-${pos}`}
-                  type="button"
-                  className="builds-feat-card"
-                  onClick={() => openBuild(champ, pos)}
-                >
-                  <span
-                    className="builds-feat-bg"
-                    style={{ backgroundImage: `url(${img.splash(champ.id)})` }}
-                    aria-hidden="true"
-                  />
-                  <span className="builds-feat-scrim" aria-hidden="true" />
-                  <div className="builds-feat-top">
-                    <span className={cx('tier-pill', tb.cls)}>Tier {tb.label}</span>
-                    <span className="builds-feat-role">
-                      <RoleIcon role={pos} size={12} /> {ROLE_LABEL[pos] ?? pos}
-                    </span>
-                  </div>
-                  <div className="builds-feat-foot">
-                    <img src={img.square(champs.version, champ.id)} width={42} height={42} alt={champ.name} />
-                    <div>
-                      <strong>{champ.name}</strong>
-                      <small>
-                        <b className="v-win">{(pick.winRate * 100).toFixed(1)}% WR</b> · {(pick.pickRate * 100).toFixed(1)}% de elección · {pick.kda.toFixed(1)} KDA
-                      </small>
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
+          <div className="role-cols">
+            {byRole.map(({ role, picks }) => (
+              <section key={role}>
+                <h3>
+                  <RoleIcon role={role} size={15} /> {ROLE_LABEL[role] ?? role}
+                </h3>
+                {picks.map(({ pick, champ }) => (
+                  <button key={champ.id} type="button" onClick={() => openBuild(champ, role)} title={`Ver la build de ${champ.name}`}>
+                    <img src={img.square(champs.version, champ.id)} width={32} height={32} alt="" />
+                    <strong>{champ.name}</strong>
+                    <em>{(pick.winRate * 100).toFixed(1)} %</em>
+                  </button>
+                ))}
+              </section>
+            ))}
           </div>
         </Panel>
       )}
 
-      <button
-        type="button"
-        className="mode-cta-banner"
-        onClick={() => {
-          saveSettings({ appMode: 'arena' });
-          navigate('');
-        }}
-      >
-        <div>
-          <strong>¿Juegas con amigos?</strong>
-          <small className="muted block">Arena reparte equipos parejos, organiza torneos y lleva el ranking del grupo.</small>
+      {desktop && !overlay.enabled && (
+        <div className="notice">
+          <div>
+            <strong>El overlay está apagado</strong>
+            <span>Muestra sobre el juego la habilidad que toca, los tiempos del minimapa y la próxima compra.</span>
+          </div>
+          <Btn small kind="primary" onClick={() => saveSettings({ overlay: { ...overlay, enabled: true } })}>
+            Activar
+          </Btn>
         </div>
-        <span className="btn sm">Abrir Arena</span>
-      </button>
+      )}
     </div>
   );
 }
@@ -364,11 +354,7 @@ function ArenaHome() {
       <div className="home-main">
         <section className="hero">
           {art && champs?.byId[art] && <div className="hero-art" style={{ backgroundImage: `url(${img.splash(art)})` }} aria-hidden="true" />}
-          <span className="hero-kicker">Arena Amigos · Personalizadas y torneos</span>
-          <h1>
-            {app.settings.groupName}
-            <span className="hero-dot" aria-hidden="true">.</span>
-          </h1>
+          <h1>{app.settings.groupName}</h1>
           <p className="hero-sub">
             {app.players.length
               ? `${plural(app.players.length, 'jugador', 'jugadores')} · ${plural(app.games.length, 'partida')} · ${plural(app.tournaments.length, 'torneo')}`
@@ -383,31 +369,9 @@ function ArenaHome() {
           </div>
         </section>
 
-        <div className="action-grid">
-          {ARENA_ACTIONS.map((a) => (
-            <button key={a.path} type="button" className="action-card" onClick={() => navigate(a.path)}>
-              <span className="action-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d={a.icon} />
-                </svg>
-              </span>
-              <span className="action-copy">
-                <strong>{a.title}</strong>
-                <small>{a.text}</small>
-              </span>
-              <span className="action-arrow" aria-hidden="true">→</span>
-            </button>
-          ))}
-        </div>
-
         {onboarding && (
           <Panel
-            title={
-              <span className="panel-title-mark">
-                <i aria-hidden="true" />
-                Primeros pasos
-              </span>
-            }
+            title="Primeros pasos"
             actions={
               <span className="row gap-s center-y">
                 <small className="muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -421,17 +385,17 @@ function ArenaHome() {
               </span>
             }
           >
-            <ol className="steps timeline">
+            <ol className="steps">
               {steps.map((s, i) => (
                 <li key={s.title} className={s.done ? 'done' : i === next ? 'next' : undefined}>
                   <i>{s.done ? '✓' : i + 1}</i>
-                  <strong>{s.title}</strong>
-                  <small>{s.text}</small>
-                  {s.done ? (
-                    <span className="step-done-txt">✓ Listo</span>
-                  ) : (
+                  <span>
+                    <strong>{s.title}</strong>
+                    <small>{s.text}</small>
+                  </span>
+                  {!s.done && (
                     <Btn small kind={i === next ? 'primary' : 'default'} onClick={() => navigate(s.go)}>
-                      → {s.cta}
+                      {s.cta}
                     </Btn>
                   )}
                 </li>
@@ -445,7 +409,7 @@ function ArenaHome() {
             title="Últimas partidas"
             actions={
               <Btn small onClick={() => navigate('partida')}>
-                + Jugar
+                Nueva partida
               </Btn>
             }
           >
@@ -497,15 +461,10 @@ function ArenaHome() {
       {app.players.length > 0 && (
         <aside className="home-rail">
           <Panel
-            title={
-              <span className="panel-title-mark">
-                <i aria-hidden="true" />
-                Clasificación
-              </span>
-            }
+            title="Clasificación"
             actions={
               <Btn small kind="ghost" onClick={() => navigate('clasificacion')}>
-                Ver todo →
+                Ver todo
               </Btn>
             }
           >

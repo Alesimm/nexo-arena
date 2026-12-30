@@ -1,7 +1,8 @@
 {
   "name": "veyralol",
   "private": true,
-  "version": "1.11.0",
+  "version": "1.12.0",
+  "license": "MIT",
   "description": "Plataforma privada de partidas personalizadas, torneos, tracker y marcador en vivo para League of Legends",
   "type": "module",
   "scripts": {
@@ -9,6 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "dev:puente": "cargo test --manifest-path src-tauri/Cargo.toml dev_server -- --ignored --nocapture",
     "app": "tauri dev",
     "dist": "tauri build"
   },
@@ -28,6 +30,7 @@
   "productName": "VeyraLoL",
   "author": "Alesimm",
   "dependencies": {
+    "@fontsource-variable/archivo": "^6.0.1",
     "@tauri-apps/api": "^2.5.0",
     "peerjs": "^1.5.5"
   }

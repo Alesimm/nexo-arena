@@ -14,6 +14,7 @@ import { analyzeMatchup, csBenchmark, HEAVY_HEALERS, pickRuneRecommendation, tea
 import { computeBuyPlan, ownsItem, rankSituational } from '../core/buy';
 import { advantageOf, laneAdvice } from '../core/laneAdvice';
 import { classifyQueueMode, LANE_ROLE } from '../core/live';
+import { savedDay } from '../core/matchFormat';
 import { LANE_POS_LABEL, LANE_POSITIONS, toLanePos } from '../core/roles';
 import { buildVariants, isFinished, variantForKeystone } from '../core/variants';
 import { img, loadAbilities, useChampions, type Champ, type ChampAbility } from '../data/ddragon';
@@ -351,7 +352,7 @@ export function BlitzBuildBoard({
               <span className="tag">{plan.archetype}</span>
               {opgg?.summary && (
                 <span className={cx('wr-pill', opgg.summary.winRate >= 0.51 ? 'good' : opgg.summary.winRate < 0.48 ? 'warn' : '')}>
-                  {(opgg.summary.winRate * 100).toFixed(1)}% WR
+                  {(opgg.summary.winRate * 100).toFixed(1)}% de victorias
                 </span>
               )}
               <span className="muted" style={{ fontSize: 12 }}>
@@ -388,6 +389,12 @@ export function BlitzBuildBoard({
       {exportMsg && (
         <div className={cx('notice', exportMsg.tone === 'ok' ? 'ok' : 'warn')} style={{ padding: '8px 12px', fontSize: 12.5 }}>
           {exportMsg.text}
+        </div>
+      )}
+
+      {opgg?.staleSince && (
+        <div className="notice warn" role="status">
+          La fuente de builds no responde. Estos datos son del {savedDay(opgg.staleSince)}.
         </div>
       )}
 
@@ -575,7 +582,7 @@ export function BlitzBuildBoard({
                 {opgg?.skills && opgg.skills.play > 0 && (
                   <div className="row gap-s center-y">
                     <span className={cx('wr-pill', opgg.skills.win / opgg.skills.play >= 0.5 ? 'good' : 'warn')} style={{ marginLeft: 0 }}>
-                      {Math.round((opgg.skills.win / opgg.skills.play) * 100)}% WR
+                      {Math.round((opgg.skills.win / opgg.skills.play) * 100)}% de victorias
                     </span>
                     <small className="muted">{opgg.skills.play.toLocaleString('es')} partidas</small>
                   </div>
@@ -629,7 +636,7 @@ export function BlitzBuildBoard({
           {!loading && planCard}
           {mapId === 12 && opgg?.augments && opgg.augments.length > 0 && (
             <div className="blitz-row">
-              <span className="blitz-sec-label">Aumentos recomendados (ARAM Caos)</span>
+              <span className="blitz-sec-label">Aumentos a tener en cuenta (ARAM Caos)</span>
               <div className="aug-grid">
                 {opgg.augments.slice(0, 6).map((aug) => {
                   const tb = tierBadge(aug.tier);
@@ -652,11 +659,11 @@ export function BlitzBuildBoard({
               <div className="row between center-y wrap gap-s">
                 <div className="row gap-s center-y">
                   <img src={img.square(version, laneOpponent.id)} width={26} height={26} alt={laneOpponent.name} style={{ borderRadius: 6 }} />
-                  <strong>Guía de línea: {champ.name} vs {laneOpponent.name}</strong>
+                  <strong>{champ.name} contra {laneOpponent.name}</strong>
                 </div>
                 {matchup.matchupWinRate != null && (
                   <span className={cx('wr-pill', matchup.matchupWinRate >= 0.5 ? 'good' : 'warn')} style={{ marginLeft: 0 }}>
-                    {(matchup.matchupWinRate * 100).toFixed(1)}% WR {matchup.matchupGames > 0 ? `(${matchup.matchupGames.toLocaleString('es')})` : ''}
+                    {(matchup.matchupWinRate * 100).toFixed(1)}% de victorias{matchup.matchupGames > 0 ? ` en ${matchup.matchupGames.toLocaleString('es')} partidas` : ''}
                   </span>
                 )}
               </div>
@@ -668,12 +675,12 @@ export function BlitzBuildBoard({
                 )}
                 {matchup.soloKillAdvantage && (
                   <span className={cx('scout-tag', duelMine ? 'good' : 'warn')}>
-                    1v1 letal: {matchup.soloKillAdvantage}
+                    Duelo: {matchup.soloKillAdvantage}
                   </span>
                 )}
                 {matchup.coreItems.length > 0 && (
                   <span className="row gap-s center-y" style={{ marginLeft: 'auto' }}>
-                    <small className="muted">Core vs rival:</small>
+                    <small className="muted">Objetos que funcionan</small>
                     {matchup.coreItems.slice(0, 3).map((id) => (
                       <img key={id} src={img.item(version, id)} width={24} height={24} alt="" style={{ borderRadius: 5, border: '1px solid var(--border-strong)' }} />
                     ))}
@@ -693,7 +700,7 @@ export function BlitzBuildBoard({
             <div className="blitz-insights-grid">
               {((opgg?.counters?.length ?? 0) > 0 || tips.length > 0) && (
                 <div className="blitz-box">
-                  <div className="blitz-sec-label">Enfrentamientos difíciles y lectura de partida</div>
+                  <div className="blitz-sec-label">Enfrentamientos difíciles</div>
                   {opgg?.counters && opgg.counters.length > 0 && (
                     <div className="row gap-s wrap">
                       {opgg.counters.slice(0, 4).map((c) => {
@@ -703,12 +710,12 @@ export function BlitzBuildBoard({
                             key={c.championId}
                             type="button"
                             className="meta-pill clickable"
-                            title={`${c.play} partidas · ${Math.round(c.winRate * 100)}% WR · Clic para ver guía vs ${c.name}`}
+                            title={`${c.play} partidas · ${Math.round(c.winRate * 100)}% de victorias · Clic para ver la guía contra ${c.name}`}
                             onClick={() => ch && onSelectCounter?.(ch)}
                           >
                             {ch && <img src={img.square(version, ch.id)} width={20} height={20} alt={c.name} />}
                             <small>{c.name}</small>
-                            <b style={{ fontSize: 11, color: '#fca5a5' }}>{Math.round(c.winRate * 100)}%</b>
+                            <b style={{ fontSize: 11, color: 'var(--red)' }}>{Math.round(c.winRate * 100)}%</b>
                           </button>
                         );
                       })}

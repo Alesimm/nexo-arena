@@ -60,7 +60,7 @@ impl DiskCache {
         if let Some(expected) = patch.filter(|p| !p.is_empty()) {
             if let Some(stored) = parsed["patch"].as_str().filter(|p| !p.is_empty()) {
                 if stored != expected {
-                    let _ = std::fs::remove_file(&path);
+                    // El archivo se queda: es lo que se enseña, con su fecha, si la fuente no responde.
                     return CacheHit::Miss;
                 }
             }
@@ -77,6 +77,15 @@ impl DiskCache {
         } else {
             CacheHit::Miss
         }
+    }
+
+    /// Lo último que se guardó, sin mirar edad ni parche, y cuándo. Solo para cuando la fuente falla.
+    pub fn last(&self, key: &str) -> Option<(u64, Value)> {
+        let raw = std::fs::read_to_string(self.path_for(key)).ok()?;
+        let mut parsed = serde_json::from_str::<Value>(&raw).ok()?;
+        let saved_at = parsed["savedAt"].as_u64().filter(|t| *t > 0)?;
+        let data = parsed["data"].take();
+        (!data.is_null()).then_some((saved_at, data))
     }
 
     /// Guarda de forma atómica un JSON compacto en disco y recorta la caché si supera los límites.
@@ -191,9 +200,12 @@ mod tests {
             CacheHit::Miss => {}
             _ => panic!("expected Miss on patch change"),
         }
-        let (files, bytes) = dc.stats();
-        assert_eq!(files, 0);
-        assert_eq!(bytes, 0);
+        // Tras cambiar el parche deja de servirse, pero queda como respaldo con su fecha.
+        let (saved_at, data) = dc.last("picks:ALL::").expect("respaldo");
+        assert!(saved_at > 0);
+        assert_eq!(data["ok"], json!(true));
+        assert!(dc.last("no-existe").is_none());
+        assert_eq!(dc.clear(), 1);
 
         dc.set("a", &json!({ "v": 1 }), None);
         dc.set("b", &json!({ "v": 2 }), None);
