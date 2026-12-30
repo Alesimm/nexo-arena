@@ -5,10 +5,11 @@ import '@fontsource-variable/archivo/wdth.css';
 import './styles.css';
 import { getState } from './store/store';
 import { logError, watchErrors } from './core/errorLog';
-import { hideSplash } from './splash';
+import { hideSplash, splashStep } from './splash';
 import { applyTheme } from './theme';
 
 watchErrors();
+splashStep(0.5);
 
 const isOverlay = location.hash.startsWith('#/overlay');
 // Cada ventana carga solo su parte: las del overlay no traen la app entera.

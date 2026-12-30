@@ -10,12 +10,11 @@ import {
 import { REGIONS } from '../../core/types';
 import { buildLcuTrackerSummary } from '../../core/tracker';
 import { img, type ChampData } from '../../data/ddragon';
-import { SPELL_BY_KEY } from '../../data/meta';
 import { Btn, cx, Empty, Panel, pct, Segmented } from '../../ui/kit';
-import { MatchDetailModal } from '../../ui/MatchDetailModal';
-import { fmtDur } from '../../core/matchFormat';
+import { MatchList } from '../../ui/MatchList';
+import { fmtAgo } from '../../core/matchFormat';
 import { TIER_COLOR } from '../../core/ranks';
-import { QUEUE_LABEL, type RecentEntry, loadRecent, saveRecent, fmtAgo, formatTier, TrackerChart, RankCard } from './shared';
+import { type RecentEntry, loadRecent, saveRecent, formatTier, TrackerChart, RankCard } from './shared';
 
 export function SearchTrackerView({
   champs,
@@ -39,7 +38,6 @@ export function SearchTrackerView({
   const [data, setData] = useState<TrackerSummonerData | null>(null);
   const [queueFilter, setQueueFilter] = useState<'all' | '420' | '440' | '450' | '400'>('all');
   const [champFilter, setChampFilter] = useState<string>('ALL');
-  const [selectedMatch, setSelectedMatch] = useState<TrackerMatchItem | null>(null);
   const [trendRegion, setTrendRegion] = useState<string>(() => defaultRegion);
   const [trending, setTrending] = useState<TrackerTrendingPlayer[]>([]);
   const [loadingTrend, setLoadingTrend] = useState(false);
@@ -182,7 +180,7 @@ export function SearchTrackerView({
     const tags: { label: string; tone: 'good' | 'info' | 'warn' }[] = [];
     const q = data.solo ?? data.flex;
     if (q?.hotStreak) tags.push({ label: 'En racha', tone: 'good' });
-    if (q && q.wins + q.losses >= 10 && q.winrate >= 0.56) tags.push({ label: 'Winrate alto', tone: 'good' });
+    if (q && q.wins + q.losses >= 10 && q.winrate >= 0.56) tags.push({ label: 'Gana más de lo normal', tone: 'good' });
     if (data.topChamps[0] && data.totalSeasonGames >= 12 && data.topChamps[0].play / data.totalSeasonGames >= 0.35) {
       const ch = resolveChamp(data.topChamps[0].championKey);
       tags.push({ label: `Especialista ${ch?.name ?? data.topChamps[0].championKey}`, tone: 'info' });
@@ -582,112 +580,22 @@ export function SearchTrackerView({
                     : 'Prueba cambiar el filtro de cola para ver otras partidas.'}
                 </Empty>
               ) : (
-                <div className="trk-match-list">
-                  {filteredMatches.map((m) => {
-                    const ch = resolveChamp(m.championKey);
-                    const kdaRatio = (m.k + m.a) / Math.max(1, m.d);
-                    const csPerMin = m.cs / Math.max(1, m.durationSec / 60);
-                    const spells = (m.spells ?? []).map((id) => SPELL_BY_KEY[id]).filter(Boolean);
-                    const mainItems = Array.from({ length: 6 }, (_, i) => m.items[i] ?? 0);
-                    const trinket = m.items[6] ?? 0;
-                    const avgLbl = formatTier(m.avgTier, m.avgRank);
-                    const qLabel = QUEUE_LABEL[m.queueId] ?? (m.mode === 'ARAM' ? 'ARAM' : 'Grieta');
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        className={cx('trk-match-card', m.win ? 'win' : 'loss')}
-                        onClick={() => setSelectedMatch(m)}
-                      >
-                        <div className="trk-mc-meta">
-                          <span className={cx('trk-mc-res', m.win ? 'win' : 'loss')}>{m.win ? 'Victoria' : 'Derrota'}</span>
-                          <strong className="trk-mc-queue">{qLabel}</strong>
-                          <small className="muted">{fmtAgo(m.at)}</small>
-                          <small className="muted">{fmtDur(m.durationSec)}</small>
-                        </div>
-
-                        <div className="trk-mc-champ">
-                          <div className="trk-mc-icon-wrap">
-                            {version && ch ? (
-                              <img src={img.square(version, ch.id)} width={44} height={44} alt={ch.name} className="trk-mc-icon" />
-                            ) : (
-                              <span className="trk-mc-icon fallback">{m.championKey.slice(0, 2)}</span>
-                            )}
-                            {m.level != null && <span className="trk-mc-lvl">{m.level}</span>}
-                          </div>
-                          {version && spells.length > 0 && (
-                            <div className="trk-mc-spells">
-                              {spells.slice(0, 2).map((sp) => (
-                                <img key={sp.id} src={img.spell(version, sp.id)} width={20} height={20} alt={sp.name} title={sp.name} />
-                              ))}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="trk-mc-kda">
-                          <div className="trk-mc-kda-nums">
-                            <span>{m.k}</span>
-                            <em>/</em>
-                            <span className="trk-deaths">{m.d}</span>
-                            <em>/</em>
-                            <span>{m.a}</span>
-                          </div>
-                          <small className={cx('muted', kdaRatio >= 4 && 'trk-wr good')}>
-                            {m.d === 0 ? 'Perfecto' : `${kdaRatio.toFixed(2)} KDA`}
-                          </small>
-                          <small className="muted">
-                            {m.cs} CS ({csPerMin.toFixed(1)}/m)
-                          </small>
-                        </div>
-
-                        <div className="trk-mc-items">
-                          <div className="trk-mc-item-grid">
-                            {mainItems.map((id, i) =>
-                              id > 0 && version ? (
-                                <img key={`${m.id}-i-${i}`} src={img.item(version, id)} width={24} height={24} alt="" loading="lazy" />
-                              ) : (
-                                <i key={`${m.id}-e-${i}`} className="trk-mc-slot" />
-                              ),
-                            )}
-                          </div>
-                          {trinket > 0 && version && (
-                            <img src={img.item(version, trinket)} width={22} height={22} alt="" className="trk-mc-trinket" loading="lazy" />
-                          )}
-                        </div>
-
-                        <div className="trk-mc-badges">
-                          {avgLbl && <span className="trk-tier-pill">{avgLbl}</span>}
-                          {m.opScore != null && (
-                            <span className={cx('trk-op-pill', m.opScoreRank === 1 && 'mvp')}>
-                              {m.opScoreRank === 1 ? 'MVP ' : ''}
-                              {m.opScore.toFixed(1)}
-                            </span>
-                          )}
-                          <span className="trk-mc-cta">Detalle →</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+                <Panel>
+                  <MatchList
+                    key={data.riotId}
+                    matches={filteredMatches}
+                    champs={champs}
+                    byDay
+                    focusLabel="Jugador"
+                    load={(m) => fetchTrackerMatchDetail(m.id, (m as TrackerMatchItem).createdAt, data.region, data.riotId)}
+                    onSelectPlayer={(rid) => void runSearch(rid, data.region, false)}
+                    extra={(m) => formatTier(m.avgTier, m.avgRank) || null}
+                  />
+                </Panel>
               )}
             </section>
           </div>
         </>
-      )}
-
-      {selectedMatch && data && (
-        <MatchDetailModal
-          match={selectedMatch}
-          queueLabel={QUEUE_LABEL[selectedMatch.queueId] ?? (selectedMatch.mode === 'ARAM' ? 'ARAM' : 'Grieta')}
-          champs={champs}
-          focusLabel="Jugador"
-          onClose={() => setSelectedMatch(null)}
-          loadDetail={() => fetchTrackerMatchDetail(selectedMatch.id, selectedMatch.createdAt, data.region, data.riotId)}
-          onSelectPlayer={(rid) => {
-            setSelectedMatch(null);
-            void runSearch(rid, data.region, false);
-          }}
-        />
       )}
     </div>
   );

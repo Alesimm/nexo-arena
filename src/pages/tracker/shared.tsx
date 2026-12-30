@@ -8,19 +8,6 @@ import { TIER_COLOR, TIER_ES } from '../../core/ranks';
 
 const RECENT_KEY = 'veyralol/tracker-recent-v1';
 
-export const QUEUE_LABEL: Record<number, string> = {
-  400: 'Normal',
-  420: 'Solo / Dúo',
-  430: 'Normal a ciegas',
-  440: 'Flexible',
-  450: 'ARAM',
-  480: 'Rápida',
-  490: 'Rápida',
-  900: 'URF',
-  1700: 'Arena',
-  0: 'Personalizada',
-};
-
 export interface RecentEntry {
   riotId: string;
   region: string;
@@ -45,18 +32,6 @@ export function saveRecent(list: RecentEntry[]) {
   } catch {
     /* ignore */
   }
-}
-
-export function fmtAgo(at: number): string {
-  if (!at) return '';
-  const diff = Math.max(0, Date.now() - at);
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 60) return `Hace ${Math.max(1, mins)} min`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `Hace ${hrs} h`;
-  const days = Math.floor(hrs / 24);
-  if (days < 30) return `Hace ${days} d`;
-  return new Date(at).toLocaleDateString('es', { day: 'numeric', month: 'short' });
 }
 
 export function formatTier(tier?: string | null, rank?: string | null): string {

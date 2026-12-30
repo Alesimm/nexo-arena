@@ -147,7 +147,7 @@ export function MultiSearchView({
       {!loading && queried.length === 0 && (
         <Empty title="Multibúsqueda de sala (hasta 10 jugadores)">
           <p className="muted">
-            Copia y pega los mensajes de «se unió a la sala» del cliente de LoL o escribe varios Riot IDs para comparar sus rangos, winrates y campeones principales lado a lado.
+            Copia y pega los mensajes de «se unió a la sala» del cliente de LoL o escribe varios Riot IDs para comparar sus rangos, victorias y campeones principales lado a lado.
           </p>
         </Empty>
       )}

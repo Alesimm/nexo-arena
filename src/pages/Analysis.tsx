@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { fetchLcuMatchDetail, fetchTrackerMatchDetail, type LcuMatchDetail, type TrackerMatchItem } from '../bridge/client';
+import type { LcuMatchDetail } from '../bridge/client';
+import { loadMatchDetail } from '../bridge/matchDetail';
 import { useHistory, useMyProfile } from '../bridge/profile';
 import { saveGoal } from '../core/history';
 import { analyzeGame, keyPoints, summarizeTrend } from '../core/postGame';
@@ -62,19 +63,18 @@ export function AnalysisPage() {
 
   const active = games.find((g) => g.id === selected) ?? games[0] ?? null;
   const activeId = active?.id ?? null;
-  const createdAt = active && 'createdAt' in active ? (active as TrackerMatchItem).createdAt : null;
-  const canLoad = Boolean(createdAt) || online;
 
+  // Al reconectar LoL se reintenta: el cliente puede tener partidas que la fuente pública ya soltó.
   useEffect(() => {
-    if (!activeId || !canLoad) return;
+    if (!active) return;
     let alive = true;
-    (createdAt ? fetchTrackerMatchDetail(activeId, createdAt, region, riotId) : fetchLcuMatchDetail(activeId))
-      .then((data) => alive && setDetail({ id: activeId, data, error: null }))
-      .catch((e: Error) => alive && setDetail({ id: activeId, data: null, error: e.message }));
+    loadMatchDetail(active, { riotId, region, online })
+      .then((data) => alive && setDetail({ id: active.id, data, error: null }))
+      .catch((e: Error) => alive && setDetail({ id: active.id, data: null, error: e.message }));
     return () => {
       alive = false;
     };
-  }, [activeId, createdAt, canLoad, region, riotId]);
+  }, [activeId, online, region, riotId]);
 
   const trend = useMemo(() => summarizeTrend(games.slice(0, 20)), [games]);
   const before = useMemo(() => summarizeTrend(games.slice(20, 40)), [games]);
@@ -269,9 +269,7 @@ export function AnalysisPage() {
 
             <div className="col gap">
               <Panel title={active ? `${champ(active.championKey)?.name ?? 'Partida'} · ${isRealGame(active) ? (active.win ? 'Victoria' : 'Derrota') : 'Rehecha'}` : 'Partida'} actions={active && <small className="muted">{day(active.at)}</small>}>
-                {!canLoad ? (
-                  <p className="muted an-empty">Esta partida se leyó del cliente de LoL. Ábrelo para comparar con tu rival.</p>
-                ) : !current ? (
+                {!current ? (
                   <p className="muted an-empty">Cargando el detalle…</p>
                 ) : current.error ? (
                   <p className="muted an-empty">{current.error}</p>

@@ -14,6 +14,7 @@ export interface PostPlayer {
   gold: number;
   damage: number;
   vision: number;
+  wardsPlaced?: number;
 }
 
 export interface Metric {
@@ -54,6 +55,9 @@ export function laneRival<T extends PostPlayer>(players: T[], me: T): T | null {
   return mine.length === theirs.length ? (theirs[mine.indexOf(me)] ?? null) : null;
 }
 
+/** La fuente pública no da la puntuación de visión, solo los guardianes colocados: entonces ambos números coinciden. */
+export const countsWards = (players: Pick<PostPlayer, 'vision' | 'wardsPlaced'>[]) => players.length > 0 && players.every((p) => p.vision === p.wardsPlaced);
+
 export function analyzeGame(players: PostPlayer[], durationSec: number): PostGameReport | null {
   const me = players.find((p) => p.isMe);
   if (!me || durationSec < 300) return null;
@@ -91,7 +95,7 @@ export function analyzeGame(players: PostPlayer[], durationSec: number): PostGam
     metric('damage', 'Daño a campeones', me.damage, rival?.damage ?? null, teamAvg((p) => p.damage), int),
     metric('kp', 'Participación en asesinatos', kp(me, teamKills) * 100, rival ? kp(rival, rivalKills) * 100 : null, 50, (n) => `${Math.round(n)}%`),
     metric('deaths', 'Muertes', me.d, rival?.d ?? null, teamAvg((p) => p.d), int, true),
-    metric('vision', 'Puntuación de visión', me.vision, rival?.vision ?? null, teamAvg((p) => p.vision), int),
+    metric('vision', countsWards(players) ? 'Guardianes colocados' : 'Puntuación de visión', me.vision, rival?.vision ?? null, teamAvg((p) => p.vision), int),
   ];
 
   const against = rival ? 'tu rival de línea' : 'la media de tu equipo';

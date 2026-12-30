@@ -6,6 +6,7 @@ import { img, TAG_LABEL, useChampions } from '../data/ddragon';
 import { deleteGame, deletePlayer, loadDemoPlayers, savePlayer, updateGame, useApp, type PlayerDraft } from '../store/store';
 import { Avatar, ChampIcon, ChampMulti, ChampSelect, playerName, RatingLine, WinBar } from '../ui/bits';
 import { askConfirm, Btn, cx, Empty, Field, fmtDate, Modal, navigate, Panel, pct, plural, RoleIcon, Segmented, Stat } from '../ui/kit';
+import { openPlayer } from '../ui/jump';
 import { ResultDialog } from '../ui/ResultDialog';
 
 const blank = (region: string): PlayerDraft => ({
@@ -264,17 +265,9 @@ export function PlayersPage() {
 
 /** Acceso al historial público del jugador en el Tracker. */
 function RiotProfilePanel({ player }: { player: Player }) {
-  const open = () => {
-    try {
-      sessionStorage.setItem('veyralol/pending-search', JSON.stringify({ riotId: player.riotId, region: player.region }));
-    } catch {
-      /* sin almacenamiento de sesión: se abre el Tracker sin búsqueda */
-    }
-    navigate('tracker');
-  };
   const ready = player.riotId.includes('#');
   return (
-    <Panel title="Cuenta de League of Legends" actions={ready && <Btn small onClick={open}>Ver rango e historial</Btn>}>
+    <Panel title="Cuenta de League of Legends" actions={ready && <Btn small onClick={() => openPlayer(player.riotId, player.region)}>Ver rango e historial</Btn>}>
       <p className="muted">{ready ? `${player.riotId} · ${player.region}` : 'Añade su Riot ID completo (Nombre#TAG) para consultar su rango y sus partidas.'}</p>
     </Panel>
   );

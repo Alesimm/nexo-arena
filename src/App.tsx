@@ -1,22 +1,26 @@
-import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { startWindowDrag } from './bridge/api';
 import { PHASE_LABEL, useBridge, useBridgeValue } from './bridge/client';
 import { HISTORY_EVENT } from './core/history';
 import { clock } from './core/live';
-import { loadLastProfile } from './core/profileCache';
+import { loadLastProfile, type SavedLcuProfile } from './core/profileCache';
 import { rankLabel } from './core/ranks';
-import { img, useChampions } from './data/ddragon';
+import { img, useChampions, type ChampData } from './data/ddragon';
 import { closeWindow, minimizeWindow, pushOverlayConfig, pushTrayConfig, pushUpdateConfig, toggleMaximizeWindow, useDesktop } from './desktop';
 import { LEGAL_API_SHORT } from './core/types';
 import { saveSettings, useApp } from './store/store';
 import { applyTheme } from './theme';
-import { hideSplash } from './splash';
+import { hideSplash, splashStep } from './splash';
 import { useRoom } from './net/p2pRoom';
+import { ProfilePicture } from './ui/Account';
 import { AutoImport } from './ui/AutoImport';
 import { ChampDatalist } from './ui/bits';
 import { CommandPalette } from './ui/CommandPalette';
+import { openBuild } from './ui/jump';
 import { ConfirmHost, cx, navigate, useRoute } from './ui/kit';
 import { UpdateBanner } from './ui/UpdateBanner';
+
+splashStep(0.75);
 
 // Cada sección es un archivo aparte: el arranque solo carga la primera y el resto llega en segundo plano.
 const HomePage = lazy(() => import('./pages/Misc').then((m) => ({ default: m.HomePage })));
@@ -42,23 +46,59 @@ const icon = (d: ReactNode) => (
   </svg>
 );
 
-const COMPANION_NAV: { path: string; label: string; icon: ReactNode }[] = [
-  { path: '', label: 'Inicio', icon: icon(<path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z" />) },
-  { path: 'vivo', label: 'En vivo', icon: icon(<path d="M3 12h4l3-8 4 16 3-8h4" />) },
-  { path: 'analisis', label: 'Análisis', icon: icon(<path d="M4 19h16M7 16v-5m5 5V6m5 10v-8" />) },
-  { path: 'tracker', label: 'Tracker', icon: icon(<path d="M4 17l5-5 4 4 7-8M20 8h-5M20 8v5" />) },
-  { path: 'builds', label: 'Builds', icon: icon(<path d="M12 2l2.6 6.2 6.4.6-4.8 4.2 1.4 6.4L12 16l-5.6 3.4 1.4-6.4L3 8.8l6.4-.6z" />) },
-  { path: 'perfil', label: 'Mi perfil', icon: icon(<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 9c0-3.5 3.1-6 7-6s7 2.5 7 6" />) },
+interface NavItem {
+  path: string;
+  label: string;
+  icon: ReactNode;
+}
+interface NavGroup {
+  title?: string;
+  items: NavItem[];
+}
+
+const HOME_ICON = icon(<path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z" />);
+
+const COMPANION_NAV: NavGroup[] = [
+  {
+    items: [
+      { path: '', label: 'Inicio', icon: HOME_ICON },
+      { path: 'vivo', label: 'En vivo', icon: icon(<path d="M3 12h4l3-8 4 16 3-8h4" />) },
+      { path: 'builds', label: 'Builds', icon: icon(<path d="M12 3 4 7v5c0 4.6 3.3 7.8 8 9 4.7-1.2 8-4.4 8-9V7zM9 12l2 2 4-4" />) },
+    ],
+  },
+  {
+    title: 'Tu cuenta',
+    items: [
+      { path: 'perfil', label: 'Mi perfil', icon: icon(<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 9c0-3.5 3.1-6 7-6s7 2.5 7 6" />) },
+      { path: 'analisis', label: 'Análisis', icon: icon(<path d="M4 19h16M7 16v-5m5 5V6m5 10v-8" />) },
+    ],
+  },
+  {
+    title: 'Explorar',
+    items: [{ path: 'tracker', label: 'Tracker', icon: icon(<path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zm9 2-4-4M8.5 11h5M11 8.5v5" />) }],
+  },
 ];
 
-const ARENA_NAV: { path: string; label: string; icon: ReactNode }[] = [
-  { path: '', label: 'Resumen', icon: icon(<path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z" />) },
-  { path: 'partida', label: 'Partida', icon: icon(<path d="M4 4l10 10M20 4 10 14M6 16l2 2M18 16l-2 2M4 20l3-3M20 20l-3-3" />) },
-  { path: 'torneos', label: 'Torneos', icon: icon(<path d="M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 3 1.5 5 4 5m8-5h4c0 3-1.5 5-4 5m-4 3v4m-4 2h8" />) },
-  { path: 'salas', label: 'Salas', icon: icon(<path d="M16 11a3 3 0 1 0-3-3m3 13v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m19 0v-2a3.5 3.5 0 0 0-2.5-3.4M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" />) },
-  { path: 'jugadores', label: 'Jugadores', icon: icon(<path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm-6 9c0-3.3 2.7-6 6-6s6 2.7 6 6m1-9a3 3 0 1 0-1-5.8M21 20c0-2.8-1.7-5-4-5.7" />) },
-  { path: 'clasificacion', label: 'Ranking', icon: icon(<path d="M5 20V11m7 9V4m7 16v-6" />) },
-  { path: 'ruletas', label: 'Ruletas', icon: icon(<path d="M12 3v18m9-9H3m15.4-6.4L5.6 18.4m12.8 0L5.6 5.6M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z" />) },
+const ARENA_NAV: NavGroup[] = [
+  {
+    items: [
+      { path: '', label: 'Resumen', icon: HOME_ICON },
+      { path: 'partida', label: 'Partida', icon: icon(<path d="M4 4l10 10M20 4 10 14M6 16l2 2M18 16l-2 2M4 20l3-3M20 20l-3-3" />) },
+      { path: 'salas', label: 'Salas', icon: icon(<path d="M16 11a3 3 0 1 0-3-3m3 13v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m19 0v-2a3.5 3.5 0 0 0-2.5-3.4M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" />) },
+      { path: 'ruletas', label: 'Ruletas', icon: icon(<path d="M12 3v18m9-9H3m15.4-6.4L5.6 18.4m12.8 0L5.6 5.6M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z" />) },
+    ],
+  },
+  {
+    title: 'Competición',
+    items: [
+      { path: 'torneos', label: 'Torneos', icon: icon(<path d="M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 3 1.5 5 4 5m8-5h4c0 3-1.5 5-4 5m-4 3v4m-4 2h8" />) },
+      { path: 'clasificacion', label: 'Ranking', icon: icon(<path d="M5 20V11m7 9V4m7 16v-6" />) },
+    ],
+  },
+  {
+    title: 'Grupo',
+    items: [{ path: 'jugadores', label: 'Jugadores', icon: icon(<path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm-6 9c0-3.3 2.7-6 6-6s6 2.7 6 6m1-9a3 3 0 1 0-1-5.8M21 20c0-2.8-1.7-5-4-5.7" />) }],
+  },
 ];
 
 const COMPANION_ROUTES = new Set(['vivo', 'analisis', 'tracker', 'builds', 'perfil']);
@@ -72,7 +112,7 @@ function page(route: string[]): ReactNode {
     case 'builds':
       return <BuildsPage />;
     case 'perfil':
-      return <MyProfilePage />;
+      return <MyProfilePage section={b} />;
     case 'analisis':
       return <AnalysisPage />;
     case 'tracker':
@@ -127,7 +167,6 @@ const PRELOAD = [
   () => import('./pages/Analysis'),
   () => import('./pages/Settings'),
   () => import('./pages/Misc'),
-  () => import('./ui/MatchDetailModal'),
 ];
 
 function preloadPages(): () => void {
@@ -191,61 +230,111 @@ function useSavedAccount() {
   return me;
 }
 
-function SideBar({ appMode, current, onMode, inGame, inChampSelect }: { appMode: 'companion' | 'arena'; current: string; onMode: (m: 'companion' | 'arena') => void; inGame: boolean; inChampSelect: boolean }) {
+const SIDE_KEY = 'veyralol/side-mini';
+const NARROW = '(max-width: 1120px)';
+
+/** Menú en iconos: por elección propia o porque la ventana es estrecha. */
+function useMiniSide() {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches);
+  const [mini, setMini] = useState(() => localStorage.getItem(SIDE_KEY) === '1');
+  useEffect(() => {
+    const media = window.matchMedia(NARROW);
+    const sync = () => setNarrow(media.matches);
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
+  const toggle = () => {
+    localStorage.setItem(SIDE_KEY, mini ? '0' : '1');
+    setMini(!mini);
+  };
+  return { mini: narrow || mini, canToggle: !narrow, toggle };
+}
+
+/** Los campeones que más juegas, con su build a un clic desde cualquier sección. */
+function QuickBuilds({ me, champs }: { me: SavedLcuProfile | null; champs: ChampData | null }) {
+  const picks = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const m of me?.matches ?? []) count.set(m.championKey, (count.get(m.championKey) ?? 0) + 1);
+    return [...count].sort((a, b) => b[1] - a[1]).flatMap(([key]) => champs?.byKey[key] ?? []).slice(0, 4);
+  }, [me, champs]);
+  if (!champs || picks.length < 2) return null;
+  return (
+    <div className="side-quick">
+      <h2>Builds rápidas</h2>
+      <div>
+        {picks.map((c) => (
+          <button key={c.id} type="button" onClick={() => openBuild(c.id)} title={`Build de ${c.name}`} aria-label={`Build de ${c.name}`}>
+            <img src={img.square(champs.version, c.id)} width={40} height={40} alt="" />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SideBar({ appMode, current, onMode, inGame, inChampSelect, side }: { appMode: 'companion' | 'arena'; current: string; onMode: (m: 'companion' | 'arena') => void; inGame: boolean; inChampSelect: boolean; side: ReturnType<typeof useMiniSide> }) {
   const pending = Boolean(useApp().pending);
   const inRoom = useRoom().status === 'connected';
   const me = useSavedAccount();
   const { data: champs } = useChampions();
-  const items = appMode === 'arena' ? ARENA_NAV : COMPANION_NAV;
+  const groups = appMode === 'arena' ? ARENA_NAV : COMPANION_NAV;
   const busy = inGame || inChampSelect;
   const dotOf = (path: string) =>
     path === 'vivo' && busy ? 'live' : (path === 'partida' && pending) || (path === 'salas' && inRoom) ? '' : null;
+  const rank = me?.solo ?? me?.flex;
   return (
     <aside className="side">
-      <button
-        type="button"
-        className="brand"
-        onClick={() => navigate('')}
-        onMouseDown={(e) => {
-          if (e.button === 0 && e.target === e.currentTarget) startWindowDrag();
-        }}
-      >
-        <img className="brand-logo" src="./logo-64.webp" width={26} height={26} alt="" />
-        <strong>VeyraLoL</strong>
-      </button>
+      <div className="side-top">
+        <button type="button" className="brand" onClick={() => navigate('')} title="Ir al inicio">
+          <img className="brand-logo" src="./logo-64.webp" width={30} height={30} alt="" />
+          <strong>VeyraLoL</strong>
+        </button>
+        {side.canToggle && (
+          <button type="button" className="side-fold" onClick={side.toggle} aria-expanded={!side.mini} aria-label={side.mini ? 'Ampliar el menú' : 'Reducir el menú'} title={side.mini ? 'Ampliar el menú' : 'Reducir el menú'}>
+            {icon(<path d={side.mini ? 'M4 5h16v14H4zM9 5v14m4-9 2.5 2-2.5 2' : 'M4 5h16v14H4zM9 5v14m6.5-9L13 12l2.5 2'} />)}
+          </button>
+        )}
+      </div>
       <div className="mode-switch" role="tablist" aria-label="Modo de la aplicación">
-        <button type="button" role="tab" aria-selected={appMode === 'companion'} className={cx(appMode === 'companion' && 'on')} onClick={() => onMode('companion')} title="Partidas en vivo, builds, historial y perfil">
+        <button type="button" role="tab" aria-selected={appMode === 'companion'} className={cx(appMode === 'companion' && 'on')} onClick={() => onMode('companion')} title="Companion: partidas en vivo, builds, historial y perfil">
           <span data-short="C">Companion</span>
           {appMode !== 'companion' && busy && <i className="nav-dot live" />}
         </button>
-        <button type="button" role="tab" aria-selected={appMode === 'arena'} className={cx(appMode === 'arena' && 'on')} onClick={() => onMode('arena')} title="Partidas personalizadas, torneos y ranking con amigos">
+        <button type="button" role="tab" aria-selected={appMode === 'arena'} className={cx(appMode === 'arena' && 'on')} onClick={() => onMode('arena')} title="Arena: partidas personalizadas, torneos y ranking con amigos">
           <span data-short="A">Arena</span>
           {appMode !== 'arena' && (inRoom || pending) && <i className="nav-dot" />}
         </button>
       </div>
       <nav className="side-nav" aria-label="Secciones">
-        {items.map((n) => {
-          const dot = dotOf(n.path);
-          return (
-            <a key={`${appMode}-${n.path}`} href={`#/${n.path}`} className={cx(current === n.path && 'on')} aria-current={current === n.path ? 'page' : undefined} title={n.label}>
-              {n.icon}
-              <span>{n.label}</span>
-              {dot != null && <i className={cx('nav-dot', dot)} />}
-            </a>
-          );
-        })}
+        {groups.map((g) => (
+          <div key={g.title ?? 'inicio'} className="side-group">
+            {g.title && <h2>{g.title}</h2>}
+            {g.items.map((n) => {
+              const dot = dotOf(n.path);
+              return (
+                <a key={`${appMode}-${n.path}`} href={`#/${n.path}`} className={cx(current === n.path && 'on')} aria-current={current === n.path ? 'page' : undefined} title={side.mini ? n.label : undefined}>
+                  {n.icon}
+                  <span>{n.label}</span>
+                  {dot != null && <i className={cx('nav-dot', dot)} />}
+                </a>
+              );
+            })}
+          </div>
+        ))}
       </nav>
       <div className="side-foot">
-        <a href="#/ajustes" className={cx((current === 'ajustes' || current === 'riot') && 'on')} title="Ajustes">
+        {appMode === 'companion' && !side.mini && <QuickBuilds me={me} champs={champs} />}
+        <a href="#/ajustes" className={cx('side-link', (current === 'ajustes' || current === 'riot') && 'on')} title={side.mini ? 'Ajustes' : undefined}>
           {icon(<path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4.5v5M10 14.5v5" />)}
           <span>Ajustes</span>
         </a>
         <a href="#/perfil" className="side-me" title={me?.riotId ?? 'Vincular cuenta'}>
-          {me?.profileIconId != null && champs ? <img src={img.profileIcon(champs.version, me.profileIconId)} width={32} height={32} alt="" /> : <i aria-hidden="true">{me ? me.riotId.slice(0, 1).toUpperCase() : '+'}</i>}
+          <ProfilePicture me={me} champs={champs} size={38} />
           <span>
             <strong>{me ? me.riotId.split('#')[0] : 'Vincular cuenta'}</strong>
-            <small>{me ? rankLabel(me.solo ?? me.flex) : 'Solo con tu Riot ID'}</small>
+            <small>{me ? rankLabel(rank) : 'Solo con tu Riot ID'}</small>
           </span>
+          {rank && <img src={img.rankCrest(rank.tier)} width={30} height={30} alt="" />}
         </a>
       </div>
     </aside>
@@ -266,6 +355,7 @@ function Shell({ route }: { route: string[] }) {
   const current = route[0] ?? '';
   const { overlay, autoOpenLive, closeToTray, autoCheckUpdates, uiScale } = app.settings;
   const appMode = app.settings.appMode ?? 'companion';
+  const side = useMiniSide();
   const [zoomToast, setZoomToast] = useState<number | null>(null);
   const zoomTimer = useRef<number | undefined>(undefined);
 
@@ -353,8 +443,8 @@ function Shell({ route }: { route: string[] }) {
   }, [resultId, autoOpenLive, appMode, current]);
 
   return (
-    <div className="shell">
-      <SideBar appMode={appMode} current={current} onMode={switchMode} inGame={inGame} inChampSelect={inChampSelect} />
+    <div className={cx('shell', side.mini && 'mini')}>
+      <SideBar side={side} appMode={appMode} current={current} onMode={switchMode} inGame={inGame} inChampSelect={inChampSelect} />
       <header
         className="topbar"
         onMouseDown={(e) => {
@@ -421,7 +511,7 @@ function Shell({ route }: { route: string[] }) {
         </div>
       </header>
       <main className="main">
-        <div key={`${appMode}:${route.slice(0, 2).join('/')}`} className="page">
+        <div key={`${appMode}:${route.slice(0, current === 'perfil' ? 1 : 2).join('/')}`} className="page">
           <PageView path={route.map(encodeURIComponent).join('/')} />
         </div>
         <footer className="foot">{LEGAL_API_SHORT}</footer>

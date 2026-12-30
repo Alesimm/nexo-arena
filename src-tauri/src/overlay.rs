@@ -669,18 +669,23 @@ pub fn sync_main_window_geometry(app: &AppHandle, route: Option<String>) {
     });
 }
 
+/// Tamaño con el que se abre la app: el menú completo, el historial y la columna lateral caben sin
+/// apretarse, y siempre queda margen alrededor. En pantallas pequeñas ocupa casi todo el escritorio.
+fn main_window_size(work_w: f64, work_h: f64) -> (f64, f64) {
+    let w = (work_w * 0.8).clamp(1240.0, 1600.0).min(work_w - 32.0).max(960.0);
+    let h = (work_h * 0.9).clamp(760.0, 1020.0).min(work_h - 32.0).max(620.0);
+    (w.round(), h.round())
+}
+
 pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
     let start_minimized = std::env::args().any(|a| a == "--minimized");
-    let (init_w, init_h) = if let Ok(Some(mon)) = app.primary_monitor() {
-        let sf = mon.scale_factor();
-        let wa = mon.work_area();
-        let full_w = (wa.size.width as f64) / sf;
-        let full_h = (wa.size.height as f64) / sf;
-        let ww = (full_w - 48.0).clamp(980.0, 1280.0).min(full_w);
-        let wh = (full_h - 48.0).clamp(640.0, 810.0).min(full_h);
-        (ww, wh)
-    } else {
-        (1280.0, 800.0)
+    let (init_w, init_h) = match app.primary_monitor() {
+        Ok(Some(mon)) => {
+            let sf = mon.scale_factor();
+            let wa = mon.work_area();
+            main_window_size(wa.size.width as f64 / sf, wa.size.height as f64 / sf)
+        }
+        _ => (1280.0, 800.0),
     };
     let bg = tauri::window::Color(9, 10, 12, 255);
     let mut b = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -727,6 +732,15 @@ pub fn phys_size_to_logical(_app: &AppHandle, win: &tauri::Window, size: Physica
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_window_fits_common_screens() {
+        assert_eq!(main_window_size(1920.0, 1040.0), (1536.0, 936.0), "1080p");
+        assert_eq!(main_window_size(2560.0, 1400.0), (1600.0, 1020.0), "1440p");
+        assert_eq!(main_window_size(1536.0, 824.0), (1240.0, 760.0), "1080p al 125 %");
+        assert_eq!(main_window_size(1366.0, 728.0), (1240.0, 696.0), "portátil pequeño");
+        assert_eq!(main_window_size(900.0, 500.0), (960.0, 620.0), "nunca por debajo del mínimo");
+    }
 
     #[test]
     fn prewarms_only_what_the_match_needs() {

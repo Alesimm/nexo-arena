@@ -1,5 +1,29 @@
 # Historial de cambios
 
+## 1.13.0 — 30/12/2026
+
+**Diseño**
+- Vuelven los fondos negros neutros y los colores anteriores, con el naranja como acento.
+- Menú lateral renovado: secciones agrupadas, builds rápidas de tus campeones, tu cuenta con su emblema y un botón para reducirlo a iconos.
+- Inicio nuevo: cabecera con tu ilustración, icono y rangos, resumen de tus últimas 20 partidas, historial por días y tus objetivos.
+- Fotos de campeón cuadradas, sin el marco negro y alineadas en columnas en toda la app.
+- Pantalla de carga original de vuelta y mejorada, con el emblema, el lema y una barra que avanza según lo que ya cargó.
+- La app se abre con un tamaño adaptado a tu pantalla (1536 × 936 en 1080p).
+
+**Mi perfil**
+- Cada partida se abre en la misma página, con los diez jugadores, objetos, objetivos de equipo y bloqueos.
+- El detalle funciona con LoL cerrado, también en las partidas que se guardaron desde el cliente. Con LoL abierto se guardan solas las 20 últimas y después se ven sin conexión.
+- Todo el historial guardado, no solo las últimas 40 partidas, con filtro por cola y por campeón.
+- Tabla de campeones con súbditos y daño por minuto, y acceso a su build.
+
+**Cambiado**
+- Inicio, Mi perfil y Tracker comparten el mismo historial.
+- Análisis compara con tu rival de línea también con LoL cerrado.
+
+**Corregido**
+- El icono de la cuenta no aparecía si se vinculó sin él.
+- Con datos públicos, los guardianes colocados se llamaban «puntuación de visión».
+
 ## 1.12.0 — 30/12/2026
 
 **Diseño nuevo**

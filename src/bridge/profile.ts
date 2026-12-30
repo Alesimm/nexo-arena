@@ -1,9 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { forgetHistory, HISTORY_EVENT, loadHistory, recordProfile, type AccountHistory } from '../core/history';
+import { clearDetails, hasDetail } from '../core/matchArchive';
 import { clearLastProfile, loadLastProfile, mergePublicProfile, profileFromPublic, saveLastProfile, type SavedLcuProfile } from '../core/profileCache';
-import { fetchLcuMe, fetchTrackerSummoner, useBridgeValue } from './client';
+import { fetchLcuMe, fetchTrackerSummoner, useBridgeValue, type LcuMatchItem } from './client';
+import { loadMatchDetail } from './matchDetail';
 
 const REFRESH_MS = 5 * 60_000;
+
+/** Con LoL abierto se guarda el detalle de las últimas partidas: así se pueden abrir después sin el cliente. */
+const KEEP_DETAILS = 20;
+let archiving = false;
+
+async function archiveRecent(matches: LcuMatchItem[], riotId: string, region: string): Promise<void> {
+  if (archiving) return;
+  archiving = true;
+  // Tres fallos seguidos: el cliente se cerró a medias y ya seguirá la próxima vez.
+  let failed = 0;
+  for (const m of matches.slice(0, KEEP_DETAILS)) {
+    if (failed >= 3) break;
+    if (hasDetail(m.id)) continue;
+    await loadMatchDetail(m, { riotId, region, online: true }).then(
+      () => (failed = 0),
+      () => failed++,
+    );
+    await new Promise((r) => window.setTimeout(r, 250));
+  }
+  archiving = false;
+}
 
 /**
  * Mi cuenta de LoL. Con el cliente abierto lee de él; con el cliente cerrado actualiza la última
@@ -33,6 +56,7 @@ export function useMyProfile(region: string) {
         recordProfile(next);
         const known = saved?.riotId === next.riotId ? saved.matches : [];
         setProfile(saveLastProfile(next.matches.length ? next : { ...next, matches: known }));
+        if (online) void archiveRecent(next.matches, next.riotId, region);
       } catch (e) {
         if (mine === request.current) setError((e as Error).message);
       } finally {
@@ -67,6 +91,7 @@ export function useMyProfile(region: string) {
     request.current++;
     const old = loadLastProfile();
     if (old) forgetHistory(old.riotId);
+    clearDetails();
     clearLastProfile();
     setProfile(null);
     setLoading(false);

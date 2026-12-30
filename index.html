@@ -12,19 +12,35 @@
     <style>
       html, body { background: #090a0c; color: #f0eee9; margin: 0; }
       html.is-overlay, html.is-overlay body { background: transparent !important; }
-      /* Bienvenida: va aquí para pintarse antes de cargar la app. La retira src/splash.ts. */
-      #splash { position: fixed; inset: 0; z-index: 200; display: grid; place-content: center; justify-items: center; gap: 14px; background: #090a0c; font: 650 22px/1.15 'Inter Variable', 'Segoe UI', system-ui, sans-serif; letter-spacing: -.02em; transition: opacity .24s ease-out; }
-      #splash img { width: 84px; height: 84px; border-radius: 18px; }
-      #splash img, #splash span { animation: splash-in .3s cubic-bezier(.2, .8, .2, 1) both; transition: transform .24s ease-out; }
+      /* Bienvenida: va aquí para pintarse antes de cargar la app. src/splash.ts mueve la barra y la retira. */
+      #splash { --done: .25; position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; background: radial-gradient(circle 340px at 50% calc(50% - 34px), rgba(224, 124, 24, .17), rgba(224, 124, 24, .05) 45%, transparent 72%) #090a0c; font-family: 'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; transition: opacity .32s ease-out; }
+      .sp-box { display: grid; justify-items: center; transition: transform .32s ease-out; }
+      .sp-logo { position: relative; width: 104px; height: 104px; margin-bottom: 26px; }
+      .sp-logo img { position: relative; display: block; width: 104px; height: 104px; border-radius: 6px; box-shadow: 0 22px 54px rgba(0, 0, 0, .7); animation: sp-logo .62s cubic-bezier(.16, 1, .3, 1) both; }
+      .sp-logo::before { content: ''; position: absolute; inset: -7px; border: 1.5px solid #e07c18; border-radius: 11px; opacity: 0; animation: sp-ring .95s .12s cubic-bezier(.16, 1, .3, 1) both; }
+      .sp-box strong { font-size: 27px; font-weight: 700; line-height: 1.15; letter-spacing: -.025em; color: #f0eee9; animation: sp-text .5s .14s cubic-bezier(.16, 1, .3, 1) both; }
+      .sp-box small { margin-top: 5px; font-size: 13.5px; color: #8b8d95; animation: sp-text .5s .2s cubic-bezier(.16, 1, .3, 1) both; }
+      .sp-bar { width: 176px; height: 3px; margin-top: 26px; border-radius: 2px; overflow: hidden; background: rgba(255, 255, 255, .1); animation: sp-text .5s .26s cubic-bezier(.16, 1, .3, 1) both; }
+      .sp-bar i { display: block; height: 100%; background: #e07c18; transform: scaleX(var(--done)); transform-origin: left; transition: transform .55s cubic-bezier(.22, 1, .36, 1); }
       #splash.leaving { opacity: 0; pointer-events: none; }
-      #splash.leaving img, #splash.leaving span { transform: scale(1.03); }
-      @keyframes splash-in { from { opacity: 0; transform: scale(.94); } }
+      #splash.leaving .sp-box { transform: scale(1.03); }
+      @keyframes sp-logo { from { opacity: 0; transform: scale(.78); } }
+      @keyframes sp-ring { 0% { opacity: 0; transform: scale(.8); } 35% { opacity: .9; } 100% { opacity: 0; transform: scale(1.22); } }
+      @keyframes sp-text { from { opacity: 0; transform: translateY(6px); } }
       html.is-overlay #splash { display: none; }
+      html:not(.is-overlay):has(#splash) { overflow: hidden; }
     </style>
   </head>
   <body>
     <div id="root"></div>
-    <div id="splash" aria-hidden="true"><img src="./logo-184.webp" alt="" /><span>VeyraLoL</span></div>
+    <div id="splash" aria-hidden="true">
+      <div class="sp-box">
+        <div class="sp-logo"><img src="./logo-184.webp" width="104" height="104" alt="" /></div>
+        <strong>VeyraLoL</strong>
+        <small>Tu grieta, en vivo.</small>
+        <div class="sp-bar"><i></i></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -43,6 +43,11 @@ export function clearLastProfile(): void {
 export const sameMatch = (a: LcuMatchItem, b: LcuMatchItem) =>
   a.championKey === b.championKey && a.k === b.k && a.d === b.d && a.a === b.a && Math.abs(a.at - b.at) < 90 * 60_000;
 
+const iconOf = (fresh: TrackerSummonerData): number | null => {
+  const icon = /(\d+)\.(?:jpg|jpeg|png|webp)/i.exec(fresh.profileImageUrl ?? '')?.[1];
+  return icon ? Number(icon) : null;
+};
+
 /** Pone al día la copia local con datos públicos cuando el cliente de LoL está cerrado. */
 export function mergePublicProfile(saved: LcuMeProfile, fresh: TrackerSummonerData): LcuMeProfile {
   const added = fresh.matches.filter((m) => !saved.matches.some((old) => sameMatch(old, m)));
@@ -50,6 +55,7 @@ export function mergePublicProfile(saved: LcuMeProfile, fresh: TrackerSummonerDa
     ...saved,
     source: added.length || fresh.solo || fresh.flex ? 'public' : saved.source,
     level: fresh.level ?? saved.level,
+    profileIconId: iconOf(fresh) ?? saved.profileIconId ?? null,
     solo: fresh.solo ?? saved.solo,
     flex: fresh.flex ?? saved.flex,
     matches: [...added, ...saved.matches].sort((a, b) => b.at - a.at).slice(0, 40),
@@ -58,13 +64,12 @@ export function mergePublicProfile(saved: LcuMeProfile, fresh: TrackerSummonerDa
 
 /** Perfil creado solo con el Riot ID, sin haber abierto el cliente de LoL. */
 export function profileFromPublic(fresh: TrackerSummonerData): LcuMeProfile {
-  const icon = /(\d+)\.(?:jpg|jpeg|png|webp)/i.exec(fresh.profileImageUrl ?? '')?.[1];
   const blank: LcuMeProfile = {
     source: 'public',
     riotId: fresh.riotId,
     puuid: null,
     level: null,
-    profileIconId: icon ? Number(icon) : null,
+    profileIconId: null,
     solo: null,
     flex: null,
     mastery: [],
