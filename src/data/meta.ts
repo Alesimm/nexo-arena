@@ -70,13 +70,15 @@ export const SPELL_BY_KEY: Record<number, { id: string; name: string }> = {
 };
 
 async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url);
+  // Todas estas direcciones llevan el parche o la fecha: lo guardado sigue siendo válido.
+  const res = await fetch(url, { cache: 'force-cache' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()) as T;
 }
 
 let cachePromise: Promise<MetaData> | null = null;
 let cachedVersion: string | null = null;
+let ready: MetaData | null = null;
 
 export function loadMetaData(version: string, locale = getState().settings.locale): Promise<MetaData> {
   if (cachePromise && cachedVersion === version) return cachePromise;
@@ -104,7 +106,7 @@ export function loadMetaData(version: string, locale = getState().settings.local
       getJson<{ id: number; name: string; icon: string; slots: { runes: { id: number; name: string; icon: string }[] }[] }[]>(
         `${DDRAGON}/cdn/${version}/data/${locale}/runesReforged.json`,
       ),
-      getJson<{ championId: number; runeRecommendations?: RuneRec[] }[]>(`${CDRAGON}/champion-rune-recommendations.json`).catch(() => []),
+      getJson<{ championId: number; runeRecommendations?: RuneRec[] }[]>(`${CDRAGON}/champion-rune-recommendations.json?v=${version}-${Math.floor(Date.now() / (2 * 86_400_000))}`).catch(() => []),
     ]);
 
     const items: MetaItem[] = [];
@@ -149,21 +151,26 @@ export function loadMetaData(version: string, locale = getState().settings.local
 
     return { version, items, itemsById, runesById, stylesById, recsByChampKey };
   })();
-  cachePromise.catch(() => {
-    cachePromise = null;
-  });
+  cachePromise
+    .then((data) => {
+      if (cachedVersion === version) ready = data;
+    })
+    .catch(() => {
+      cachePromise = null;
+    });
   return cachePromise;
 }
 
 export function useMetaData(version: string | null): { data: MetaData | null; error: string | null } {
-  const [state, setState] = useState<{ data: MetaData | null; error: string | null }>({ data: null, error: null });
+  // Si ya está cargado se usa desde el primer dibujo: cambiar de sección no enseña «Cargando…».
+  const [state, setState] = useState<{ data: MetaData | null; error: string | null }>(() => ({ data: version && ready?.version === version ? ready : null, error: null }));
   useEffect(() => {
     if (!version) return;
     let alive = true;
     let timer: number | undefined;
     const load = (wait: number) => {
       loadMetaData(version)
-        .then((data) => alive && setState({ data, error: null }))
+        .then((data) => alive && setState((prev) => (prev.data === data && !prev.error ? prev : { data, error: null })))
         .catch((e: Error) => {
           if (!alive) return;
           setState((prev) => ({ data: prev.data, error: e.message }));

@@ -1,38 +1,14 @@
 import { useMemo, useState } from 'react';
-import { fetchTrackerMatchDetail, matchPlayer, useBridge, type LcuMatchItem, type RiotRankInfo, type TrackerMatchItem } from '../bridge/client';
+import { fetchTrackerMatchDetail, matchPlayer, useBridgeValue, type LcuMatchItem, type RiotRankInfo, type TrackerMatchItem } from '../bridge/client';
 import { useMyProfile } from '../bridge/profile';
+import { rankLabel, TIER_COLOR, TIER_ES } from '../core/ranks';
 import { img, useChampions } from '../data/ddragon';
 import { SPELL_BY_KEY } from '../data/meta';
 import { savePlayer, useApp } from '../store/store';
 import { ChampIcon, WinBar } from '../ui/bits';
 import { MatchDetailModal } from '../ui/MatchDetailModal';
-import { Btn, cx, Empty, Panel, pct, Segmented } from '../ui/kit';
-
-const TIER_ES: Record<string, string> = {
-  IRON: 'Hierro',
-  BRONZE: 'Bronce',
-  SILVER: 'Plata',
-  GOLD: 'Oro',
-  PLATINUM: 'Platino',
-  EMERALD: 'Esmeralda',
-  DIAMOND: 'Diamante',
-  MASTER: 'Maestro',
-  GRANDMASTER: 'Gran Maestro',
-  CHALLENGER: 'Retador',
-};
-
-const TIER_COLOR: Record<string, string> = {
-  IRON: '#9ca3af',
-  BRONZE: '#cd7f32',
-  SILVER: '#cbd5e1',
-  GOLD: '#f59e0b',
-  PLATINUM: '#38bdf8',
-  EMERALD: '#10b981',
-  DIAMOND: '#60a5fa',
-  MASTER: '#c084fc',
-  GRANDMASTER: '#f87171',
-  CHALLENGER: '#fde047',
-};
+import { askConfirm, Btn, cx, Empty, Panel, pct, plural, Segmented } from '../ui/kit';
+import { LinkAccount } from '../ui/LinkAccount';
 
 const QUEUE_NAME: Record<number, string> = {
   400: 'Normal reclutamiento',
@@ -67,7 +43,7 @@ function matchBadges(m: LcuMatchItem): { label: string; tone: 'gold' | 'good' | 
   const kda = (m.k + m.a) / Math.max(1, m.d);
   const dpm = m.damage / mins;
   const gpm = m.gold / mins;
-  if (m.win && kda >= 5) out.push({ label: 'MVP', tone: 'gold' });
+  if (m.win && kda >= 5) out.push({ label: 'Gran KDA', tone: 'gold' });
   if (m.multiKill && m.multiKill >= 5) out.push({ label: 'Pentakill', tone: 'gold' });
   else if (m.multiKill === 4) out.push({ label: 'Cuádruple', tone: 'gold' });
   else if (m.multiKill === 3) out.push({ label: 'Triple', tone: 'info' });
@@ -76,7 +52,7 @@ function matchBadges(m: LcuMatchItem): { label: string; tone: 'gold' | 'good' | 
   if (gpm >= 520) out.push({ label: 'Mucho oro', tone: 'gold' });
   if (m.spree && m.spree >= 6) out.push({ label: `Racha ×${m.spree}`, tone: 'good' });
   if (m.a >= 18) out.push({ label: 'Gran apoyo', tone: 'info' });
-  return out.slice(0, 4);
+  return out.slice(0, 3);
 }
 
 function TierEmblem({ tier }: { tier?: string | null }) {
@@ -91,8 +67,7 @@ function TierEmblem({ tier }: { tier?: string | null }) {
 
 function RankRow({ title, info }: { title: string; info: RiotRankInfo | null }) {
   const color = info?.tier ? TIER_COLOR[info.tier] ?? '#cbd5e1' : 'var(--muted)';
-  const apex = info && ['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(info.tier);
-  const label = info ? `${TIER_ES[info.tier] ?? info.tier}${apex ? '' : ` ${info.rank}`} · ${info.lp} PL` : 'Sin clasificar';
+  const label = rankLabel(info);
   const games = info ? info.wins + info.losses : 0;
   return (
     <div className="bp-rank-row">
@@ -124,9 +99,9 @@ type SubTab = 'overview' | 'champions' | 'mastery';
 
 export function MyProfilePage() {
   const app = useApp();
-  const bridge = useBridge();
+  const available = useBridgeValue((s) => s !== null);
   const { data: champs } = useChampions();
-  const { profile, loading, error, online: isOnline, refresh, forget: forgetAccount } = useMyProfile(app.settings.region);
+  const { profile, loading, error, online: isOnline, refresh, forget: forgetAccount, link } = useMyProfile(app.settings.region);
   const [filter, setFilter] = useState<FilterMode>('all');
   const [subTab, setSubTab] = useState<SubTab>('overview');
   const [linkedMsg, setLinkedMsg] = useState<string | null>(null);
@@ -165,7 +140,7 @@ export function MyProfilePage() {
     return { games: list.length, wins, losses: list.length - wins, wr: wins / list.length, kda: (k + a) / Math.max(1, d), topChamps };
   }, [filtered]);
 
-  if (!bridge && !profile) {
+  if (!available && !profile) {
     return (
       <Empty title="Disponible en la app de escritorio">
         Abre VeyraLoL en el mismo PC donde juegas League of Legends para consultar tu perfil, rangos e historial automáticamente.
@@ -185,26 +160,26 @@ export function MyProfilePage() {
     }
     return (
       <>
-        {error && <div className="notice warn">{error}</div>}
-        <Empty
-          title={bridge?.lcu.connected ? 'Listo para leer tu perfil de invocador' : 'Abre League of Legends'}
-          action={
-            bridge?.lcu.connected ? (
-              <Btn kind="primary" onClick={() => void refresh(true)} disabled={loading}>
-                Cargar mi perfil
-              </Btn>
-            ) : undefined
-          }
-        >
-          Cuando inicies sesión en el cliente de League of Legends, tu cuenta queda guardada en este equipo para que puedas consultarla incluso con el juego cerrado.
-        </Empty>
+        <header className="page-head">
+          <div>
+            <h1>Mi perfil</h1>
+            <p className="muted">Rango, campeones e historial de tu cuenta.</p>
+          </div>
+        </header>
+        <LinkAccount onLink={link} loading={loading} error={error} />
       </>
     );
   }
 
   const version = champs?.version ?? null;
   const [gameName, tagLine] = (profile.riotId || 'Invocador').split('#');
+  const heroArt = champs?.byKey[profile.mastery[0]?.championKey ?? summary?.topChamps[0]?.[0] ?? '']?.id;
   const alreadyInGroup = Boolean(profile.riotId && matchPlayer({ riotId: profile.riotId, team: 100 }, app.players));
+
+  const confirmForget = async () => {
+    const ok = await askConfirm(`Se borrarán de este equipo el perfil, el historial y los objetivos de ${profile.riotId}. Tu cuenta de LoL no cambia.`, { title: 'Olvidar esta cuenta', confirmLabel: 'Olvidar' });
+    if (ok) forgetAccount();
+  };
 
   const addMeToGroup = () => {
     const name = gameName.trim().slice(0, 24) || 'Jugador';
@@ -224,7 +199,9 @@ export function MyProfilePage() {
 
   return (
     <div className="bp-page">
+      {error && <div className="notice warn">{error}</div>}
       <header className="bp-header">
+        {heroArt && <div className="bp-header-art" style={{ backgroundImage: `url(${img.splash(heroArt)})` }} aria-hidden="true" />}
         <div className="row gap center-y">
           <div className="bp-avatar">
             {profile.profileIconId != null && version ? (
@@ -251,7 +228,7 @@ export function MyProfilePage() {
             </Btn>
           )}
           {!isOnline && (
-            <Btn small kind="ghost" onClick={forgetAccount} title="Borrar la copia local de esta cuenta">
+            <Btn small onClick={() => void confirmForget()} title="Borra de este equipo el perfil y el historial de esta cuenta">
               Olvidar cuenta
             </Btn>
           )}
@@ -301,7 +278,7 @@ export function MyProfilePage() {
                         <ChampIcon id={ch?.id} size={30} />
                         <span className="bp-champ-name">
                           <strong>{ch?.name ?? key}</strong>
-                          <small className="muted">{c.games} partidas</small>
+                          <small className="muted">{plural(c.games, 'partida')}</small>
                         </span>
                         <span className="bp-champ-stat">
                           <b className={wr >= 50 ? 'up' : 'down'}>{wr}%</b>
@@ -318,7 +295,7 @@ export function MyProfilePage() {
           <section className="bp-feed">
             <div className="bp-session-bar">
               <div className="row gap center-y wrap">
-                <span className="muted">Sesión reciente:</span>
+                <span className="muted">{summary ? `Últimas ${summary.games} partidas:` : 'Historial:'}</span>
                 {summary ? (
                   <>
                     <strong>
@@ -331,17 +308,6 @@ export function MyProfilePage() {
                 )}
               </div>
               <div className="row gap-s center-y wrap">
-                {summary?.topChamps.slice(0, 5).map(([key, c]) => {
-                  const ch = champs?.byKey[key];
-                  return (
-                    <span key={key} className="bp-mini-champ" title={`${ch?.name ?? key}: ${c.wins}V ${c.games - c.wins}D`}>
-                      <ChampIcon id={ch?.id} size={26} />
-                      <em>
-                        {c.wins}V {c.games - c.wins}D
-                      </em>
-                    </span>
-                  );
-                })}
                 <Segmented
                   value={filter}
                   onChange={setFilter}
@@ -407,17 +373,27 @@ export function MyProfilePage() {
                               </small>
                             </div>
                             <div>
-                              <strong>{dpm.toLocaleString('es')} DPM</strong>
-                              <small>{m.damage.toLocaleString('es')} daño</small>
+                              <strong>{dpm} daño/min</strong>
+                              <small>{m.damage.toLocaleString('es')} en total</small>
                             </div>
                             <div>
-                              <strong>{gpm.toLocaleString('es')} GPM</strong>
+                              <strong>{gpm} oro/min</strong>
                               <small>
                                 {m.cs} CS ({(m.cs / mins).toFixed(1)}/m)
                               </small>
                             </div>
                           </div>
                         </div>
+
+                        {badges.length > 0 && (
+                          <div className="bp-badges">
+                            {badges.map((b) => (
+                              <span key={b.label} className={cx('bp-badge', b.tone)}>
+                                {b.label}
+                              </span>
+                            ))}
+                          </div>
+                        )}
 
                         <div className="bp-match-gear">
                           {spells.length > 0 && version && (
@@ -439,16 +415,6 @@ export function MyProfilePage() {
                           </div>
                         </div>
                       </div>
-
-                      {badges.length > 0 && (
-                        <div className="bp-badges">
-                          {badges.map((b) => (
-                            <span key={b.label} className={cx('bp-badge', b.tone)}>
-                              {b.label}
-                            </span>
-                          ))}
-                        </div>
-                      )}
                     </article>
                   );
                 })}
@@ -459,7 +425,7 @@ export function MyProfilePage() {
       )}
 
       {subTab === 'champions' && (
-        <Panel title="Rendimiento por campeón (últimas 20 partidas)">
+        <Panel title="Rendimiento por campeón">
           {!summary?.topChamps.length ? (
             <p className="muted">Sin datos de campeones recientes.</p>
           ) : (
@@ -498,6 +464,7 @@ export function MyProfilePage() {
 
       {subTab === 'mastery' && (
         <Panel title="Tus mayores maestrías">
+          {!profile.mastery.length && <p className="muted">Las maestrías solo se leen del cliente de LoL. Ábrelo una vez y quedarán guardadas.</p>}
           <div className="bp-mastery-grid">
             {profile.mastery.map((m) => {
               const ch = champs?.byKey[m.championKey];

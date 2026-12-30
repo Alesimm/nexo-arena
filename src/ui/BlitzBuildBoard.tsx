@@ -5,14 +5,15 @@ import {
   importItemsToLcu,
   importRunesToLcu,
   importSpellsToLcu,
-  useBridge,
+  useBridgeValue,
   type LaneMatchupGuide,
   type OpggBuildData,
 } from '../bridge/client';
 import { saveActiveBuild, useActiveBuild, type ActiveBuild } from '../core/activeBuild';
 import { analyzeMatchup, csBenchmark, HEAVY_HEALERS, pickRuneRecommendation, teamComposition } from '../core/builds';
 import { computeBuyPlan, ownsItem, rankSituational } from '../core/buy';
-import { LANE_ROLE } from '../core/live';
+import { advantageOf, laneAdvice } from '../core/laneAdvice';
+import { classifyQueueMode, LANE_ROLE } from '../core/live';
 import { LANE_POS_LABEL, LANE_POSITIONS, toLanePos } from '../core/roles';
 import { buildVariants, isFinished, variantForKeystone } from '../core/variants';
 import { img, loadAbilities, useChampions, type Champ, type ChampAbility } from '../data/ddragon';
@@ -20,6 +21,7 @@ import { orderSpells } from '../core/autoImport';
 import { buildRuneOptions, runePerks, type RuneOption } from '../core/runes';
 import { SPELL_BY_KEY, useMetaData } from '../data/meta';
 import { useApp } from '../store/store';
+import { NotesCard, PartnersCard } from './BuildExtras';
 import { cx, RoleIcon, tierBadge } from './kit';
 import { RunePicker } from './RunePicker';
 
@@ -43,14 +45,24 @@ function fmtProAgo(iso?: string): string {
   return `hace ${diffD} d`;
 }
 
+/** Conserva la misma lista mientras sus elementos no cambien. */
+function useSameList<T>(list: T[]): T[] {
+  const [kept, setKept] = useState(list);
+  if (kept !== list && (kept.length !== list.length || list.some((x, i) => x !== kept[i]))) {
+    setKept(list);
+    return list;
+  }
+  return kept;
+}
+
 /**
  * Build completa de un campeón, en el orden en que se decide: runas, salida, ruta de compra y habilidades.
  * Con `live` la elección se comparte con el HUD y se puede corregir el rol detectado.
  */
 export function BlitzBuildBoard({
   champ,
-  enemyChamps = [],
-  allyChamps = [],
+  enemyChamps: enemies = [],
+  allyChamps: allies = [],
   laneOpponent,
   mapId = 11,
   queueName,
@@ -81,15 +93,23 @@ export function BlitzBuildBoard({
   headerRight?: ReactNode;
   onSelectCounter?: (champ: Champ) => void;
 }) {
+  // En partida llegan listas nuevas cada segundo con los mismos campeones: sin esto se recalcularía todo.
+  const enemyChamps = useSameList(enemies);
+  const allyChamps = useSameList(allies);
   const { data: champs } = useChampions();
   const { data: meta, error } = useMetaData(champs?.version ?? null);
-  const bridge = useBridge();
+  const liveMode = useBridgeValue((s) => s?.live?.gameMode ?? s?.champSelect?.gameMode ?? null);
+  const canImport = useBridgeValue((s) => Boolean(s?.lcu.connected));
+  const selecting = useBridgeValue((s) => Boolean(s?.champSelect));
   const shared = useActiveBuild(live ? champ.id : undefined, mapId);
   const [local, setLocal] = useState<Partial<ActiveBuild>>({});
   const choice: Partial<ActiveBuild> = (live ? shared : local) ?? {};
   const choose = (change: Partial<Pick<ActiveBuild, 'position' | 'variantId' | 'runeId' | 'keystone'>>) =>
     live ? saveActiveBuild(champ.id, mapId, change) : setLocal((cur) => ({ ...cur, ...change }));
   const detectedLane = toLanePos(position);
+  // La fuente no publica Arena ni URF: ahí se enseña la build de clasificatoria y se dice.
+  const kind = mapId === 11 ? classifyQueueMode({ queueName, gameMode: live ? liveMode : null }).kind : null;
+  const borrowed = kind === 'arena' ? 'Arena' : kind === 'urf' ? 'URF' : null;
   const lane = mapId === 11 ? ((live ? choice.position : null) ?? detectedLane ?? 'MIDDLE') : 'MIDDLE';
   const [sortTab, setSortTab] = useState<'best' | 'wr' | 'common'>('best');
   const [opgg, setOpgg] = useState<OpggBuildData | null>(null);
@@ -129,27 +149,38 @@ export function BlitzBuildBoard({
 
   useEffect(() => {
     let alive = true;
+    let retry = 0;
     setOpgg(null);
     setLoadingOpgg(true);
     const mode = queueName ?? (mapId === 12 ? 'ARAM' : 'Solo/Dúo');
-    fetchOpggBuild(champ.id, lane, mode, champ.key).then((data) => {
-      if (!alive) return;
-      setOpgg(data);
-      setLoadingOpgg(false);
-    });
+    const load = (left: number) =>
+      void fetchOpggBuild(champ.id, lane, mode, champ.key).then((data) => {
+        if (!alive) return;
+        setOpgg(data);
+        setLoadingOpgg(false);
+        if (!data && left > 0) retry = window.setTimeout(() => load(left - 1), 15_000);
+      });
+    load(3);
     return () => {
       alive = false;
+      window.clearTimeout(retry);
     };
   }, [champ.id, champ.key, lane, queueName, mapId]);
 
   useEffect(() => {
     if (!version) return;
     let alive = true;
-    loadAbilities(version)
-      .then((all) => alive && setAbilities(all[champ.id] ?? null))
-      .catch(() => null);
+    let retry = 0;
+    const load = () =>
+      void loadAbilities(version)
+        .then((all) => alive && setAbilities(all[champ.id] ?? null))
+        .catch(() => {
+          if (alive) retry = window.setTimeout(load, 15_000);
+        });
+    load();
     return () => {
       alive = false;
+      window.clearTimeout(retry);
     };
   }, [version, champ.id]);
 
@@ -193,6 +224,10 @@ export function BlitzBuildBoard({
   );
   const csGoal = gameTime != null && mapId === 11 ? csBenchmark(lane, gameTime, currentCs) : null;
 
+  const laneMine = advantageOf(matchup?.laneAdvantage ?? null, champ);
+  const duelMine = advantageOf(matchup?.soloKillAdvantage ?? null, champ);
+  const advice = matchup && laneOpponent ? laneAdvice({ lane: laneMine, duel: duelMine, winRate: matchup.matchupWinRate, games: matchup.matchupGames }, laneOpponent.name) : null;
+
   if (!meta || !plan || !version) {
     return <p className="muted">{error ? `No se pudieron cargar los datos de builds (${error}).` : 'Cargando objetos, runas y habilidades del parche actual…'}</p>;
   }
@@ -218,7 +253,6 @@ export function BlitzBuildBoard({
     : null;
   const nextStep = buy?.kind === 'item' ? plan.completed.findIndex((it) => it.id === buy.target.id) : -1;
 
-  const canImport = Boolean(bridge?.lcu.connected);
   const pickRunes = async (option: RuneOption) => {
     const stone = option.primaryIds[0];
     choose({ runeId: option.id, keystone: stone, variantId: variantForKeystone(variants, stone, metaKeystone) });
@@ -337,6 +371,12 @@ export function BlitzBuildBoard({
         </div>
       )}
 
+      {borrowed && (
+        <div className="notice" role="note">
+          No hay estadísticas públicas de {borrowed}. Esta build es de clasificatoria: úsala solo como orientación{kind === 'arena' ? ' y elige según tus aumentos' : ''}.
+        </div>
+      )}
+
       <div className="blitz-body">
         <aside className="blitz-left">
           <div className="segmented">
@@ -448,7 +488,7 @@ export function BlitzBuildBoard({
                         <img src={img.spell(version, sp.id)} width={46} height={46} alt={sp.name} />
                       </span>
                     ))}
-                    {bridge?.champSelect && (
+                    {selecting && (
                       <button type="button" className="btn ghost sm" disabled={exporting !== null} onClick={() => void handleExportSpells()}>
                         {exporting === 'spells' ? 'Aplicando…' : 'Aplicar'}
                       </button>
@@ -599,12 +639,12 @@ export function BlitzBuildBoard({
               </div>
               <div className="row gap-s wrap">
                 {matchup.laneAdvantage && (
-                  <span className={cx('scout-tag', matchup.laneAdvantage.toLowerCase() === champ.name.toLowerCase() ? 'good' : 'warn')}>
+                  <span className={cx('scout-tag', laneMine ? 'good' : 'warn')}>
                     Ventaja de línea: {matchup.laneAdvantage}
                   </span>
                 )}
                 {matchup.soloKillAdvantage && (
-                  <span className={cx('scout-tag', matchup.soloKillAdvantage.toLowerCase() === champ.name.toLowerCase() ? 'good' : 'warn')}>
+                  <span className={cx('scout-tag', duelMine ? 'good' : 'warn')}>
                     1v1 letal: {matchup.soloKillAdvantage}
                   </span>
                 )}
@@ -617,9 +657,14 @@ export function BlitzBuildBoard({
                   </span>
                 )}
               </div>
-              {matchup.tip && <p className="muted" style={{ fontSize: 12.5, lineHeight: 1.45 }}>{matchup.tip}</p>}
+              {advice && <p className="muted" style={{ fontSize: 12.5, lineHeight: 1.45 }}>{advice}</p>}
             </div>
           )}
+
+          <div className="blitz-insights-grid extras">
+            <NotesCard champ={champ} rival={mapId === 11 ? laneOpponent : undefined} />
+            {!live && mapId === 11 && !borrowed && <PartnersCard champ={champ} lane={lane} />}
+          </div>
 
           {((opgg?.counters?.length ?? 0) > 0 || tips.length > 0 || csGoal || enemyChamps.length > 0 || allyChamps.length >= 2) && (
             <div className="blitz-insights-grid">

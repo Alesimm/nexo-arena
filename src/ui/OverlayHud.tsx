@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { fetchLiveFast, fetchOpggBuild, type ActivePlayer, type OpggBuildData } from '../bridge/client';
+import { isTauri } from '../bridge/api';
+import { onHost } from '../bridge/events';
+import { useAwake } from '../core/awake';
 import { csBenchmark, HEAVY_HEALERS } from '../core/builds';
 import { useActiveBuild } from '../core/activeBuild';
 import { computeBuyPlan, ownsItem, type BuyPlan } from '../core/buy';
@@ -66,7 +69,7 @@ function PitTimer({ timer, pos, mapSize, keep }: { timer: MapTimerItem; pos: { x
     <span className={cx('pit', state)} style={{ left: `${pos.x * 100}%`, top: `${pos.y * 100}%`, width: size, height: size, fontSize: clamp(mapSize * 0.038, 10, 14) }}>
       <svg viewBox="0 0 36 36" aria-hidden="true">
         <circle cx="18" cy="18" r="16" />
-        <circle className="fill" cx="18" cy="18" r="16" pathLength={100} strokeDasharray={`${Math.round(timer.progress * 1000) / 10} 100`} />
+        <circle className="fill" cx="18" cy="18" r="16" pathLength={100} strokeDasharray={`${Math.round(timer.progress * 100)} 100`} />
       </svg>
       <img src={mapIcon(timer)} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} />
       {!ready && <b>{fmtTimer(timer.remainingSec)}</b>}
@@ -74,7 +77,10 @@ function PitTimer({ timer, pos, mapSize, keep }: { timer: MapTimerItem; pos: { x
   );
 }
 
-/** Oro, nivel y habilidades leídos cada 150 ms: el aviso aparece y desaparece sin esperar al ciclo de 1 s. */
+/**
+ * Oro, nivel y habilidades sin esperar al ciclo de 1 s. En escritorio los lee Rust y solo avisa cuando
+ * cambian; en el navegador se sondean.
+ */
 function useFastActive(enabled: boolean): ActivePlayer | null {
   const [active, setActive] = useState<ActivePlayer | null>(null);
   useEffect(() => {
@@ -85,6 +91,14 @@ function useFastActive(enabled: boolean): ActivePlayer | null {
     let alive = true;
     let timer = 0;
     let last = '';
+    if (isTauri()) {
+      void fetchLiveFast().then((next) => alive && next && setActive((prev) => prev ?? next));
+      const off = onHost<ActivePlayer>('fast', (next) => alive && setActive(next));
+      return () => {
+        alive = false;
+        off();
+      };
+    }
     const tick = async () => {
       const next = await fetchLiveFast();
       if (!alive) return;
@@ -108,7 +122,7 @@ function useFastActive(enabled: boolean): ActivePlayer | null {
 }
 
 /** Reloj de partida continuo: el puente solo envía el tiempo una vez por segundo y con algo de retraso. */
-function useGameClock(reported: number | null): number | null {
+function useGameClock(reported: number | null, running: boolean): number | null {
   const base = useRef<{ time: number; at: number } | null>(null);
   const [, redraw] = useState(0);
   useEffect(() => {
@@ -122,10 +136,19 @@ function useGameClock(reported: number | null): number | null {
     if (current == null || reported > current || current - reported > 2.5) base.current = { time: reported, at: now };
   }, [reported]);
   useEffect(() => {
-    if (reported == null) return;
-    const id = window.setInterval(() => redraw((n) => n + 1), 500);
-    return () => window.clearInterval(id);
-  }, [reported == null]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (reported == null || !running) return;
+    let id = 0;
+    // Se redibuja justo al cambiar el segundo, no a medias.
+    const next = () => {
+      const now = base.current ? base.current.time + (performance.now() - base.current.at) / 1000 : 0;
+      id = window.setTimeout(() => {
+        redraw((n) => n + 1);
+        next();
+      }, (1 - (now % 1)) * 1000 + 15);
+    };
+    next();
+    return () => window.clearTimeout(id);
+  }, [reported == null, running]); // eslint-disable-line react-hooks/exhaustive-deps
   return base.current ? base.current.time + (performance.now() - base.current.at) / 1000 : reported;
 }
 
@@ -224,19 +247,18 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
 
   useEffect(() => {
     void refreshDesktopState();
-    const id = window.setInterval(() => void refreshDesktopState(), 1000);
     const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener('resize', onResize);
     return () => {
-      window.clearInterval(id);
       window.removeEventListener('resize', onResize);
     };
   }, []);
 
   const isMoving = Boolean(desktop?.hudMoving);
   const isPreview = !view && (Boolean(desktop?.hudPreview) || isMoving);
+  const awake = useAwake();
   const fast = useFastActive(Boolean(view && !view.demo));
-  const clock = useGameClock(view && !view.demo ? view.live.gameTime : null);
+  const clock = useGameClock(view && !view.demo ? view.live.gameTime : null, awake);
   const gameTime = clock ?? view?.live.gameTime ?? 265;
 
   const rows = view ? view.pairs.flatMap((p) => [p.blue, p.red]).filter((r): r is NonNullable<typeof r> => Boolean(r)) : [];

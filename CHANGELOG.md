@@ -1,0 +1,76 @@
+# Historial de cambios
+
+## 1.10.0 — 29/12/2026
+
+**Rendimiento**
+- En la misma partida simulada, la app pasa de gastar un núcleo y medio de procesador (153 %) a un 14 %; con la ventana abierta y sin partida, del 32 % al 7 %.
+- La app ya no repinta mientras el juego la tapa, está minimizada o en la bandeja, y suelta memoria a los pocos segundos.
+- Las ventanas reciben avisos cuando algo cambia, en lugar de preguntar varias veces por segundo.
+- El panel, el HUD y los aumentos se preparan ocultos en la pantalla de carga: el panel asoma en torno a 0,1 s desde la primera vez (antes, 0,75 s). Al terminar la partida se cierran y devuelven su memoria.
+- El atajo del panel se lee cada 20 ms en partida (antes, 80 ms).
+- Medir las habilidades y el minimapa captura solo esas dos zonas de la pantalla y se repite cada 15 s en lugar de cada 4 s.
+- Menos consultas al cliente de LoL, y el parche y los datos de campeones se reutilizan entre arranques.
+- El parpadeo de la habilidad y los avisos de Dragón y Barón gastan una fracción de lo que gastaban. El aro de objetivo disponible da tres pulsos y se queda fijo.
+
+**Cambiado**
+- Arranque sin esperas artificiales y cambio de sección inmediato.
+- El panel entra y sale con una transición corta y devuelve el foco al juego al cerrarse. También se suavizan las secciones, las pestañas y las ventanas emergentes.
+
+**Corregido**
+- Cambiar de ventana justo después de abrir el panel podía dejar el overlay encima del escritorio.
+
+## 1.9.0 — 29/12/2026
+
+**Nuevo**
+- Notas propias por campeón y por rival. Se escriben en Builds o En vivo, se guardan solas, se leen en el panel dentro de la partida y entran en la copia de seguridad.
+- «Mejores compañeros» en Builds: con quién gana más cada campeón, según la línea del compañero. El orden tiene en cuenta el número de partidas.
+
+**Cambiado**
+- En Arena y URF se avisa de que la build es de clasificatoria: no hay estadísticas públicas de esos modos.
+
+**Corregido**
+- El consejo de la guía de línea salía en inglés; ahora es una lectura propia en español basada en los datos del enfrentamiento.
+- El servidor de desarrollo se bloqueaba por vigilar los archivos que genera Rust.
+
+## 1.8.0 — 29/12/2026
+
+**Nuevo**
+- Análisis rehecho: última sesión, objetivos personales, evolución de PL, comparación con el rival de línea y franjas del día.
+- Vinculación del perfil con Riot ID, sin contraseña ni LoL abierto.
+- Secciones de Arena en la búsqueda rápida (`Ctrl + K`).
+
+**Cambiado**
+- Aspecto común en toda la app e Inicio, Perfil y Tracker renovados.
+
+**Corregido**
+- Análisis mezclaba partidas de cuentas distintas y el gráfico de PL caía al ascender.
+- La etiqueta «MVP» solo medía el KDA; ahora se llama «Gran KDA».
+- Textos de botones descentrados, etiquetas de gráfico amontonadas y plurales.
+
+## 1.7.0 — 29/12/2026
+
+- Rol deducido en personalizadas y corregible a mano.
+- El HUD sigue la build elegida y marca los objetivos dentro de cada foso.
+- La habilidad a subir parpadea y respeta los rangos que permite el juego.
+- Tablero de build con runas, objetos y habilidades en una pantalla.
+- Corregidas la lectura de las runas más usadas y su importación.
+
+## 1.6.0
+
+- Actualizador reparado, y copias de seguridad y salas sin pérdida de datos.
+
+## 1.5.0 — 28/12/2026
+
+- El HUD mide en pantalla las habilidades y el minimapa, y sus elementos se mueven por separado.
+- Recomendaciones de campeón según meta y rivales, y páginas de runas importables.
+- Perfil y tracker se actualizan con LoL cerrado.
+- Builds experimentales solo fuera de clasificatoria.
+
+## 1.4.0 — 28/12/2026
+
+- Tiempos de la temporada 2026, importación automática, etiquetas y análisis de partidas.
+- Corregidos varios fallos del overlay.
+
+## 1.3.0
+
+- Overlay por eventos de partida, calibración del HUD y ajustes renovados.

@@ -22,6 +22,10 @@ const SECTIONS = [
   ['perfil', 'Mi perfil'],
   ['partida', 'Partida (Arena)'],
   ['torneos', 'Torneos'],
+  ['salas', 'Salas en línea'],
+  ['jugadores', 'Jugadores'],
+  ['clasificacion', 'Ranking del grupo'],
+  ['ruletas', 'Ruletas'],
   ['ajustes', 'Ajustes'],
 ] as const;
 

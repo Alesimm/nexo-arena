@@ -50,21 +50,67 @@ export const ROLE_TAGS: Record<string, string[]> = {
   SUPPORT: ['Support'],
 };
 
-async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url);
+async function getJson<T>(url: string, cache: RequestCache = 'default'): Promise<T> {
+  const res = await fetch(url, { cache });
   if (!res.ok) throw new Error(`Data Dragon respondió ${res.status}`);
   return (await res.json()) as T;
 }
 
+const VERSION_KEY = 'veyralol/parche';
 const cache = new Map<string, Promise<ChampData>>();
+
+function savedVersion(): string | null {
+  try {
+    return localStorage.getItem(VERSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveVersion(version: string | null): void {
+  try {
+    if (version) localStorage.setItem(VERSION_KEY, version);
+    else localStorage.removeItem(VERSION_KEY);
+  } catch {
+    /* sin almacenamiento: se consultará cada vez */
+  }
+}
+
+const latestVersion = async () => (await getJson<string[]>(`${CDN}/api/versions.json`))[0];
+
+let patchChecked = false;
+
+/** Con el parche ya conocido se arranca al momento; la comprobación va por detrás y recarga si hay uno nuevo. */
+function checkPatch(known: string): void {
+  if (patchChecked) return;
+  patchChecked = true;
+  latestVersion()
+    .then((version) => {
+      if (!version || version === known) return;
+      saveVersion(version);
+      cache.clear();
+      refreshChampions();
+    })
+    .catch(() => {
+      // Sin red todavía (por ejemplo, al arrancar con Windows): se vuelve a mirar en un minuto.
+      patchChecked = false;
+      window.setTimeout(() => checkPatch(known), 60_000);
+    });
+}
 
 export function loadChampions(locale = getState().settings.locale): Promise<ChampData> {
   let p = cache.get(locale);
   if (!p) {
     p = (async () => {
-      const versions = await getJson<string[]>(`${CDN}/api/versions.json`);
-      const version = versions[0];
-      const raw = await getJson<{ data: Record<string, Champ> }>(`${CDN}/cdn/${version}/data/${locale}/champion.json`);
+      const known = savedVersion();
+      const version = known ?? (await latestVersion());
+      // Los archivos de un parche no cambian: si ya están en la caché del navegador, no se vuelve a preguntar.
+      const raw = await getJson<{ data: Record<string, Champ> }>(`${CDN}/cdn/${version}/data/${locale}/champion.json`, 'force-cache').catch((e) => {
+        saveVersion(null);
+        throw e;
+      });
+      if (known) checkPatch(known);
+      else saveVersion(version);
       const list = Object.values(raw.data).sort((a, b) => a.name.localeCompare(b.name, 'es'));
       const byId: Record<string, Champ> = {};
       const byKey: Record<string, Champ> = {};
@@ -107,15 +153,18 @@ function refreshChampions(): void {
     .finally(() => {
       loadingChamps = false;
       champSubs.forEach((l) => l());
+      // El parche cambió mientras se cargaba el anterior.
+      const known = savedVersion();
+      if (shared.data && known && known !== shared.data.version) refreshChampions();
     });
 }
 
 // La app vive días en la bandeja: cada 3 h se vuelve a consultar para recoger un parche nuevo.
 if (typeof window !== 'undefined') {
   window.setInterval(() => {
-    cache.clear();
-    if (champSubs.size) refreshChampions();
-    else shared = { data: null, error: null };
+    patchChecked = false;
+    const known = savedVersion();
+    if (known) checkPatch(known);
   }, 3 * 3_600_000);
 }
 
@@ -140,7 +189,7 @@ export function loadAbilities(version: string, locale = getState().settings.loca
   if (!req) {
     req = getJson<{
       data: Record<string, { spells: { name: string; image: { full: string } }[]; passive: { name: string; image: { full: string } } }>;
-    }>(`${CDN}/cdn/${version}/data/${locale}/championFull.json`).then((raw) => {
+    }>(`${CDN}/cdn/${version}/data/${locale}/championFull.json`, 'force-cache').then((raw) => {
       const out: Record<string, ChampAbility[]> = {};
       const slots = ['Q', 'W', 'E', 'R'] as const;
       for (const [id, c] of Object.entries(raw.data)) {

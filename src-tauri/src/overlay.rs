@@ -1,6 +1,9 @@
-use crate::win32::PhysRect;
+use crate::win32::{focus_lol, show_quietly, PhysRect};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use tauri::{
     AppHandle, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
@@ -21,6 +24,13 @@ pub struct OverlayConfig {
     pub corner: String,
     pub opacity: f64,
     pub scale: f64,
+}
+
+impl OverlayConfig {
+    /// ¿Hay algo activado que se dibuje sobre la partida?
+    fn any_hud(&self) -> bool {
+        self.show_skill_glow || self.show_minimap_timers || self.show_cs_gold || self.show_back_advice || self.show_jungle_path
+    }
 }
 
 impl Default for OverlayConfig {
@@ -148,7 +158,26 @@ pub struct OverlaySnapshot {
     pub config: OverlayConfig,
 }
 
+impl OverlaySnapshot {
+    /// ¿Debe verse el HUD ahora mismo?
+    fn wants_hud(&self) -> bool {
+        self.hud_preview || self.hud_moving || (self.config.enabled && self.config.any_hud() && self.in_game && self.lol_focused)
+    }
+
+    /// El marcador se mantiene a la vista toda la partida si el usuario lo ha activado.
+    fn keeps_compact(&self) -> bool {
+        self.config.enabled && self.config.auto_show && self.in_game && self.lol_focused
+    }
+}
+
 impl OverlayState {
+    /// Siguiente ventana que conviene dejar preparada, o ninguna si ya están todas.
+    pub fn next_to_prewarm(&self, augments: bool, exists: impl Fn(&str) -> bool) -> Option<&'static str> {
+        let c = &self.config;
+        let wanted = [("hud", c.any_hud()), ("panel", true), ("augments", augments && c.augment_overlay)];
+        wanted.into_iter().find(|(label, want)| c.enabled && *want && !exists(label)).map(|(label, _)| label)
+    }
+
     /// Calcula el modo efectivo y devuelve una instantánea lista para despachar al hilo UI.
     pub fn apply_mode_state(&mut self, req_mode: &str) -> OverlaySnapshot {
         let mut next = if req_mode == "auto" {
@@ -293,11 +322,147 @@ fn ensure_overlay_window(
     b.build().ok()
 }
 
+pub const OVERLAY_LABELS: [&str; 4] = ["hud", "panel", "compact", "augments"];
+
+/// Ventanas que merece la pena dibujar. La interfaz lo recibe en el estado de escritorio y, dormida, no
+/// repinta ni anima. No se apaga WebView2 en cada cambio: hacerlo bloquea el hilo principal y, si se
+/// abre y se cierra deprisa, la ventana puede quedarse sin pintar.
+static AWAKE: Mutex<BTreeMap<&'static str, bool>> = Mutex::new(BTreeMap::new());
+
+pub fn is_awake(label: &str) -> bool {
+    AWAKE.lock().unwrap().get(label).copied().unwrap_or(false)
+}
+
+/// Devuelve `true` si ha cambiado.
+pub fn set_awake(label: &'static str, on: bool) -> bool {
+    AWAKE.lock().unwrap().insert(label, on) != Some(on)
+}
+
+pub fn awake_windows() -> BTreeMap<&'static str, bool> {
+    AWAKE.lock().unwrap().clone()
+}
+
+/// Pide a WebView2 que suelte la memoria que no necesita mientras la ventana no se ve.
+pub fn set_low_memory(w: &WebviewWindow, low: bool) {
+    #[cfg(windows)]
+    let _ = w.with_webview(move |view| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL};
+        use windows_core::Interface;
+        if let Ok(core) = view.controller().CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_19>()) {
+            let _ = core.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL(low as i32));
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = (w, low);
+}
+
 pub fn hide_window(app: &AppHandle, label: &str) {
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.hide();
-        route_window(&w, "#/overlay/idle");
     }
+}
+
+/// Cambia con cada apertura o cierre del panel: un cierre pendiente se anula si se vuelve a abrir.
+static PANEL_TURN: AtomicU64 = AtomicU64::new(0);
+static PANEL_LEAVING: AtomicBool = AtomicBool::new(false);
+/// Lo que dura la animación de salida (`usePanelMotion`), más un fotograma.
+const PANEL_EXIT_MS: u64 = 140;
+
+/// Cierra el panel con su animación. El juego recupera el foco y el ratón desde el primer momento.
+fn leave_panel(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("panel") else { return };
+    if !w.is_visible().unwrap_or(false) || PANEL_LEAVING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let turn = PANEL_TURN.fetch_add(1, Ordering::Relaxed) + 1;
+    let _ = w.set_ignore_cursor_events(true);
+    if w.is_focused().unwrap_or(false) {
+        focus_lol();
+    }
+    let ah = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(PANEL_EXIT_MS)).await;
+        let main = ah.clone();
+        let _ = ah.run_on_main_thread(move || {
+            if PANEL_TURN.load(Ordering::Relaxed) == turn {
+                hide_window(&main, "panel");
+                PANEL_LEAVING.store(false, Ordering::Relaxed);
+            }
+        });
+    });
+}
+
+/// Coloca la ventana solo si ha cambiado de sitio o de tamaño: cada cambio obliga a maquetar de nuevo.
+fn place(w: &WebviewWindow, x: i32, y: i32, width: i32, height: i32) {
+    let size = PhysicalSize { width: width.max(1) as u32, height: height.max(1) as u32 };
+    if w.inner_size().ok() != Some(size) {
+        let _ = w.set_size(Size::Physical(size));
+    }
+    let pos = PhysicalPosition { x, y };
+    if w.outer_position().ok() != Some(pos) {
+        let _ = w.set_position(Position::Physical(pos));
+    }
+}
+
+/// La primera vez que se muestra una ventana, Windows tarda medio segundo en preparar su superficie. Se
+/// adelanta a la pantalla de carga: el panel pasa un instante transparente, sin foco y sin tocar el ratón.
+fn warm_panel_surface(app: &AppHandle) {
+    let ah = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for (wait, on) in [(2500, true), (700, false)] {
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            let main = ah.clone();
+            let _ = ah.run_on_main_thread(move || {
+                // Si entretanto se ha abierto de verdad, no se toca.
+                let Some(w) = main.get_webview_window("panel").filter(|_| !is_awake("panel")) else { return };
+                if on {
+                    let _ = w.set_ignore_cursor_events(true);
+                }
+                #[cfg(windows)]
+                if let Ok(h) = w.hwnd() {
+                    show_quietly(h.0 as isize, on);
+                }
+            });
+        }
+    });
+}
+
+/// Crea una ventana del overlay oculta: carga y se dibuja sin verse, y abrirla después es inmediato.
+pub fn prewarm_overlay(app: &AppHandle, snap: &OverlaySnapshot, label: &str) {
+    if app.get_webview_window(label).is_some() {
+        return;
+    }
+    let (bx, by, bw, bh, sf) = overlay_bounds_phys(app, snap.lol_rect);
+    let (lw, lh) = (bw as f64 / sf, bh as f64 / sf);
+    match label {
+        "hud" => {
+            if let Some(w) = ensure_overlay_window(app, "hud", "VeyraLoL · HUD", "#/overlay/hud", false, false, lw, lh) {
+                place(&w, bx, by, bw, bh);
+            }
+        }
+        "panel" => {
+            if place_panel_snap(app, snap).is_some() {
+                warm_panel_surface(app);
+            }
+        }
+        "augments" => {
+            let _ = ensure_overlay_window(app, "augments", "VeyraLoL · Aumentos", "#/overlay/augments", false, false, lw, 86.0);
+        }
+        _ => {}
+    }
+}
+
+/// Cierra las ventanas del overlay para devolver su memoria. Se vuelven a crear en la próxima partida.
+pub fn drop_overlays(app: &AppHandle) {
+    let ah = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        for label in OVERLAY_LABELS {
+            if let Some(w) = ah.get_webview_window(label) {
+                let _ = w.destroy();
+            }
+            set_awake(label, false);
+        }
+    });
 }
 
 fn place_compact_snap(app: &AppHandle, snap: &OverlaySnapshot) -> Option<WebviewWindow> {
@@ -337,11 +502,7 @@ fn place_compact_snap(app: &AppHandle, snap: &OverlaySnapshot) -> Option<Webview
     } else {
         (def_left, def_top)
     };
-    let _ = w.set_size(Size::Physical(PhysicalSize {
-        width: cw as u32,
-        height: ch as u32,
-    }));
-    let _ = w.set_position(Position::Physical(PhysicalPosition { x: left, y: top }));
+    place(&w, left, top, cw, ch);
     Some(w)
 }
 
@@ -378,11 +539,7 @@ fn place_panel_snap(app: &AppHandle, snap: &OverlaySnapshot) -> Option<WebviewWi
     } else {
         (def_left, def_top)
     };
-    let _ = w.set_size(Size::Physical(PhysicalSize {
-        width: pw as u32,
-        height: ph as u32,
-    }));
-    let _ = w.set_position(Position::Physical(PhysicalPosition { x: left, y: top }));
+    place(&w, left, top, pw, ph);
     Some(w)
 }
 
@@ -391,9 +548,9 @@ fn place_panel_snap(app: &AppHandle, snap: &OverlaySnapshot) -> Option<WebviewWi
 fn apply_overlay_snapshot(app: &AppHandle, snap: OverlaySnapshot) {
     // 1. Panel & Marcador compacto
     if snap.mode != "panel" {
-        hide_window(app, "panel");
+        leave_panel(app);
     }
-    let keep_compact = snap.config.enabled && snap.config.auto_show && snap.in_game && snap.lol_focused;
+    let keep_compact = snap.keeps_compact();
     if snap.mode == "hidden" || (snap.mode != "compact" && !keep_compact) {
         hide_window(app, "compact");
     }
@@ -403,6 +560,8 @@ fn apply_overlay_snapshot(app: &AppHandle, snap: OverlaySnapshot) {
             let _ = w.set_always_on_top(true);
             let _ = w.set_ignore_cursor_events(false);
             route_window(&w, "#/overlay/panel");
+            PANEL_TURN.fetch_add(1, Ordering::Relaxed);
+            PANEL_LEAVING.store(false, Ordering::Relaxed);
             let _ = w.show();
             if snap.focus_panel {
                 let _ = w.set_focus();
@@ -425,12 +584,7 @@ fn apply_overlay_snapshot(app: &AppHandle, snap: OverlaySnapshot) {
     }
 
     // 2. HUD click-through (Q/W/E/R + minimapa)
-    let any_hud = snap.config.show_skill_glow
-        || snap.config.show_minimap_timers
-        || snap.config.show_cs_gold
-        || snap.config.show_back_advice
-        || snap.config.show_jungle_path;
-    let want_hud = snap.hud_preview || snap.hud_moving || (snap.config.enabled && any_hud && snap.in_game && snap.lol_focused);
+    let want_hud = snap.wants_hud();
     if !want_hud {
         hide_window(app, "hud");
     } else {
@@ -447,11 +601,7 @@ fn apply_overlay_snapshot(app: &AppHandle, snap: OverlaySnapshot) {
         ) {
             let _ = w.set_always_on_top(true);
             let _ = w.set_ignore_cursor_events(!snap.hud_moving);
-            let _ = w.set_position(Position::Physical(PhysicalPosition { x: bx, y: by }));
-            let _ = w.set_size(Size::Physical(PhysicalSize {
-                width: bw.max(1) as u32,
-                height: bh.max(1) as u32,
-            }));
+            place(&w, bx, by, bw, bh);
             route_window(&w, "#/overlay/hud");
             let _ = w.show();
         }
@@ -479,11 +629,7 @@ fn apply_overlay_snapshot(app: &AppHandle, snap: OverlaySnapshot) {
         ) {
             let _ = w.set_always_on_top(true);
             let _ = w.set_ignore_cursor_events(true);
-            let _ = w.set_position(Position::Physical(PhysicalPosition { x: bx, y: top }));
-            let _ = w.set_size(Size::Physical(PhysicalSize {
-                width: bw.max(1) as u32,
-                height: ah.max(1) as u32,
-            }));
+            place(&w, bx, top, bw, ah);
             route_window(&w, "#/overlay/augments");
             let _ = w.show();
         }
@@ -496,7 +642,14 @@ fn apply_overlay_snapshot(app: &AppHandle, snap: OverlaySnapshot) {
 pub fn dispatch_overlay_sync(app: &AppHandle, snap: OverlaySnapshot) {
     let ah = app.clone();
     let _ = app.run_on_main_thread(move || {
+        // Primero se avisa a la interfaz: mientras Windows muestra la ventana, ella ya va dibujando.
+        set_awake("panel", snap.mode == "panel");
+        set_awake("compact", snap.mode == "compact" || snap.keeps_compact());
+        set_awake("hud", snap.wants_hud());
+        set_awake("augments", snap.aug_avg_cy.is_some());
+        crate::push_desktop(&ah);
         apply_overlay_snapshot(&ah, snap);
+        crate::refresh_main(&ah);
     });
 }
 
@@ -505,6 +658,7 @@ pub fn sync_main_window_geometry(app: &AppHandle, route: Option<String>) {
     let ah = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(w) = ah.get_webview_window("main") {
+            crate::wake_main(&w);
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
@@ -568,4 +722,26 @@ pub fn phys_pos_to_logical(app: &AppHandle, pos: PhysicalPosition<i32>) -> (i32,
 pub fn phys_size_to_logical(_app: &AppHandle, win: &tauri::Window, size: PhysicalSize<u32>) -> (u32, u32) {
     let sf = win.scale_factor().unwrap_or(1.0);
     (((size.width as f64) / sf).round() as u32, ((size.height as f64) / sf).round() as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prewarms_only_what_the_match_needs() {
+        let mut ov = OverlayState::default();
+        assert_eq!(ov.next_to_prewarm(true, |_| false), None, "overlay desactivado");
+        ov.config.enabled = true;
+        assert_eq!(ov.next_to_prewarm(true, |_| false), Some("hud"));
+        assert_eq!(ov.next_to_prewarm(true, |l| l == "hud"), Some("panel"));
+        assert_eq!(ov.next_to_prewarm(true, |l| l != "augments"), Some("augments"));
+        assert_eq!(ov.next_to_prewarm(false, |l| l != "augments"), None, "modo sin aumentos");
+        ov.config.show_skill_glow = false;
+        ov.config.show_minimap_timers = false;
+        ov.config.show_cs_gold = false;
+        ov.config.show_back_advice = false;
+        ov.config.show_jungle_path = false;
+        assert_eq!(ov.next_to_prewarm(true, |_| false), Some("panel"), "HUD sin nada que enseñar");
+    }
 }

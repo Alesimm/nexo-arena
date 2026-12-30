@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { isTauri } from '../bridge/api';
 import { emptyState, hasUserData, parseAppState } from '../core/appState';
 import { createBracket, sanitizeMatches } from '../core/bracket';
+import { withNote } from '../core/notes';
 import { uid } from '../core/rng';
 import { gameRatingDelta } from '../core/stats';
 import { loadDesktopBackup, saveDesktopBackup } from '../desktop';
@@ -352,6 +353,11 @@ export function saveWheel(wheel: CustomWheel): void {
 
 export function deleteWheel(id: string): void {
   setState((s) => ({ ...s, wheels: s.wheels.filter((w) => w.id !== id) }));
+}
+
+export function saveNote(key: string, text: string): void {
+  if ((state.notes[key] ?? '') === text) return;
+  setState((s) => ({ ...s, notes: withNote(s.notes, key, text) }));
 }
 
 export function saveSettings(settings: Partial<Settings>): void {

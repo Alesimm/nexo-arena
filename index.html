@@ -5,17 +5,26 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
     <title>VeyraLoL</title>
-    <link rel="icon" type="image/png" href="./brand-logo.png" />
+    <link rel="icon" type="image/webp" href="./logo-64.webp" />
     <script>
       if (location.hash.startsWith('#/overlay')) document.documentElement.classList.add('is-overlay');
     </script>
     <style>
       html, body { background: #090a0c; color: #f0eee9; margin: 0; }
       html.is-overlay, html.is-overlay body { background: transparent !important; }
+      /* Bienvenida: va aquí para pintarse antes de cargar la app. La retira src/splash.ts. */
+      #splash { position: fixed; inset: 0; z-index: 200; display: grid; place-content: center; justify-items: center; gap: 14px; background: #090a0c; font: 650 22px/1.15 'Inter Variable', 'Segoe UI', system-ui, sans-serif; letter-spacing: -.02em; transition: opacity .24s ease-out; }
+      #splash img { width: 84px; height: 84px; border-radius: 18px; }
+      #splash img, #splash span { animation: splash-in .3s cubic-bezier(.2, .8, .2, 1) both; transition: transform .24s ease-out; }
+      #splash.leaving { opacity: 0; pointer-events: none; }
+      #splash.leaving img, #splash.leaving span { transform: scale(1.03); }
+      @keyframes splash-in { from { opacity: 0; transform: scale(.94); } }
+      html.is-overlay #splash { display: none; }
     </style>
   </head>
   <body>
     <div id="root"></div>
+    <div id="splash" aria-hidden="true"><img src="./logo-184.webp" alt="" /><span>VeyraLoL</span></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

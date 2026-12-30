@@ -1,6 +1,6 @@
 import { recentTags } from '../core/playerTags';
 import { useMemo, type ReactNode } from 'react';
-import { matchPlayer, useBridge, type BridgeState, type ChampSelectState, type LiveGame, type LivePlayer, type RiotAccountScout, type TeamTotals } from '../bridge/client';
+import { matchPlayer, useBridge, useBridgeValue, type BridgeState, type ChampSelectState, type LiveGame, type LivePlayer, type RiotAccountScout, type TeamTotals } from '../bridge/client';
 import { recommendMetaChampions, teamComposition } from '../core/builds';
 import { clock, csPerMin, fmtGold, goldLead, killShare, LANE_ROLE, lanePairs, winChance, type LanePair } from '../core/live';
 import { scoutPlayer, type ScoutTag } from '../core/scouting';
@@ -522,7 +522,7 @@ export function LiveBar({
   const rightMine = hasMe && mySide === 'right';
   const even = Math.abs(diff) < 100;
   const myLead = hasMe ? (mySide === 'left' ? diff : -diff) : diff;
-  const mapId = detectMapId(live.gameMode, useBridge()?.lcu.queueName);
+  const mapId = detectMapId(live.gameMode, useBridgeValue((s) => s?.lcu.queueName ?? null));
   const isAram = mapId === 12;
   // CS/min solo aplica en Grieta (Ranked / Normal), nunca en ARAM.
   const myCsRate = !isAram && showCsGold && view.me ? csPerMin(view.me.p.cs, live.gameTime) : null;

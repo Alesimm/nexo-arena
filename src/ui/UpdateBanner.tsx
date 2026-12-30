@@ -11,26 +11,12 @@ export function UpdateBanner() {
   const updates = desktop?.updates;
   const isDownloading = updates?.status === 'downloading';
 
-  const hasDesktop = Boolean(desktop);
-  // Al iniciar consulta rápido (para mostrar la alerta apenas termina el auto-check de los 6 s);
-  // mientras se descarga refresca cada 600 ms y en reposo cada 30 s.
+  // La app avisa sola cuando hay versión nueva; solo se pregunta para mover la barra de descarga.
   useEffect(() => {
-    if (!hasDesktop) return;
-    if (isDownloading) {
-      const id = window.setInterval(() => void refreshDesktopState(), 600);
-      return () => window.clearInterval(id);
-    }
-    const timers = [
-      window.setTimeout(() => void refreshDesktopState(), 3500),
-      window.setTimeout(() => void refreshDesktopState(), 8500),
-      window.setTimeout(() => void refreshDesktopState(), 14500),
-    ];
-    const id = window.setInterval(() => void refreshDesktopState(), 30000);
-    return () => {
-      timers.forEach((t) => window.clearTimeout(t));
-      window.clearInterval(id);
-    };
-  }, [hasDesktop, isDownloading]);
+    if (!isDownloading) return;
+    const id = window.setInterval(() => void refreshDesktopState(), 600);
+    return () => window.clearInterval(id);
+  }, [isDownloading]);
 
   if (!updates) return null;
   const visible =

@@ -1,22 +1,22 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { startWindowDrag } from './bridge/api';
-import { PHASE_LABEL, useBridge } from './bridge/client';
+import { PHASE_LABEL, useBridge, useBridgeValue } from './bridge/client';
 import { clock } from './core/live';
-import { closeWindow, minimizeWindow, pushOverlayConfig, pushTrayConfig, pushUpdateConfig, refreshDesktopState, toggleMaximizeWindow, useDesktop } from './desktop';
+import { closeWindow, minimizeWindow, pushOverlayConfig, pushTrayConfig, pushUpdateConfig, toggleMaximizeWindow, useDesktop } from './desktop';
 import { LEGAL_API_SHORT } from './core/types';
-import { LivePage, OverlayPage } from './pages/Live';
 import { saveSettings, useApp } from './store/store';
 import { applyTheme } from './theme';
+import { hideSplash } from './splash';
 import { useRoom } from './net/p2pRoom';
 import { AutoImport } from './ui/AutoImport';
 import { ChampDatalist } from './ui/bits';
 import { CommandPalette } from './ui/CommandPalette';
 import { ConfirmHost, cx, navigate, useRoute } from './ui/kit';
-import { SplashScreen } from './ui/SplashScreen';
 import { UpdateBanner } from './ui/UpdateBanner';
 
-// Cada sección se descarga al abrirla: la ventana del overlay solo carga lo que necesita.
+// Cada sección es un archivo aparte: el arranque solo carga la primera y el resto llega en segundo plano.
 const HomePage = lazy(() => import('./pages/Misc').then((m) => ({ default: m.HomePage })));
+const LivePage = lazy(() => import('./pages/Live').then((m) => ({ default: m.LivePage })));
 const QuickMatchPage = lazy(() => import('./pages/QuickMatch').then((m) => ({ default: m.QuickMatchPage })));
 const MyProfilePage = lazy(() => import('./pages/MyProfile').then((m) => ({ default: m.MyProfilePage })));
 const BuildsPage = lazy(() => import('./pages/Builds').then((m) => ({ default: m.BuildsPage })));
@@ -114,25 +114,77 @@ function ClientStatus() {
   );
 }
 
-export function App() {
-  const route = useRoute();
-  const { accent, density, fontSize, uiScale, motion } = useApp().settings;
-  const [revealed, setRevealed] = useState(!motion);
-  const handleReveal = useCallback(() => setRevealed(true), []);
-  useEffect(() => applyTheme({ accent, density, fontSize, uiScale, motion }), [accent, density, fontSize, uiScale, motion]);
-  // La ventana del overlay no monta el resto de la app; oculta («idle») no hace nada de nada.
-  if (route[0] === 'overlay') return route[1] === 'idle' ? null : <OverlayPage mode={route[1] ?? 'compact'} />;
+/** Descarga las demás secciones cuando la app está en reposo: así cambiar de pestaña es inmediato. */
+const PRELOAD = [
+  () => import('./pages/Live'),
+  () => import('./pages/Builds'),
+  () => import('./pages/Tracker'),
+  () => import('./pages/MyProfile'),
+  () => import('./pages/Analysis'),
+  () => import('./pages/Settings'),
+  () => import('./pages/Misc'),
+  () => import('./ui/MatchDetailModal'),
+];
+
+function preloadPages(): () => void {
+  let stop = false;
+  let id = 0;
+  const next = (i: number) => {
+    if (stop || i >= PRELOAD.length) return;
+    id = window.requestIdleCallback(() => void PRELOAD[i]().catch(() => null).then(() => next(i + 1)), { timeout: 2000 });
+  };
+  const start = window.setTimeout(() => next(0), 600);
+  return () => {
+    stop = true;
+    window.clearTimeout(start);
+    window.cancelIdleCallback(id);
+  };
+}
+
+/** Al montarse la primera sección se retira la pantalla de bienvenida. */
+function Ready() {
+  useEffect(() => hideSplash(), []);
+  return null;
+}
+
+/** La sección abierta: no se vuelve a dibujar cuando solo cambia la barra superior. */
+const PageView = memo(function PageView({ path }: { path: string }) {
   return (
-    <>
-      <Shell route={route} revealed={revealed || !motion} />
-      <SplashScreen enabled={motion} onReveal={handleReveal} />
-    </>
+    <Suspense fallback={null}>
+      {page(path.split('/').filter(Boolean).map(decodeURIComponent))}
+      <Ready />
+    </Suspense>
+  );
+});
+
+/** Aviso flotante para volver a la partida. Va aparte porque su reloj cambia cada segundo. */
+function FloatingReturn({ inChampSelect }: { inChampSelect: boolean }) {
+  const seconds = useBridgeValue((s) => (inChampSelect ? s?.champSelect?.timeLeftSec : s?.live?.gameTime) ?? 0);
+  const queue = useBridgeValue((s) => s?.champSelect?.queueName ?? null);
+  return (
+    <div className={cx('floating-return', inChampSelect ? 'cs' : 'live')} role="status">
+      <span className="floating-dot" aria-hidden="true" />
+      <div className="floating-copy">
+        <strong>{inChampSelect ? `Selección de campeones · ${seconds}s` : `Partida en curso · ${clock(seconds)}`}</strong>
+        <small>{inChampSelect ? (queue ?? 'En sala de selección') : 'Marcador, builds y seguimiento en tiempo real'}</small>
+      </div>
+      <button type="button" className="btn primary sm" onClick={() => navigate('vivo')}>
+        {inChampSelect ? 'Volver a Selección' : 'Volver a En vivo'}
+      </button>
+    </div>
   );
 }
 
-function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
+export function App() {
+  const route = useRoute();
+  const { accent, density, fontSize, uiScale, motion } = useApp().settings;
+  useEffect(() => applyTheme({ accent, density, fontSize, uiScale, motion }), [accent, density, fontSize, uiScale, motion]);
+  useEffect(() => preloadPages(), []);
+  return <Shell route={route} />;
+}
+
+function Shell({ route }: { route: string[] }) {
   const app = useApp();
-  const bridge = useBridge();
   const desktop = useDesktop();
   const room = useRoom();
   const current = route[0] ?? '';
@@ -210,8 +262,8 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
   }, [hasDesktop, autoCheckUpdates]);
 
   // Al entrar a selección de campeones o al cargar partida real, se pasa solo a En vivo.
-  const inGame = Boolean(bridge?.live) && !bridge?.demo;
-  const inChampSelect = Boolean(bridge?.champSelect) && !inGame;
+  const inGame = useBridgeValue((s) => Boolean(s?.live) && !s?.demo);
+  const inChampSelect = useBridgeValue((s) => Boolean(s?.champSelect)) && !inGame;
   const wasInGame = useRef(inGame);
   const wasInCs = useRef(inChampSelect);
   useEffect(() => {
@@ -223,30 +275,15 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
   }, [inGame, inChampSelect, autoOpenLive]);
 
   // Al llegar el resultado de una partida recién jugada se ofrece su análisis.
-  const resultId = bridge?.result?.gameId ?? null;
+  const resultId = useBridgeValue((s) => s?.result?.gameId ?? null);
   const wasResult = useRef(resultId);
   useEffect(() => {
     if (resultId && resultId !== wasResult.current && autoOpenLive && appMode === 'companion' && current === 'vivo') navigate('analisis');
     wasResult.current = resultId;
   }, [resultId, autoOpenLive, appMode, current]);
 
-  // Sincroniza el icono maximizar/restaurar al redimensionar la ventana sin marco.
-  useEffect(() => {
-    if (!hasDesktop) return;
-    let t: number | undefined;
-    const onResize = () => {
-      window.clearTimeout(t);
-      t = window.setTimeout(() => void refreshDesktopState(), 120);
-    };
-    window.addEventListener('resize', onResize);
-    return () => {
-      window.clearTimeout(t);
-      window.removeEventListener('resize', onResize);
-    };
-  }, [hasDesktop]);
-
   return (
-    <div className={cx('shell top-layout', revealed ? 'app-ready' : 'app-entering')}>
+    <div className="shell top-layout">
       <header
         className="topbar"
         onMouseDown={(e) => {
@@ -262,7 +299,7 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
       >
         <div className="topbar-left">
           <button type="button" className="brand compact" onClick={() => navigate('')}>
-            <img className="brand-logo" src="./brand-logo.png" width={28} height={28} alt="" />
+            <img className="brand-logo" src="./logo-64.webp" width={28} height={28} alt="" />
             <strong>VeyraLoL</strong>
           </button>
           <div className="mode-switch" role="tablist" aria-label="Modo de la aplicación">
@@ -366,7 +403,7 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
       </header>
       <main className="main">
         <div key={`${appMode}:${route.slice(0, 2).join('/')}`} className="page">
-          <Suspense fallback={null}>{page(route)}</Suspense>
+          <PageView path={route.map(encodeURIComponent).join('/')} />
         </div>
         <footer className="foot">{LEGAL_API_SHORT}</footer>
       </main>
@@ -380,18 +417,7 @@ function Shell({ route, revealed }: { route: string[]; revealed: boolean }) {
           Escala {zoomToast}%
         </div>
       )}
-      {current !== 'vivo' && (inChampSelect || inGame) && (
-        <div className={cx('floating-return', inChampSelect ? 'cs' : 'live')} role="status">
-          <span className="floating-dot" aria-hidden="true" />
-          <div className="floating-copy">
-            <strong>{inChampSelect ? `Selección de campeones · ${bridge?.champSelect?.timeLeftSec ?? 0}s` : `Partida en curso · ${clock(bridge?.live?.gameTime ?? 0)}`}</strong>
-            <small>{inChampSelect ? (bridge?.champSelect?.queueName ?? 'En sala de selección') : 'Marcador, builds y seguimiento en tiempo real'}</small>
-          </div>
-          <button type="button" className="btn primary sm" onClick={() => navigate('vivo')}>
-            {inChampSelect ? 'Volver a Selección' : 'Volver a En vivo'}
-          </button>
-        </div>
-      )}
+      {current !== 'vivo' && (inChampSelect || inGame) && <FloatingReturn inChampSelect={inChampSelect} />}
     </div>
   );
 }

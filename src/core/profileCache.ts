@@ -40,7 +40,7 @@ export function clearLastProfile(): void {
 }
 
 /** Una misma partida llega con distinto identificador según la fuente: se compara por campeón, KDA e inicio. */
-const sameMatch = (a: LcuMatchItem, b: LcuMatchItem) =>
+export const sameMatch = (a: LcuMatchItem, b: LcuMatchItem) =>
   a.championKey === b.championKey && a.k === b.k && a.d === b.d && a.a === b.a && Math.abs(a.at - b.at) < 90 * 60_000;
 
 /** Pone al día la copia local con datos públicos cuando el cliente de LoL está cerrado. */
@@ -54,4 +54,21 @@ export function mergePublicProfile(saved: LcuMeProfile, fresh: TrackerSummonerDa
     flex: fresh.flex ?? saved.flex,
     matches: [...added, ...saved.matches].sort((a, b) => b.at - a.at).slice(0, 40),
   };
+}
+
+/** Perfil creado solo con el Riot ID, sin haber abierto el cliente de LoL. */
+export function profileFromPublic(fresh: TrackerSummonerData): LcuMeProfile {
+  const icon = /(\d+)\.(?:jpg|jpeg|png|webp)/i.exec(fresh.profileImageUrl ?? '')?.[1];
+  const blank: LcuMeProfile = {
+    source: 'public',
+    riotId: fresh.riotId,
+    puuid: null,
+    level: null,
+    profileIconId: icon ? Number(icon) : null,
+    solo: null,
+    flex: null,
+    mastery: [],
+    matches: [],
+  };
+  return mergePublicProfile(blank, fresh);
 }

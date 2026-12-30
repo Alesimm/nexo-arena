@@ -4,7 +4,7 @@ import { fetchLcuMatchDetail, type LcuMatchDetail, type LcuMatchItem } from '../
 import { copyMatchSummaryPng, downloadMatchSummaryPng } from '../core/matchExport';
 import { img, type ChampData } from '../data/ddragon';
 import { SPELL_BY_KEY } from '../data/meta';
-import { Btn, cx, Segmented } from './kit';
+import { Btn, cx, plural, Segmented } from './kit';
 
 function fmtDur(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -89,10 +89,10 @@ export function MatchDetailModal({
               <strong style={{ color: 'var(--text)' }}>{t.kills}</strong> / {t.deaths} / {t.assists}
             </span>
             <span>{(t.gold / 1000).toFixed(1)}k oro</span>
-            <span>{t.towers} torres</span>
-            {t.dragons > 0 && <span>{t.dragons} dragones</span>}
-            {t.barons > 0 && <span>{t.barons} barones</span>}
-            {t.heralds > 0 && <span>{t.heralds} heraldos</span>}
+            <span>{plural(t.towers, 'torre')}</span>
+            {t.dragons > 0 && <span>{plural(t.dragons, 'dragón', 'dragones')}</span>}
+            {t.barons > 0 && <span>{plural(t.barons, 'barón', 'barones')}</span>}
+            {t.heralds > 0 && <span>{plural(t.heralds, 'heraldo')}</span>}
           </div>
         </header>
 
@@ -358,7 +358,7 @@ export function MatchDetailModal({
                   </div>
                   <div>
                     <strong>{Math.round(match.damage / Math.max(1, match.durationSec / 60)).toLocaleString('es')}</strong>
-                    <small>DPM</small>
+                    <small>Daño por minuto</small>
                   </div>
                   <div>
                     <strong>{match.gold.toLocaleString('es')}</strong>

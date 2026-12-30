@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { fetchLcuMe, fetchOpggPicks, useBridge, type LcuMeProfile, type OpggTierPick } from '../bridge/client';
+import { fetchOpggPicks, type OpggTierPick } from '../bridge/client';
+import { useHistory, useMyProfile } from '../bridge/profile';
 import { resolveBracket, tournamentChampion } from '../core/bracket';
-import { loadLastProfile, saveLastProfile } from '../core/profileCache';
+import { isRealGame, lastSession, sessionAdvice } from '../core/progress';
+import { rankLabel } from '../core/ranks';
 import { computeStats } from '../core/stats';
 import { FORMAT_LABEL, REGIONS, ROLE_LABEL } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
@@ -9,29 +11,10 @@ import { useDesktop } from '../desktop';
 import { loadDemoPlayers, saveSettings, useApp } from '../store/store';
 import { Avatar, playerName } from '../ui/bits';
 import { Btn, cx, fmtDate, navigate, Panel, pct, plural, RoleIcon, tierBadge } from '../ui/kit';
+import { LinkAccount } from '../ui/LinkAccount';
 import { LiveBanner } from '../ui/LiveBanner';
 
-const TIER_ES: Record<string, string> = {
-  IRON: 'Hierro',
-  BRONZE: 'Bronce',
-  SILVER: 'Plata',
-  GOLD: 'Oro',
-  PLATINUM: 'Platino',
-  EMERALD: 'Esmeralda',
-  DIAMOND: 'Diamante',
-  MASTER: 'Maestro',
-  GRANDMASTER: 'Gran Maestro',
-  CHALLENGER: 'Retador',
-};
-
 const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
-
-const COMPANION_ACTIONS: { path: string; title: string; text: string; icon: string }[] = [
-  { path: 'vivo', title: 'En vivo', text: 'Selección, jugadores y HUD', icon: 'M3 12h4l3-8 4 16 3-8h4' },
-  { path: 'tracker', title: 'Tracker', text: 'Jugadores, historial y multibúsqueda', icon: 'M4 17l5-5 4 4 7-8M20 8h-5M20 8v5' },
-  { path: 'builds', title: 'Builds y meta', text: 'Tier list, runas y duelos', icon: 'M12 2l3 7h7l-5.5 4.2 2 7-6.5-4.4-6.5 4.4 2-7L2 9h7z' },
-  { path: 'perfil', title: 'Mi perfil', text: 'Rango, maestrías e historial real', icon: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 9c0-3.5 3.1-6 7-6s7 2.5 7 6' },
-];
 
 const ARENA_ACTIONS: { path: string; title: string; text: string; icon: string }[] = [
   { path: 'partida', title: 'Partida personalizada', text: 'Reparte equipos equilibrados y roles', icon: 'M4 4l10 10M20 4 10 14M6 16l2 2M18 16l-2 2M4 20l3-3M20 20l-3-3' },
@@ -40,38 +23,18 @@ const ARENA_ACTIONS: { path: string; title: string; text: string; icon: string }
   { path: 'ruletas', title: 'Ruletas', text: 'Equipos, roles y dado de primer pick', icon: 'M12 3v18m9-9H3m15.4-6.4L5.6 18.4m12.8 0L5.6 5.6M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z' },
 ];
 
-function fmtRank(q: LcuMeProfile['solo']) {
-  if (!q) return 'Sin clasificar';
-  const apex = ['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(q.tier);
-  return `${TIER_ES[q.tier] ?? q.tier}${apex ? '' : ` ${q.rank}`} · ${q.lp} PL`;
-}
-
 // ───────────────────────── Inicio: Modo Companion LoL ─────────────────────────
 
 function CompanionHome() {
   const app = useApp();
-  const bridge = useBridge();
   const desktop = useDesktop();
   const { data: champs } = useChampions();
-  const [meProfile, setMeProfile] = useState<LcuMeProfile | null>(() => loadLastProfile());
+  const { profile: me, loading, error, link } = useMyProfile(app.settings.region);
+  const history = useHistory(me?.riotId);
   const [query, setQuery] = useState('');
   const [region, setRegion] = useState(app.settings.region || 'LAS');
   const [tierList, setTierList] = useState<OpggTierPick[]>([]);
   const overlay = app.settings.overlay;
-
-  useEffect(() => {
-    if (!bridge?.lcu.connected) return;
-    let alive = true;
-    fetchLcuMe()
-      .then((p) => {
-        saveLastProfile(p);
-        if (alive) setMeProfile(p);
-      })
-      .catch(() => null);
-    return () => {
-      alive = false;
-    };
-  }, [bridge?.lcu.connected]);
 
   useEffect(() => {
     let alive = true;
@@ -105,15 +68,23 @@ function CompanionHome() {
     return out.sort((a, b) => a.pick.tier - b.pick.tier || b.pick.winRate - a.pick.winRate).slice(0, 6);
   }, [tierList, champByNorm]);
 
-  const recentMe = useMemo(() => {
-    if (!meProfile?.matches.length) return null;
-    const list = meProfile.matches;
-    const wins = list.filter((m) => m.win).length;
-    const k = list.reduce((s, m) => s + m.k, 0);
-    const d = list.reduce((s, m) => s + m.d, 0);
-    const a = list.reduce((s, m) => s + m.a, 0);
-    return { games: list.length, wins, wr: wins / list.length, kda: (k + a) / Math.max(1, d) };
-  }, [meProfile]);
+  const games = history.matches.length ? history.matches : (me?.matches ?? []);
+  const session = useMemo(() => lastSession(games), [games]);
+  const advice = sessionAdvice(session);
+  const last = games.filter(isRealGame).slice(0, 10);
+  const mains = useMemo(() => {
+    const by = new Map<string, { games: number; wins: number }>();
+    for (const g of games.slice(0, 60).filter(isRealGame)) {
+      const c = by.get(g.championKey) ?? { games: 0, wins: 0 };
+      by.set(g.championKey, { games: c.games + 1, wins: c.wins + (g.win ? 1 : 0) });
+    }
+    return [...by]
+      .map(([key, v]) => ({ champ: champs?.byKey[key], ...v }))
+      .filter((m): m is { champ: Champ; games: number; wins: number } => Boolean(m.champ))
+      .sort((a, b) => b.games - a.games)
+      .slice(0, 5);
+  }, [games, champs]);
+  const art = mains[0]?.champ.id ?? topMeta[0]?.champ.id;
 
   const submitSearch = (e: FormEvent) => {
     e.preventDefault();
@@ -151,12 +122,10 @@ function CompanionHome() {
   return (
     <div className="comp-home">
       <section className="comp-hero">
-        <span className="hero-kicker">Compañero de League of Legends en tiempo real</span>
-        <h1>
-          Tu ventaja en cada partida<span className="hero-dot" aria-hidden="true">.</span>
-        </h1>
+        {art && <div key={art} className="comp-hero-art" style={{ backgroundImage: `url(${img.splash(art)})` }} aria-hidden="true" />}
+        <h1>{me ? `Hola, ${me.riotId.split('#')[0]}` : 'Tu ventaja en cada partida'}</h1>
         <p className="hero-sub">
-          Busca cualquier jugador, consulta builds y guías de línea, exporta runas en un clic y usa el overlay nativo sin pagar nada.
+          {me ? 'Busca a un jugador o sigue donde lo dejaste.' : 'Builds, runas en un clic, historial de cualquier jugador y ayuda dentro de la partida. Gratis.'}
         </p>
 
         <form className="comp-search-bar" onSubmit={submitSearch}>
@@ -193,118 +162,118 @@ function CompanionHome() {
 
       <LiveBanner action />
 
-      <div className="action-grid">
-        {COMPANION_ACTIONS.map((a) => (
-          <button key={a.path} type="button" className="action-card" onClick={() => navigate(a.path)}>
-            <span className="action-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d={a.icon} />
-              </svg>
-            </span>
-            <span className="action-copy">
-              <strong>{a.title}</strong>
-              <small>{a.text}</small>
-            </span>
-            <span className="action-arrow" aria-hidden="true">→</span>
-          </button>
-        ))}
-      </div>
-
-      <div className="comp-mid-grid">
-        {meProfile ? (
-          <section className="home-lol-card">
-            <div className="row gap center-y">
-              {meProfile.profileIconId != null && champs?.version ? (
-                <img src={img.profileIcon(champs.version, meProfile.profileIconId)} width={52} height={52} alt="" style={{ borderRadius: 10, border: '1px solid var(--border-strong)' }} />
-              ) : (
-                <span className="trk-champ-fallback" style={{ width: 52, height: 52, borderRadius: 10 }}>VL</span>
-              )}
+      {!me ? (
+        <LinkAccount onLink={link} loading={loading} error={error} />
+      ) : (
+        <div className="home-cards">
+          <section className="home-card">
+            <header>
+              <h2>Tu cuenta</h2>
+              <a href="#/perfil">Ver perfil</a>
+            </header>
+            <div className="home-me">
+              {me.profileIconId != null && champs?.version && <img src={img.profileIcon(champs.version, me.profileIconId)} width={48} height={48} alt="" />}
               <div>
-                <span className="muted" style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '.08em' }}>
-                  {bridge?.lcu.connected ? 'Tu cuenta conectada' : 'Última cuenta guardada'}
+                <strong>{me.riotId}</strong>
+                <small>Nivel {me.level ?? '—'}</small>
+              </div>
+            </div>
+            {[
+              ['Solo / Dúo', me.solo] as const,
+              ['Flexible', me.flex] as const,
+            ].map(([label, q]) => (
+              <div key={label} className="home-rank">
+                <img src={img.rankCrest(q?.tier)} width={30} height={30} alt="" />
+                <span>
+                  <small>{label}</small>
+                  <strong>{rankLabel(q)}</strong>
                 </span>
-                <h2 style={{ margin: '2px 0' }}>{meProfile.riotId || 'Invocador'}</h2>
-                <small className="muted">Nivel {meProfile.level ?? '—'}</small>
+                {q && <em>{pct(q.wins / Math.max(1, q.wins + q.losses))}</em>}
               </div>
-            </div>
-            <div className="home-lol-stats">
-              <div className="home-rank-item">
-                <img src={img.rankCrest(meProfile.solo?.tier)} width={28} height={28} alt="" />
-                <div>
-                  <small className="muted">Solo / Dúo</small>
-                  <strong>{fmtRank(meProfile.solo)}</strong>
-                </div>
-              </div>
-              <div className="home-rank-item">
-                <img src={img.rankCrest(meProfile.flex?.tier)} width={28} height={28} alt="" />
-                <div>
-                  <small className="muted">Flexible</small>
-                  <strong>{fmtRank(meProfile.flex)}</strong>
-                </div>
-              </div>
-              {recentMe && (
-                <div>
-                  <small className="muted">Últimas {recentMe.games} partidas</small>
-                  <strong>
-                    {pct(recentMe.wr)} WR · {recentMe.kda.toFixed(2)} KDA
-                  </strong>
-                </div>
-              )}
-            </div>
-            <div className="row gap-s">
-              <Btn small onClick={() => navigate('perfil')}>
-                Ver mi perfil
-              </Btn>
-              <Btn small kind="primary" onClick={() => navigate('builds')}>
-                Ver builds
-              </Btn>
-            </div>
+            ))}
           </section>
-        ) : (
-          <section className="home-lol-card">
-            <div>
-              <h2>Sincroniza tu cuenta automáticamente</h2>
-              <p className="muted" style={{ marginTop: 4 }}>
-                Abre League of Legends una vez con VeyraLoL abierto y guardaremos tu perfil, rango e historial para consultarlo incluso con el juego cerrado.
-              </p>
-            </div>
-            <Btn small onClick={() => navigate('perfil')}>
-              Ir a Mi perfil
-            </Btn>
-          </section>
-        )}
 
-        {desktop && (
-          <section className="comp-overlay-card">
-            <div className="row between center-y">
-              <strong>Overlay en partida</strong>
-              <span className={cx('scout-tag', overlay.enabled ? 'good' : 'info')}>{overlay.enabled ? 'Activo' : 'Apagado'}</span>
-            </div>
-            <small className="muted">
-              Jugadores, habilidad que toca subir, tiempos del minimapa, próxima compra y calificación de aumentos.
-            </small>
-            <div className="row gap-s wrap">
-              <Btn
-                small
-                kind={overlay.enabled ? 'default' : 'primary'}
-                onClick={() => saveSettings({ overlay: { ...overlay, enabled: !overlay.enabled } })}
-              >
-                {overlay.enabled ? 'Desactivar' : 'Activar overlay'}
-              </Btn>
-              <Btn small kind="ghost" onClick={() => navigate('ajustes/overlay')}>
-                Configurar / Probar →
-              </Btn>
-            </div>
+          <section className="home-card">
+            <header>
+              <h2>Tu progreso</h2>
+              <a href="#/analisis">Ver análisis</a>
+            </header>
+            {session ? (
+              <>
+                <div className="home-session">
+                  <strong>
+                    {session.wins}V {session.losses}D
+                  </strong>
+                  <small>
+                    {session.active ? 'en la sesión de ahora' : 'en tu última sesión'} · {session.kda.toFixed(1)} KDA
+                  </small>
+                </div>
+                <div className="home-form" aria-label={`Últimas ${last.length} partidas`}>
+                  {last.map((g) => {
+                    const c = champs?.byKey[g.championKey];
+                    return (
+                      <span key={g.id} className={g.win ? 'win' : 'loss'} title={`${c?.name ?? 'Campeón'} · ${g.win ? 'Victoria' : 'Derrota'} · ${g.k}/${g.d}/${g.a}`}>
+                        {c && champs ? <img src={img.square(champs.version, c.id)} width={30} height={30} alt="" /> : <i />}
+                      </span>
+                    );
+                  })}
+                </div>
+                <p>{advice ?? `${pct(last.filter((g) => g.win).length / last.length)} de victorias en las últimas ${last.length}, de la más reciente a la más antigua.`}</p>
+              </>
+            ) : (
+              <p>Tu próxima partida aparecerá aquí con su análisis.</p>
+            )}
           </section>
-        )}
-      </div>
+
+          <section className="home-card">
+            <header>
+              <h2>Tus campeones</h2>
+              <a href="#/builds">Todas las builds</a>
+            </header>
+            {mains.length ? (
+              <ul className="home-mains">
+                {mains.map((m) => (
+                  <li key={m.champ.id}>
+                    <button type="button" onClick={() => openBuild(m.champ)} title={`Ver la build de ${m.champ.name}`}>
+                      {champs && <img src={img.square(champs.version, m.champ.id)} width={30} height={30} alt="" />}
+                      <strong>{m.champ.name}</strong>
+                      <small>{plural(m.games, 'partida')}</small>
+                      <em>{pct(m.wins / m.games)}</em>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>Aquí verás los campeones que más juegas y su build a un clic.</p>
+            )}
+          </section>
+        </div>
+      )}
+
+      {desktop && (
+        <section className="home-overlay">
+          <span className={cx('home-overlay-dot', overlay.enabled && 'on')} aria-hidden="true" />
+          <div>
+            <strong>{overlay.enabled ? 'El overlay está listo para tu próxima partida' : 'El overlay está apagado'}</strong>
+            <small>Habilidad que toca subir, tiempos del minimapa y próxima compra, sobre el juego.</small>
+          </div>
+          <Btn small kind="ghost" onClick={() => navigate('ajustes/overlay')}>
+            Configurar
+          </Btn>
+          {!overlay.enabled && (
+            <Btn small kind="primary" onClick={() => saveSettings({ overlay: { ...overlay, enabled: true } })}>
+              Activar
+            </Btn>
+          )}
+        </section>
+      )}
 
       {topMeta.length > 0 && champs?.version && (
         <Panel
-          title="Meta dominante del parche (Tier S)"
+          title="Los más fuertes del parche"
           actions={
             <Btn small kind="ghost" onClick={() => navigate('builds')}>
-              Ver tier list completa →
+              Ver la lista completa
             </Btn>
           }
         >
@@ -356,10 +325,10 @@ function CompanionHome() {
         }}
       >
         <div>
-          <strong>¿Vas a armar personalizadas, torneos o salas online con tu grupo?</strong>
-          <small className="muted block">Cambia al modo Arena Amigos para gestionar equipos equilibrados, cuadros, ranking interno y ruletas.</small>
+          <strong>¿Juegas con amigos?</strong>
+          <small className="muted block">Arena reparte equipos parejos, organiza torneos y lleva el ranking del grupo.</small>
         </div>
-        <span className="btn sm primary">Abrir Arena Amigos →</span>
+        <span className="btn sm">Abrir Arena</span>
       </button>
     </div>
   );

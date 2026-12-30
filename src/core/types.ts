@@ -370,6 +370,8 @@ export interface AppState {
   pending: PendingMatch | null;
   quizPacks: QuizPack[];
   wheels: CustomWheel[];
+  /** Notas propias: «Campeón» o «Campeón|Rival». */
+  notes: Record<string, string>;
   settings: Settings;
 }
 

@@ -1,3 +1,4 @@
+import { cleanNotes } from './notes';
 import { defaultSettings, mergeSettings, skillToRating, type AppState, type GameRecord, type Player, type Tournament } from './types';
 
 export const emptyState = (): AppState => ({
@@ -8,6 +9,7 @@ export const emptyState = (): AppState => ({
   pending: null,
   quizPacks: [],
   wheels: [],
+  notes: {},
   settings: defaultSettings(),
 });
 
@@ -63,9 +65,10 @@ export function parseAppState(raw: unknown): AppState | null {
     pending: isObject(raw.pending) ? (raw.pending as unknown as AppState['pending']) : null,
     quizPacks: list(raw.quizPacks).filter(withId) as AppState['quizPacks'],
     wheels: list(raw.wheels).filter(withId) as AppState['wheels'],
+    notes: cleanNotes(raw.notes),
     settings: mergeSettings(raw.settings as AppState['settings']),
   };
 }
 
-export const hasUserData = (s: Pick<AppState, 'players' | 'games' | 'tournaments'>): boolean =>
-  s.players.length > 0 || s.games.length > 0 || s.tournaments.length > 0;
+export const hasUserData = (s: Pick<AppState, 'players' | 'games' | 'tournaments'> & Partial<Pick<AppState, 'notes'>>): boolean =>
+  Object.keys(s.notes ?? {}).length > 0 || s.players.length > 0 || s.games.length > 0 || s.tournaments.length > 0;

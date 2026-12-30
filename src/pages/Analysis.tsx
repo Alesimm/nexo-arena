@@ -1,116 +1,129 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { fetchLcuMatchDetail, fetchLcuMe, useBridge, type LcuMatchDetail, type LcuMatchItem, type LcuMeProfile } from '../bridge/client';
-import { analyzeGame, mergeHistory, summarizeTrend } from '../core/postGame';
+import { useEffect, useMemo, useState } from 'react';
+import { fetchLcuMatchDetail, fetchTrackerMatchDetail, type LcuMatchDetail, type TrackerMatchItem } from '../bridge/client';
+import { useHistory, useMyProfile } from '../bridge/profile';
+import { saveGoal } from '../core/history';
+import { analyzeGame, summarizeTrend } from '../core/postGame';
+import { buildGoals, filterGames, isRealGame, lastSession, series, sessionAdvice, timeBands, type Goal, type ProgressGame, type QueueFilter } from '../core/progress';
+import { ladderPoints, rankLabel } from '../core/ranks';
 import { img, useChampions } from '../data/ddragon';
-import { Btn, cx, Empty, Panel } from '../ui/kit';
+import { useApp } from '../store/store';
+import { Sparkline, TrendLine } from '../ui/charts';
+import { Btn, cx, Panel, pct, plural, Segmented } from '../ui/kit';
+import { LinkAccount } from '../ui/LinkAccount';
 
-const HISTORY_KEY = 'veyralol/match-history';
-const LP_KEY = 'veyralol/lp-history';
+const PAGE = 12;
+const day = (t: number) => new Date(t).toLocaleDateString('es', { day: 'numeric', month: 'short' });
+const perMin = (pick: (g: ProgressGame) => number) => (g: ProgressGame) => pick(g) / (g.durationSec / 60);
 
-interface LpPoint {
-  at: number;
-  tier: string;
-  rank: string;
-  lp: number;
+function GoalRow({ goal, onChange }: { goal: Goal; onChange: (target: number) => void }) {
+  const done = goal.lowerIsBetter ? goal.current <= goal.target : goal.current >= goal.target;
+  const fmt = (n: number) => n.toFixed(goal.digits);
+  const met = goal.hits.filter(Boolean).length;
+  const set = (dir: 1 | -1) => onChange(Math.max(goal.step, Math.round((goal.target + dir * goal.step) * 10) / 10));
+  return (
+    <div className="goal">
+      <div className="goal-head">
+        <strong>{goal.label}</strong>
+        <div className="goal-step">
+          <button type="button" onClick={() => set(-1)} disabled={goal.target <= goal.step} aria-label={`Bajar la meta de ${goal.label.toLowerCase()}`}>−</button>
+          <span>
+            {goal.lowerIsBetter ? 'máx.' : 'mín.'} {fmt(goal.target)}
+          </span>
+          <button type="button" onClick={() => set(1)} aria-label={`Subir la meta de ${goal.label.toLowerCase()}`}>+</button>
+        </div>
+      </div>
+      <div className="goal-hits" role="img" aria-label={`Cumplido en ${met} de ${goal.hits.length} partidas`}>
+        {goal.hits.map((h, i) => (
+          <i key={i} className={cx(h && 'on')} />
+        ))}
+      </div>
+      <small>
+        Media actual {goal.current.toFixed(goal.id === 'damage' ? 0 : 1)} · {done ? 'objetivo cumplido' : `cumplido en ${met} de ${goal.hits.length}`}
+      </small>
+    </div>
+  );
 }
 
-function load<T>(key: string): T[] {
-  try {
-    const raw = JSON.parse(localStorage.getItem(key) ?? '[]');
-    return Array.isArray(raw) ? (raw as T[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function save(key: string, value: unknown): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* sin espacio: el historial se vuelve a construir desde el cliente */
-  }
-}
-
-/** Análisis de cada partida y tendencia personal, con historial acumulado en este equipo. */
+/** Análisis de cada partida y progreso personal, con historial acumulado en este equipo. */
 export function AnalysisPage() {
-  const bridge = useBridge();
+  const app = useApp();
   const { data: champs } = useChampions();
-  const [profile, setProfile] = useState<LcuMeProfile | null>(null);
-  const [history, setHistory] = useState<LcuMatchItem[]>(() => load<LcuMatchItem>(HISTORY_KEY));
-  const [lpHistory, setLpHistory] = useState<LpPoint[]>(() => load<LpPoint>(LP_KEY));
+  const { profile, loading, error, online, refresh, link } = useMyProfile(app.settings.region);
+  const history = useHistory(profile?.riotId);
+  const [queue, setQueue] = useState<QueueFilter>('all');
+  const [champKey, setChampKey] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
-  const [detail, setDetail] = useState<LcuMatchDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const connected = Boolean(bridge?.lcu.connected);
-  const resultId = bridge?.result?.gameId ?? null;
+  const [shown, setShown] = useState(PAGE);
+  const [detail, setDetail] = useState<{ id: string; data: LcuMatchDetail | null; error: string | null } | null>(null);
+  const all = history.matches.length ? history.matches : (profile?.matches ?? []);
+  const games = useMemo(() => filterGames(all, queue, champKey), [all, queue, champKey]);
+  const riotId = profile?.riotId ?? '';
+  const region = app.settings.region;
 
-  const refresh = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    fetchLcuMe()
-      .then((me) => {
-        setProfile(me);
-        setHistory((prev) => {
-          const merged = mergeHistory(prev, me.matches);
-          save(HISTORY_KEY, merged);
-          return merged;
-        });
-        const solo = me.solo;
-        if (solo) {
-          setLpHistory((prev) => {
-            const last = prev[prev.length - 1];
-            if (last && last.tier === solo.tier && last.rank === solo.rank && last.lp === solo.lp) return prev;
-            const next = [...prev, { at: Date.now(), tier: solo.tier, rank: solo.rank, lp: solo.lp }].slice(-200);
-            save(LP_KEY, next);
-            return next;
-          });
-        }
-      })
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false));
-  }, []);
+  const active = games.find((g) => g.id === selected) ?? games[0] ?? null;
+  const activeId = active?.id ?? null;
+  const createdAt = active && 'createdAt' in active ? (active as TrackerMatchItem).createdAt : null;
+  const canLoad = Boolean(createdAt) || online;
 
   useEffect(() => {
-    if (connected) refresh();
-  }, [connected, resultId, refresh]);
-
-  const activeId = selected ?? history[0]?.id ?? null;
-
-  useEffect(() => {
-    if (!activeId || !connected) return;
+    if (!activeId || !canLoad) return;
     let alive = true;
-    setDetail(null);
-    fetchLcuMatchDetail(activeId)
-      .then((d) => alive && setDetail(d))
-      .catch(() => null);
+    (createdAt ? fetchTrackerMatchDetail(activeId, createdAt, region, riotId) : fetchLcuMatchDetail(activeId))
+      .then((data) => alive && setDetail({ id: activeId, data, error: null }))
+      .catch((e: Error) => alive && setDetail({ id: activeId, data: null, error: e.message }));
     return () => {
       alive = false;
     };
-  }, [activeId, connected]);
+  }, [activeId, createdAt, canLoad, region, riotId]);
 
-  const trend = useMemo(() => summarizeTrend(history.slice(0, 20)), [history]);
-  const report = useMemo(() => (detail ? analyzeGame(detail.players, detail.durationSec) : null), [detail]);
+  const trend = useMemo(() => summarizeTrend(games.slice(0, 20)), [games]);
+  const before = useMemo(() => summarizeTrend(games.slice(20, 40)), [games]);
+  const session = useMemo(() => lastSession(all), [all]);
+  const goals = useMemo(() => buildGoals(games, history.goals), [games, history.goals]);
+  const bands = useMemo(() => timeBands(games), [games]);
+  const champOptions = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const g of all) count.set(g.championKey, (count.get(g.championKey) ?? 0) + 1);
+    return [...count].sort((a, b) => b[1] - a[1]);
+  }, [all]);
+  const current = detail && detail.id === activeId ? detail : null;
+  const report = useMemo(() => (current?.data ? analyzeGame(current.data.players, current.data.durationSec) : null), [current]);
   const champ = (key: string) => champs?.byKey[key];
 
-  if (!history.length) {
+  if (!all.length) {
     return (
       <>
         <header className="page-head">
           <div>
             <h1>Análisis</h1>
-            <p className="muted">Revisa cada partida y sigue tu progreso.</p>
+            <p className="muted">Revisa cada partida, fija objetivos y sigue tu progreso.</p>
           </div>
-          {connected && <Btn onClick={refresh} disabled={loading}>{loading ? 'Cargando…' : 'Actualizar'}</Btn>}
         </header>
-        <Empty title={connected ? 'Todavía no hay partidas' : 'Abre League of Legends'}>
-          {error ?? 'El historial se lee del cliente de LoL y se guarda solo en este equipo.'}
-        </Empty>
+        {profile ? (
+          <section className="link-card">
+            <div className="link-copy">
+              <h2>{loading ? 'Buscando tus partidas…' : 'Todavía no hay partidas'}</h2>
+              <p>{error ?? 'En cuanto termines una partida aparecerá aquí con su análisis.'}</p>
+            </div>
+            <Btn onClick={() => void refresh(true)} disabled={loading}>Volver a buscar</Btn>
+          </section>
+        ) : (
+          <LinkAccount onLink={link} loading={loading} error={error} />
+        )}
       </>
     );
   }
 
-  const lpMax = Math.max(100, ...lpHistory.map((p) => p.lp));
+  const advice = sessionAdvice(session);
+  const enough = before.games >= 10;
+  const tiles = [
+    { label: 'Victorias', value: pct(trend.winRate), diff: (trend.winRate - before.winRate) * 100, digits: 0, unit: ' pts', better: 1, line: [] as number[] },
+    { label: 'KDA', value: trend.kda.toFixed(2), diff: trend.kda - before.kda, digits: 2, unit: '', better: 1, line: series(games, (g) => (g.k + g.a) / Math.max(1, g.d)) },
+    { label: 'Súbditos/min', value: trend.csPerMin.toFixed(1), diff: trend.csPerMin - before.csPerMin, digits: 1, unit: '', better: 1, line: series(games, perMin((g) => g.cs)) },
+    { label: 'Muertes', value: trend.deaths.toFixed(1), diff: trend.deaths - before.deaths, digits: 1, unit: '', better: -1, line: series(games, (g) => g.d) },
+  ];
+  const lp = history.lp.slice(-40);
+  const bestBand = bands.filter((b) => b.games >= 5).sort((a, b) => b.wins / b.games - a.wins / a.games)[0];
 
   return (
     <>
@@ -118,126 +131,239 @@ export function AnalysisPage() {
         <div>
           <h1>Análisis</h1>
           <p className="muted">
-            {history.length} partidas guardadas en este equipo{profile ? ` · ${profile.riotId}` : ''}
+            {plural(all.length, 'partida')} de {riotId}, guardadas solo en este equipo
           </p>
         </div>
-        <Btn onClick={refresh} disabled={loading || !connected}>{loading ? 'Cargando…' : 'Actualizar'}</Btn>
+        <Btn onClick={() => void refresh(true)} disabled={loading}>
+          {loading && <span className="btn-spin" aria-hidden="true" />}
+          {loading ? 'Actualizando…' : 'Actualizar'}
+        </Btn>
       </header>
-      {error && <div className="notice">{error}</div>}
+      {error && <div className="notice warn">{error}</div>}
 
-      <div className="an-tiles">
-        {[
-          ['Victorias', `${Math.round(trend.winRate * 100)}%`, `Últimas ${trend.games} partidas`],
-          ['KDA', trend.kda.toFixed(2), 'Promedio reciente'],
-          ['Súbditos/min', trend.csPerMin.toFixed(1), 'Promedio reciente'],
-          ['Muertes', trend.deaths.toFixed(1), 'Por partida'],
-        ].map(([label, value, hint]) => (
-          <div key={label} className="an-tile">
-            <small>{label}</small>
-            <strong>{value}</strong>
-            <span>{hint}</span>
+      {session && (
+        <section className={cx('session', advice && 'rest')}>
+          <div>
+            <small>{session.active ? 'Sesión en curso' : `Última sesión · ${day(session.endedAt)}`}</small>
+            <strong>
+              {plural(session.wins, 'victoria')} y {plural(session.losses, 'derrota')}
+            </strong>
           </div>
-        ))}
+          <dl>
+            <div>
+              <dt>KDA</dt>
+              <dd>{session.kda.toFixed(2)}</dd>
+            </div>
+            <div>
+              <dt>Tiempo</dt>
+              <dd>{session.minutes >= 60 ? `${Math.floor(session.minutes / 60)} h ${session.minutes % 60} min` : `${session.minutes} min`}</dd>
+            </div>
+            <div>
+              <dt>Racha</dt>
+              <dd>{Math.abs(session.streak)} {session.streak > 0 ? (session.streak === 1 ? 'ganada' : 'ganadas') : session.streak === -1 ? 'perdida' : 'perdidas'}</dd>
+            </div>
+          </dl>
+          {advice && <p>{advice}</p>}
+        </section>
+      )}
+
+      <div className="an-filters">
+        <Segmented
+          value={queue}
+          onChange={(v) => {
+            setQueue(v);
+            setShown(PAGE);
+          }}
+          options={[
+            { value: 'all', label: 'Todas' },
+            { value: 'ranked', label: 'Clasificatoria' },
+            { value: 'normal', label: 'Normales' },
+            { value: 'aram', label: 'ARAM' },
+          ]}
+        />
+        <select value={champKey} onChange={(e) => setChampKey(e.target.value)} aria-label="Campeón">
+          <option value="">Todos los campeones</option>
+          {champOptions.map(([key, n]) => (
+            <option key={key} value={key}>
+              {champ(key)?.name ?? key} ({n})
+            </option>
+          ))}
+        </select>
       </div>
 
-      <div className="an-grid">
-        <Panel title="Partidas">
-          <ul className="an-list">
-            {history.slice(0, 20).map((m) => {
-              const c = champ(m.championKey);
+      {!games.length ? (
+        <Panel>
+          <p className="muted">No hay partidas con este filtro.</p>
+        </Panel>
+      ) : (
+        <>
+          <div className="an-tiles">
+            {tiles.map((t) => {
+              const flat = Math.abs(t.diff) < 0.5 * 10 ** -t.digits;
               return (
-                <li key={m.id}>
-                  <button type="button" className={cx(m.win ? 'win' : 'loss', m.id === activeId && 'on')} onClick={() => setSelected(m.id)}>
-                    {c && champs ? <img src={img.square(champs.version, c.id)} width={32} height={32} alt="" /> : <i />}
-                    <span>
-                      <strong>{c?.name ?? 'Campeón'}</strong>
-                      <small>{new Date(m.at).toLocaleDateString('es')} · {Math.round(m.durationSec / 60)} min</small>
-                    </span>
-                    <em>
-                      {m.k}/{m.d}/{m.a}
-                    </em>
-                  </button>
-                </li>
+                <div key={t.label} className="an-tile">
+                  <small>{t.label}</small>
+                  <div className="an-tile-row">
+                    <strong>{t.value}</strong>
+                    <Sparkline values={t.line} />
+                  </div>
+                  <span className={cx(enough && !flat && (t.diff * t.better > 0 ? 'up' : 'down'))}>
+                    {!enough ? `Últimas ${trend.games} partidas` : flat ? 'Igual que antes' : `${t.diff > 0 ? '+' : '−'}${Math.abs(t.diff).toFixed(t.digits)}${t.unit} frente a las ${before.games} anteriores`}
+                  </span>
+                </div>
               );
             })}
-          </ul>
-        </Panel>
+          </div>
 
-        <div className="col gap">
-          <Panel title="Comparación de la partida">
-            {!detail ? (
-              <p className="muted">{connected ? 'Cargando el detalle…' : 'Abre LoL para cargar el detalle.'}</p>
-            ) : !report ? (
-              <p className="muted">Esta partida es demasiado corta para analizarla.</p>
-            ) : (
-              <>
-                <table className="an-metrics">
-                  <thead>
-                    <tr>
-                      <th>Métrica</th>
-                      <th>Tú</th>
-                      <th>Rival de línea</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.metrics.map((m) => (
-                      <tr key={m.id}>
-                        <td>{m.label}</td>
-                        <td className={cx('v', m.verdict)}>{m.mineText}</td>
-                        <td className="muted">{m.rivalText ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                <div className="an-notes">
-                  <div>
-                    <h4>Lo que hiciste bien</h4>
-                    <ul>{report.strengths.length ? report.strengths.map((s) => <li key={s}>{s}</li>) : <li className="muted">Nada destacó sobre la referencia.</li>}</ul>
-                  </div>
-                  <div>
-                    <h4>Para la próxima</h4>
-                    <ul>{report.improvements.length ? report.improvements.map((s) => <li key={s}>{s}</li>) : <li className="muted">Sin puntos débiles claros.</li>}</ul>
-                  </div>
-                </div>
-              </>
-            )}
-          </Panel>
-
-          <Panel title="Campeones recientes">
-            <div className="an-champs">
-              {trend.champions.map((t) => {
-                const c = champ(t.championKey);
-                return (
-                  <div key={t.championKey}>
-                    {c && champs && <img src={img.square(champs.version, c.id)} width={30} height={30} alt="" />}
-                    <span>
-                      <strong>{c?.name ?? t.championKey}</strong>
-                      <small>
-                        {t.games} {t.games === 1 ? 'partida' : 'partidas'} · {Math.round((t.wins / t.games) * 100)}%
-                      </small>
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </Panel>
-
-          {lpHistory.length > 0 && (
-            <Panel title="Puntos de liga (Solo/Dúo)">
-              {lpHistory.length > 1 && (
-              <div className="an-lp" role="img" aria-label="Historial de puntos de liga">
-                {lpHistory.slice(-30).map((p) => (
-                  <i key={p.at} style={{ height: `${Math.max(6, (p.lp / lpMax) * 100)}%` }} title={`${p.tier} ${p.rank} · ${p.lp} PL · ${new Date(p.at).toLocaleDateString('es')}`} />
+          <div className="an-two">
+            <Panel title="Tus objetivos" actions={<small className="muted">Últimas {Math.min(10, games.filter(isRealGame).length)} partidas</small>}>
+              <div className="goals">
+                {goals.map((g) => (
+                  <GoalRow key={g.id} goal={g} onChange={(target) => saveGoal(riotId, g.id, target)} />
                 ))}
               </div>
-              )}
-              <p className="muted">
-                Actual: {lpHistory[lpHistory.length - 1].tier} {lpHistory[lpHistory.length - 1].rank} · {lpHistory[lpHistory.length - 1].lp} PL
-              </p>
             </Panel>
-          )}
-        </div>
-      </div>
+            <Panel title="Puntos de liga · Solo/Dúo" actions={profile?.solo && <small className="muted">{rankLabel(profile.solo)}</small>}>
+              {lp.length > 1 ? (
+                <TrendLine
+                  label="Evolución de los puntos de liga"
+                  points={lp.map((p) => ({ value: ladderPoints(p), title: rankLabel(p), detail: day(p.at) }))}
+                  tickLabel={divisionName}
+                />
+              ) : (
+                <p className="muted an-empty">{profile?.solo ? 'El gráfico empieza con tu próximo cambio de PL.' : 'Aparecerá cuando tengas rango en Solo/Dúo.'}</p>
+              )}
+            </Panel>
+          </div>
+
+          <div className="an-grid">
+            <Panel title="Partidas">
+              <ul className="an-list">
+                {games.slice(0, shown).map((m) => {
+                  const c = champ(m.championKey);
+                  return (
+                    <li key={m.id}>
+                      <button type="button" className={cx(!isRealGame(m) ? 'void' : m.win ? 'win' : 'loss', m.id === activeId && 'on')} aria-pressed={m.id === activeId} onClick={() => setSelected(m.id)}>
+                        {c && champs ? <img src={img.square(champs.version, c.id)} width={34} height={34} alt="" /> : <i />}
+                        <span>
+                          <strong>{c?.name ?? 'Campeón'}</strong>
+                          <small>
+                            {!isRealGame(m) ? 'Rehecha' : m.win ? 'Victoria' : 'Derrota'} · {day(m.at)} · {Math.round(m.durationSec / 60)} min
+                          </small>
+                        </span>
+                        <em>
+                          {m.k}/{m.d}/{m.a}
+                        </em>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {games.length > shown && (
+                <Btn small kind="ghost" onClick={() => setShown((n) => n + PAGE * 2)}>
+                  Ver más ({games.length - shown})
+                </Btn>
+              )}
+            </Panel>
+
+            <div className="col gap">
+              <Panel title={active ? `${champ(active.championKey)?.name ?? 'Partida'} · ${isRealGame(active) ? (active.win ? 'Victoria' : 'Derrota') : 'Rehecha'}` : 'Partida'} actions={active && <small className="muted">{day(active.at)}</small>}>
+                {!canLoad ? (
+                  <p className="muted an-empty">Esta partida se leyó del cliente de LoL. Ábrelo para comparar con tu rival.</p>
+                ) : !current ? (
+                  <p className="muted an-empty">Cargando el detalle…</p>
+                ) : current.error ? (
+                  <p className="muted an-empty">{current.error}</p>
+                ) : !report ? (
+                  <p className="muted an-empty">Esta partida es demasiado corta para analizarla.</p>
+                ) : (
+                  <>
+                    <div className="duel" role="table" aria-label="Comparación con tu rival">
+                      <div className="duel-row head" role="row">
+                        <span role="columnheader">Tú</span>
+                        <span role="columnheader" />
+                        <span role="columnheader">Rival de línea</span>
+                      </div>
+                      {report.metrics.map((m) => {
+                        const total = m.mine + (m.rival ?? 0);
+                        return (
+                          <div key={m.id} className="duel-row" role="row">
+                            <strong role="cell" className={m.verdict}>{m.mineText}</strong>
+                            <span role="cell">
+                              <small>{m.label}</small>
+                              {m.rival != null && (
+                                <i aria-hidden="true">
+                                  <b className={m.verdict} style={{ width: `${total > 0 ? (m.mine / total) * 100 : 50}%` }} />
+                                </i>
+                              )}
+                            </span>
+                            <span role="cell">{m.rivalText ?? '—'}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="an-notes">
+                      <div>
+                        <h4>Lo que hiciste bien</h4>
+                        <ul>{report.strengths.length ? report.strengths.map((s) => <li key={s}>{s}</li>) : <li className="muted">Nada destacó sobre la referencia.</li>}</ul>
+                      </div>
+                      <div>
+                        <h4>Para la próxima</h4>
+                        <ul>{report.improvements.length ? report.improvements.map((s) => <li key={s}>{s}</li>) : <li className="muted">Sin puntos débiles claros.</li>}</ul>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </Panel>
+
+              <Panel title="Cuándo juegas mejor" actions={bestBand && <small className="muted">Tu mejor momento: {bestBand.label.toLowerCase()}</small>}>
+                <div className="bands">
+                  {bands.map((b) => (
+                    <div key={b.id} className={cx(!b.games && 'off', b.id === bestBand?.id && 'best')}>
+                      <small>{b.label}</small>
+                      <strong>{b.games ? pct(b.wins / b.games) : '—'}</strong>
+                      <i aria-hidden="true">
+                        <b style={{ width: `${b.games ? (b.wins / b.games) * 100 : 0}%` }} />
+                      </i>
+                      <span>{b.games ? plural(b.games, 'partida') : b.hint}</span>
+                    </div>
+                  ))}
+                </div>
+              </Panel>
+
+              {!champKey && (
+                <Panel title="Campeones recientes">
+                  <div className="an-champs">
+                    {trend.champions.map((t) => {
+                      const c = champ(t.championKey);
+                      return (
+                        <button key={t.championKey} type="button" onClick={() => setChampKey(t.championKey)} title={`Ver solo tus partidas con ${c?.name ?? 'este campeón'}`}>
+                          {c && champs && <img src={img.square(champs.version, c.id)} width={32} height={32} alt="" />}
+                          <span>
+                            <strong>{c?.name ?? t.championKey}</strong>
+                            <small>
+                              {plural(t.games, 'partida')} · {pct(t.wins / t.games)}
+                            </small>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </Panel>
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </>
   );
+}
+
+const LADDER_ES = ['Hierro', 'Bronce', 'Plata', 'Oro', 'Platino', 'Esmeralda', 'Diamante'];
+
+/** Nombre de la división que empieza en ese punto de la escala. */
+function divisionName(points: number): string {
+  const tier = Math.floor(points / 400);
+  if (tier >= LADDER_ES.length) return points === LADDER_ES.length * 400 ? 'Maestro' : `Maestro ${points - LADDER_ES.length * 400} PL`;
+  return `${LADDER_ES[tier]} ${['IV', 'III', 'II', 'I'][(points % 400) / 100]}`;
 }

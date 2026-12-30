@@ -12,20 +12,20 @@ mod win32;
 
 use bridge::BridgeEngine;
 use overlay::{
-    dispatch_overlay_sync, init_main_window, now_ms, phys_pos_to_logical, phys_size_to_logical,
-    sync_main_window_geometry, OverlayState,
+    awake_windows, dispatch_overlay_sync, drop_overlays, init_main_window, is_awake, now_ms, phys_pos_to_logical, phys_size_to_logical,
+    prewarm_overlay, set_awake, set_low_memory, sync_main_window_geometry, OverlayState, OVERLAY_LABELS,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use updater::{check_for_updates, download_update_asset, install_downloaded_update, UpdateState};
-use win32::{acquire_single_instance, capture_and_ocr, capture_pixels, spawn_win32_watcher, Win32Event};
+use win32::{acquire_single_instance, capture_and_ocr, capture_pixels, spawn_win32_watcher, PhysRect, Win32Event};
 
 #[derive(Serialize)]
 struct ApiResponse {
@@ -144,15 +144,17 @@ fn resolve_user_data_dir() -> PathBuf {
     dir
 }
 
-fn desktop_state_json(app: &AppHandle, ctx: &AppCtx) -> Value {
-    let maximized = app.get_webview_window("main").and_then(|w| w.is_maximized().ok()).unwrap_or(false);
+/// Se apunta al cambiar de tamaño: preguntárselo a la ventana desde otro hilo obligaría a esperar al principal.
+static MAXIMIZED: AtomicBool = AtomicBool::new(false);
+
+fn desktop_state_json(ctx: &AppCtx) -> Value {
     let mut lol_hud = ctx.bridge.read_lol_hud_config();
     let ov = ctx.overlay.lock().unwrap();
     lol_hud["detected"] = ov.hud_detected.clone().unwrap_or(Value::Null);
     let up = ctx.updates.lock().unwrap();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "maximized": maximized,
+        "maximized": MAXIMIZED.load(Ordering::Relaxed),
         "overlay": { "mode": ov.mode },
         "augments": ov.detected_augments,
         "hudPreview": ov.hud_preview,
@@ -162,8 +164,109 @@ fn desktop_state_json(app: &AppHandle, ctx: &AppCtx) -> Value {
         "win32Hook": cfg!(windows),
         "lolFocused": ov.lol_focused,
         "autostart": ctx.autostart.load(Ordering::Relaxed),
+        "awake": awake_windows(),
         "lastHotkeyAt": if ov.last_toggle_at > 0 { Some(ov.last_toggle_at) } else { None },
     })
+}
+
+/// Envía un estado a todas las ventanas abiertas, solo si ha cambiado desde la última vez. Se lee y se envía
+/// con `last` tomado para que dos hilos no puedan entregar primero el nuevo y después el viejo.
+fn push_changed(app: &AppHandle, event: &str, last: &Mutex<String>, read: impl FnOnce() -> Value) {
+    let mut prev = last.lock().unwrap();
+    let text = read().to_string();
+    if *prev == text {
+        return;
+    }
+    for label in app.webview_windows().keys() {
+        let _ = app.emit_str_to(label.as_str(), event, text.clone());
+    }
+    *prev = text;
+}
+
+/// Avisa a las ventanas de lo que ha cambiado en la app de escritorio, para que no tengan que preguntar.
+pub fn push_desktop(app: &AppHandle) {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    push_changed(app, "desktop", &LAST, || desktop_state_json(&app.state::<AppCtx>()));
+}
+
+/// Lo mismo con el estado de la partida. La hora de la última lectura cambia siempre y no le importa a nadie.
+fn push_bridge(app: &AppHandle) {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    push_changed(app, "bridge", &LAST, || {
+        let mut snap = app.state::<AppCtx>().bridge.snapshot();
+        if let Some(d) = snap["diagnostics"].as_object_mut() {
+            d.remove("lcuLastOkAt");
+            d.remove("liveLastOkAt");
+        }
+        snap
+    });
+}
+
+/// Parte de `a` que queda debajo de `b`, de 0 a 1.
+fn covered_share(a: PhysRect, b: PhysRect) -> f64 {
+    let w = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+    let h = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+    (w.max(0) as f64 * h.max(0) as f64) / (a.width as f64 * a.height as f64).max(1.0)
+}
+
+/// El motor de la ventana principal está apagado (lleva un rato oculta).
+static MAIN_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Vuelve a encender la ventana principal. Hay que llamarla antes de mostrarla. Solo en el hilo principal.
+pub fn wake_main(w: &WebviewWindow) {
+    if MAIN_OFF.swap(false, Ordering::Relaxed) {
+        let webview: &tauri::Webview = w.as_ref();
+        let _ = webview.show();
+    }
+}
+
+/// Decide si la ventana principal merece recursos: oculta, minimizada o tapada entera por el juego, deja de
+/// repintar al momento; si sigue así unos segundos, suelta memoria. Solo en el hilo principal.
+pub fn refresh_main(app: &AppHandle) {
+    static TURN: AtomicU64 = AtomicU64::new(0);
+
+    let Some(w) = app.get_webview_window("main") else { return };
+    let visible = w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false);
+    let game = {
+        let ctx = app.state::<AppCtx>();
+        let ov = ctx.overlay.lock().unwrap();
+        ov.lol_rect.filter(|_| ov.lol_focused)
+    };
+    let covered = match (game, w.outer_position(), w.outer_size()) {
+        (Some(g), Ok(p), Ok(s)) => covered_share(PhysRect { x: p.x, y: p.y, width: s.width as i32, height: s.height as i32 }, g) > 0.97,
+        _ => false,
+    };
+    if visible {
+        wake_main(&w);
+    }
+    let awake = visible && !covered;
+    if !set_awake("main", awake) {
+        return;
+    }
+    push_desktop(app);
+
+    // Con unos segundos de margen: ir y volver con Alt+Tab no debe notarse.
+    let turn = TURN.fetch_add(1, Ordering::Relaxed) + 1;
+    if awake {
+        set_low_memory(&w, false);
+        return;
+    }
+    let ah = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        let _ = ah.run_on_main_thread(move || {
+            if TURN.load(Ordering::Relaxed) != turn {
+                return;
+            }
+            set_low_memory(&w, true);
+            // Tapada por el juego sigue «visible» para Windows; solo se apaga del todo si está oculta.
+            if !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false) {
+                let webview: &tauri::Webview = w.as_ref();
+                let _ = webview.hide();
+                MAIN_OFF.store(true, Ordering::Relaxed);
+            }
+        });
+    });
 }
 
 fn trigger_toggle(app: &AppHandle, ctx: &AppCtx) {
@@ -200,6 +303,10 @@ async fn api_request(
 ) -> Result<ApiResponse, String> {
     if pathname.starts_with("/bridge/") {
         let (status, resp_body) = ctx.bridge.handle_request(&method, &pathname, &query, body).await;
+        // Entrar en la demostración o cerrar un resultado debe verse ya, no en la próxima lectura.
+        if matches!(pathname.as_str(), "/bridge/demo" | "/bridge/result/dismiss") {
+            push_bridge(&app);
+        }
         return Ok(ApiResponse { status, body: resp_body });
     }
 
@@ -226,7 +333,7 @@ async fn api_request(
     if pathname == "/desktop/updates/check" {
         let manual = body.as_ref().and_then(|b| b["manual"].as_bool()).unwrap_or(true);
         let _ = check_for_updates(ctx.updates.clone(), ctx.bridge.public_client.clone(), manual).await;
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/updates/download" {
@@ -235,7 +342,7 @@ async fn api_request(
         tauri::async_runtime::spawn(async move {
             download_update_asset(up, client).await;
         });
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/updates/install" {
@@ -246,32 +353,32 @@ async fn api_request(
                 ah.exit(0);
             });
         }
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/updates/dismiss" {
         if let Some(v) = body.as_ref().and_then(|b| b["version"].as_str()) {
             ctx.updates.lock().unwrap().dismissed_version = Some(v.to_string());
         }
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/updates/config" {
         let auto = body.as_ref().and_then(|b| b["autoCheck"].as_bool()).unwrap_or(true);
         ctx.updates.lock().unwrap().auto_check = auto;
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/window/drag" {
         let _ = window.start_dragging();
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/window/minimize" {
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.minimize();
         }
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/window/maximize" {
@@ -282,7 +389,7 @@ async fn api_request(
                 let _ = w.maximize();
             }
         }
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/window/close" {
@@ -290,24 +397,26 @@ async fn api_request(
         if let Some(w) = app.get_webview_window("main") {
             if to_tray {
                 let _ = w.hide();
+                let ah = app.clone();
+                let _ = app.run_on_main_thread(move || refresh_main(&ah));
             } else {
                 ctx.stop_flag.store(true, Ordering::Relaxed);
                 app.exit(0);
             }
         }
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/quit" {
         ctx.stop_flag.store(true, Ordering::Relaxed);
         app.exit(0);
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/tray/config" {
         let to_tray = body.as_ref().and_then(|b| b["closeToTray"].as_bool()).unwrap_or(true);
         ctx.overlay.lock().unwrap().close_to_tray = to_tray;
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/autostart" {
@@ -317,7 +426,7 @@ async fn api_request(
         } else {
             ctx.autostart.store(query_autostart(), Ordering::Relaxed);
         }
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/open-url" {
@@ -391,7 +500,7 @@ async fn api_request(
             };
             dispatch_overlay_sync(&app, snap);
         }
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/overlay/mode" {
@@ -410,7 +519,7 @@ async fn api_request(
                 dispatch_overlay_sync(&app, snap);
             }
         }
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/overlay/move-compact" {
@@ -433,7 +542,7 @@ async fn api_request(
         if let Some(s) = snap {
             dispatch_overlay_sync(&app, s);
         }
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/overlay/reset-pos" {
@@ -446,7 +555,7 @@ async fn api_request(
             ov.apply_mode_state(m)
         };
         dispatch_overlay_sync(&app, snap);
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/hud/preview" {
@@ -461,14 +570,14 @@ async fn api_request(
             ov.snapshot(false, false)
         };
         dispatch_overlay_sync(&app, snap);
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/hud/move-rift" {
         let on = body.as_ref().and_then(|b| b["on"].as_bool()).unwrap_or(false);
         let snap = ctx.overlay.lock().unwrap().set_hud_moving(on);
         dispatch_overlay_sync(&app, snap);
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/augments/preview" {
@@ -495,7 +604,7 @@ async fn api_request(
             ov.snapshot(false, false)
         };
         dispatch_overlay_sync(&app, snap);
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/focus" {
@@ -516,11 +625,11 @@ async fn api_request(
             .filter(|r| r.len() <= 40 && r.chars().all(|c| c.is_ascii_lowercase() || c == '/' || c == '-'))
             .map(|r| r.to_string());
         sync_main_window_geometry(&app, route_opt);
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     if pathname == "/desktop/state" {
-        return Ok(ApiResponse { status: 200, body: desktop_state_json(&app, &ctx) });
+        return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
     Ok(ApiResponse { status: 404, body: json!({ "error": "Ruta desconocida." }) })
@@ -546,7 +655,7 @@ fn main() {
         Arc::new(Mutex::new((ov.config.enabled, ov.config.hotkey.clone())))
     };
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let autostart = Arc::new(AtomicBool::new(query_autostart()));
+    let autostart = Arc::new(AtomicBool::new(false));
 
     let ctx = AppCtx {
         backup_file,
@@ -571,9 +680,19 @@ fn main() {
                     if to_tray {
                         api.prevent_close();
                         let _ = window.hide();
+                        refresh_main(&app);
                     } else {
                         ctx.stop_flag.store(true, Ordering::Relaxed);
                         app.exit(0);
+                    }
+                }
+                WindowEvent::Focused(true) if label == "main" => refresh_main(&app),
+                WindowEvent::Resized(_) if label == "main" => {
+                    // También llega al minimizar y al restaurar.
+                    refresh_main(&app);
+                    let now = window.is_maximized().unwrap_or(false);
+                    if MAXIMIZED.swap(now, Ordering::Relaxed) != now {
+                        push_desktop(&app);
                     }
                 }
                 WindowEvent::Moved(pos) if label == "compact" => {
@@ -633,6 +752,15 @@ fn main() {
         .setup(|app| {
             let ah = app.handle().clone();
             let _ = init_main_window(&ah);
+            refresh_main(&ah);
+
+            // Consultar el registro tarda: se hace aparte para no retrasar la ventana.
+            let ah_auto = ah.clone();
+            std::thread::spawn(move || {
+                let on = query_autostart();
+                ah_auto.state::<AppCtx>().autostart.store(on, Ordering::Relaxed);
+                push_desktop(&ah_auto);
+            });
 
             // Bandeja del sistema nativa con icono transparente V (no fatal si falla en algún entorno)
             let _ = (|| -> tauri::Result<()> {
@@ -664,7 +792,8 @@ fn main() {
             })();
 
             let ctx = ah.state::<AppCtx>();
-            ctx.bridge.spawn_loop();
+            let ah_tick = ah.clone();
+            ctx.bridge.spawn_loop(move || push_bridge(&ah_tick));
             ctx.bridge.spawn_prewarm(ctx.backup_file.clone());
 
             // Hilo Win32 nativo (sin PowerShell): foco de LoL, rectángulo y atajo global.
@@ -679,7 +808,7 @@ fn main() {
                         let snap = {
                             let mut ov = ctx.overlay.lock().unwrap();
                             if !ov.in_game && !ov.hud_moving {
-                                return;
+                                return true;
                             }
                             let on = !ov.hud_moving;
                             ov.set_hud_moving(on)
@@ -705,15 +834,16 @@ fn main() {
                             let mut ov = ctx.overlay.lock().unwrap();
                             let now = now_ms();
                             if !focused {
+                                // Se está abriendo o moviendo el panel: `false` pide que se vuelva a avisar enseguida.
                                 if now < ov.panel_dragging_until || panel_focused {
-                                    return;
+                                    return false;
                                 }
                                 if ov.mode == "panel" && now.saturating_sub(ov.panel_opened_at) < 1000 {
-                                    return;
+                                    return false;
                                 }
                             }
                             if ov.lol_focused == focused {
-                                return;
+                                return true;
                             }
                             ov.lol_focused = focused;
                             if !focused {
@@ -732,6 +862,36 @@ fn main() {
                         dispatch_overlay_sync(&ah_win, snap);
                     }
                 }
+                true
+            });
+
+            // Carril rápido del HUD: oro, nivel y habilidades, solo mientras se ve. Se avisa si algo cambia.
+            let ah_fast = ah.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut last = String::new();
+                loop {
+                    let ctx = ah_fast.state::<AppCtx>();
+                    if ctx.stop_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let mut wait = 400;
+                    if is_awake("hud") {
+                        if let Some(mut me) = ctx.bridge.active_player().await {
+                            me["gold"] = json!(me["gold"].as_f64().unwrap_or(0.0).floor());
+                            let spent: u64 = ["Q", "W", "E", "R"].iter().filter_map(|k| me["abilities"][*k].as_u64()).sum();
+                            // Con un punto por gastar, el aviso debe apagarse en cuanto se sube la habilidad.
+                            wait = if me["level"].as_u64().unwrap_or(0) > spent { 120 } else { 240 };
+                            let text = me.to_string();
+                            if text != last {
+                                let _ = ah_fast.emit_str_to("hud", "fast", text.clone());
+                                last = text;
+                            }
+                        }
+                    } else {
+                        last.clear();
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                }
             });
 
             // Vigilante de estado de partida y aumentos (cada 1.5 s)
@@ -740,6 +900,7 @@ fn main() {
                 let overlay_file = resolve_user_data_dir().join("overlay.json");
                 let overlay_tmp = overlay_file.with_extension("json.tmp");
                 let mut last_saved = String::new();
+                let mut idle_since: Option<std::time::Instant> = None;
                 loop {
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                     let ctx = ah_poll.state::<AppCtx>();
@@ -752,6 +913,9 @@ fn main() {
                             last_saved = text;
                         }
                     }
+                    // Por si la ventana se mostró sin pasar por aquí (por ejemplo, al abrir la app por segunda vez).
+                    let ah_main = ah_poll.clone();
+                    let _ = ah_poll.run_on_main_thread(move || refresh_main(&ah_main));
                     let snap = ctx.bridge.snapshot();
                     let now_live = snap["live"].is_object() && !snap["demo"].as_bool().unwrap_or(false);
                     let gm = snap["live"]["gameMode"].as_str().unwrap_or("").to_uppercase();
@@ -842,15 +1006,49 @@ fn main() {
                     if let Some(s) = snap_game {
                         dispatch_overlay_sync(&ah_poll, s);
                     }
+
+                    // Desde la pantalla de carga, las ventanas del overlay se crean ocultas y de una en una:
+                    // cuando se pide el panel ya está listo. Al acabar la partida se cierran.
+                    let phase = snap["lcu"]["phase"].as_str().unwrap_or("");
+                    let open: Vec<&str> = OVERLAY_LABELS.into_iter().filter(|l| ah_poll.get_webview_window(l).is_some()).collect();
+                    if now_live || matches!(phase, "GameStart" | "InProgress") {
+                        idle_since = None;
+                        let warm = {
+                            let mut ov = ctx.overlay.lock().unwrap();
+                            let label = ov.next_to_prewarm(aug_mode, |l| open.contains(&l));
+                            // Colocarla no cuenta como que el usuario la haya movido.
+                            label.map(|l| {
+                                ov.programmatic_until = now_ms() + 1500;
+                                (l, ov.snapshot(false, false))
+                            })
+                        };
+                        if let Some((label, warm)) = warm {
+                            let ah = ah_poll.clone();
+                            let _ = ah_poll.run_on_main_thread(move || prewarm_overlay(&ah, &warm, label));
+                        }
+                    } else {
+                        let busy = {
+                            let ov = ctx.overlay.lock().unwrap();
+                            ov.hud_preview || ov.hud_moving || ov.aug_preview || ov.mode != "hidden"
+                        };
+                        if busy || open.is_empty() {
+                            idle_since = None;
+                        } else if idle_since.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() >= 20 {
+                            idle_since = None;
+                            drop_overlays(&ah_poll);
+                        }
+                    }
                 }
             });
 
-            // Mide la posición real de Q/W/E/R y del minimapa. Repite cada 4 s por si cambia la escala
-            // del HUD en plena partida; solo acepta un valor cuando dos lecturas seguidas coinciden.
+            // Mide la posición real de Q/W/E/R y del minimapa capturando solo esas dos zonas. Con todo
+            // encontrado lo repasa cada 15 s por si cambia la escala en plena partida; solo acepta un
+            // valor cuando dos lecturas seguidas coinciden.
             let ah_hud = ah.clone();
             std::thread::spawn(move || {
                 let mut prev = (None, None);
                 let mut wait_ms = 1000;
+                let mut misses = 0;
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(wait_ms));
                     let ctx = ah_hud.state::<AppCtx>();
@@ -868,15 +1066,19 @@ fn main() {
                     };
                     let Some(r) = rect else {
                         wait_ms = 1000;
+                        misses = 0;
                         continue;
                     };
-                    let top = r.height * 52 / 100;
-                    let Some(px) = capture_pixels(r.x, r.y + top, r.width, r.height - top) else { continue };
-                    let strip = hud_detect::Strip { px: &px, width: r.width, height: r.height - top, top };
+                    let (w, h) = (r.width, r.height);
+                    let grab = |zone: hud_detect::Zone| capture_pixels(r.x + zone.0, r.y + zone.1, zone.2, zone.3).map(|px| (px, zone));
                     let flip = ctx.bridge.read_lol_hud_config()["minimapFlip"].as_bool().unwrap_or(false);
+                    let find_map = |flip: bool| {
+                        let (px, zone) = grab(hud_detect::minimap_zone(w, h, flip))?;
+                        hud_detect::detect_minimap(&hud_detect::Strip::of(&px, zone, w), h, flip)
+                    };
                     let now = (
-                        hud_detect::detect_skills(&strip, r.height),
-                        hud_detect::detect_minimap(&strip, r.height, flip).or_else(|| hud_detect::detect_minimap(&strip, r.height, !flip)),
+                        grab(hud_detect::skills_zone(w, h)).and_then(|(px, zone)| hud_detect::detect_skills(&hud_detect::Strip::of(&px, zone, w), h)),
+                        find_map(flip).or_else(|| find_map(!flip)),
                     );
                     let same = |a: f64, b: f64| (a - b).abs() <= 1.5;
                     let skills = match (prev.0, now.0) {
@@ -888,24 +1090,35 @@ fn main() {
                         _ => None,
                     };
                     prev = now;
-                    let fresh = hud_detect::to_json(skills, map, r.width, r.height);
-                    let mut ov = ctx.overlay.lock().unwrap();
-                    let mut merged = ov.hud_detected.clone().filter(|d| d["aspect"] == fresh["aspect"]).unwrap_or_else(|| fresh.clone());
-                    for key in ["skills", "minimap"] {
-                        if fresh[key].is_object() {
-                            merged[key] = fresh[key].clone();
+                    let fresh = hud_detect::to_json(skills, map, w, h);
+                    let done = {
+                        let mut ov = ctx.overlay.lock().unwrap();
+                        let mut merged = ov.hud_detected.clone().filter(|d| d["aspect"] == fresh["aspect"]).unwrap_or_else(|| fresh.clone());
+                        for key in ["skills", "minimap"] {
+                            if fresh[key].is_object() {
+                                merged[key] = fresh[key].clone();
+                            }
                         }
-                    }
-                    wait_ms = if merged["skills"].is_object() && merged["minimap"].is_object() { 4000 } else { 1000 };
-                    ov.hud_detected = Some(merged);
+                        let done = merged["skills"].is_object() && merged["minimap"].is_object();
+                        ov.hud_detected = Some(merged);
+                        done
+                    };
+                    push_desktop(&ah_hud);
+                    // Algo visible que no coincide con lo anterior: puede haber cambiado la escala y se confirma enseguida.
+                    let moved = (now.0.is_some() && skills.is_none()) || (now.1.is_some() && map.is_none());
+                    misses = if done || moved { 0 } else { misses + 1 };
+                    wait_ms = if moved { 1000 } else if done { 15_000 } else { (1000 + misses * 250).min(4000) };
                 }
             });
 
-            // Hilo nativo de OCR WinRT para aumentos ARAM Caos / Arena (cada 650 ms solo cuando aplica)
+            // Hilo nativo de OCR WinRT para aumentos ARAM Caos / Arena. Leer la pantalla es lo más caro de la
+            // app: se hace seguido con cartas a la vista y con más calma cuando llevan rato sin salir.
             let ah_ocr = ah.clone();
             std::thread::spawn(move || {
+                let mut last_seen = std::time::Instant::now();
+                let mut wait_ms = 650;
                 loop {
-                    std::thread::sleep(std::time::Duration::from_millis(650));
+                    std::thread::sleep(std::time::Duration::from_millis(wait_ms));
                     let ctx = ah_ocr.state::<AppCtx>();
                     if ctx.stop_flag.load(Ordering::Relaxed) {
                         break;
@@ -918,9 +1131,17 @@ fn main() {
                             None
                         }
                     };
-                    let Some((rect, augs, champ_opt)) = task_data else { continue };
+                    let Some((rect, augs, champ_opt)) = task_data else {
+                        wait_ms = 650;
+                        last_seen = std::time::Instant::now();
+                        continue;
+                    };
                     let Some(lines) = capture_and_ocr(rect) else { continue };
                     let matched = parsers::match_on_screen_augments(&lines, &augs);
+                    if matched.is_some() {
+                        last_seen = std::time::Instant::now();
+                    }
+                    wait_ms = if matched.is_some() { 400 } else if last_seen.elapsed().as_secs() < 20 { 650 } else { 1000 };
                     let snap_ocr = {
                         let mut ov = ctx.overlay.lock().unwrap();
                         if let Some(mut m) = matched {
@@ -929,9 +1150,15 @@ fn main() {
                                 m["championName"] = ch["name"].clone();
                                 m["championId"] = ch["id"].clone();
                             }
-                            ov.detected_augments = Some(m);
-                            ov.programmatic_until = now_ms() + 350;
-                            Some(ov.snapshot(false, false))
+                            // Las mismas cartas de antes: no hay nada que recolocar.
+                            let ids = |v: &Value| v["cards"].as_array().map(|c| c.iter().map(|x| x["id"].clone()).collect::<Vec<_>>());
+                            if ov.detected_augments.as_ref().is_some_and(|prev| ids(prev) == ids(&m)) {
+                                None
+                            } else {
+                                ov.detected_augments = Some(m);
+                                ov.programmatic_until = now_ms() + 350;
+                                Some(ov.snapshot(false, false))
+                            }
                         } else if ov.detected_augments.is_some() {
                             ov.aug_miss_count = ov.aug_miss_count.saturating_add(1);
                             if ov.aug_miss_count >= 2 && !ov.aug_preview {
@@ -964,6 +1191,7 @@ fn main() {
                     };
                     if auto {
                         let _ = check_for_updates(up, client, false).await;
+                        push_desktop(&ah_upd);
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
                 }
@@ -973,4 +1201,19 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error al iniciar VeyraLoL");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measures_how_much_the_game_covers() {
+        let r = |x, y, width, height| PhysRect { x, y, width, height };
+        let game = r(0, 0, 1920, 1080);
+        assert_eq!(covered_share(r(300, 100, 1280, 800), game), 1.0);
+        assert!(covered_share(r(-8, -8, 1936, 1096), game) > 0.97, "maximizada con bordes invisibles");
+        assert_eq!(covered_share(r(1920, 0, 1280, 800), game), 0.0, "en el otro monitor");
+        assert!((covered_share(r(1280, 0, 1280, 800), game) - 0.5).abs() < 1e-9);
+    }
 }

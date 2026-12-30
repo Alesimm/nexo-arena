@@ -4,7 +4,7 @@ import {
   fetchTrackerSummoner,
   fetchTrackerTrending,
   scoutRiotAccounts,
-  useBridge,
+  useBridgeValue,
   type RiotAccountScout,
   type RiotRankInfo,
   type TrackerMatchItem,
@@ -258,7 +258,7 @@ function MultiSearchView({
   defaultRegion: string;
   onOpenPlayer: (riotId: string, region: string) => void;
 }) {
-  const bridge = useBridge();
+  const roomIds = useBridgeValue((s) => [...(s?.lobby?.players ?? []), ...(s?.champSelect?.myTeam ?? [])].map((p) => p.riotId ?? '').join('\n'));
   const [text, setText] = useState('');
   const [region, setRegion] = useState(defaultRegion);
   const [loading, setLoading] = useState(false);
@@ -278,10 +278,9 @@ function MultiSearchView({
         ids.push(rid);
       }
     };
-    bridge?.lobby?.players?.forEach((p) => push(p.riotId));
-    bridge?.champSelect?.myTeam?.forEach((p) => push(p.riotId));
+    roomIds.split('\n').forEach(push);
     return ids.slice(0, 10);
-  }, [bridge?.lobby?.players, bridge?.champSelect?.myTeam]);
+  }, [roomIds]);
 
   const runMulti = async (ids: string[]) => {
     if (!ids.length) {
@@ -904,7 +903,7 @@ function SearchTrackerView({
                   ))}
                 </div>
                 <small className="muted">
-                  Actualizado {fmtAgo(data.fetchedAt) || 'ahora mismo'} · {data.matches.length} partidas cargadas
+                  Actualizado {(fmtAgo(data.fetchedAt) || 'ahora mismo').toLowerCase()} · {data.matches.length} partidas cargadas
                 </small>
               </div>
               <Btn onClick={() => void runSearch(data.riotId, data.region, true)} disabled={loading}>

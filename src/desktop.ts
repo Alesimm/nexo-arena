@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { apiFetch } from './bridge/api';
+import { onHost, windowLabel } from './bridge/events';
+import { isAwake, onAwakeChange, setCovered } from './core/awake';
 import type { DetectedHud } from './core/timers';
 import type { AppState, OverlaySettings } from './core/types';
 
@@ -74,6 +76,8 @@ export interface DesktopState {
   lolFocused?: boolean;
   /** true si VeyraLoL arranca automáticamente con Windows en la bandeja. */
   autostart?: boolean;
+  /** Qué ventanas se están viendo. Las demás no deben gastar en dibujarse. */
+  awake?: Record<string, boolean>;
   /** Timestamp de la última vez que el atajo llegó al proceso principal. */
   lastHotkeyAt?: number | null;
 }
@@ -94,16 +98,39 @@ async function call(path: string, body?: unknown): Promise<DesktopState | null> 
   }
 }
 
+let deskJson = '';
+
 function set(next: DesktopState | null) {
+  const json = JSON.stringify(next);
+  if (json === deskJson) return;
+  deskJson = json;
   desk = next;
+  if (next?.awake) setCovered(!(next.awake[windowLabel()] ?? windowLabel() === 'main'));
   subs.forEach((s) => s());
+}
+
+let pushed = false;
+let pushes = 0;
+
+/** La app de escritorio avisa cuando algo cambia: no hace falta preguntar cada segundo. */
+function startPush() {
+  if (pushed) return;
+  pushed = true;
+  onHost<DesktopState>('desktop', (next) => {
+    pushes++;
+    set(next);
+  });
+  onAwakeChange(() => {
+    if (isAwake()) void refreshDesktopState();
+  });
 }
 
 const subscribe = (cb: () => void) => {
   subs.add(cb);
+  startPush();
   if (desk === undefined) {
     desk = null;
-    void call('state').then(set);
+    void refreshDesktopState();
   }
   return () => subs.delete(cb);
 };
@@ -123,7 +150,13 @@ export const setOverlayMode = (mode: OverlayMode | 'auto') => call('overlay/mode
 export const setCompactMove = (on: boolean) => call('overlay/move-compact', { on }).then(set);
 export const resetOverlayPos = () => call('overlay/reset-pos', {}).then(set);
 export const focusMainWindow = (route?: string) => call('focus', { route: route ?? null });
-export const refreshDesktopState = () => call('state').then(set);
+/** Pide el estado actual. Si mientras tanto llegó un aviso, ese es más reciente y manda. */
+export const refreshDesktopState = () => {
+  const before = pushes;
+  return call('state').then((next) => {
+    if (before === pushes) set(next);
+  });
+};
 export const previewAugmentOverlay = (on: boolean) => call('augments/preview', { on }).then(set);
 export const previewHudOverlay = (on: boolean) => call('hud/preview', { on }).then(set);
 export const setHudMove = (on: boolean) => call('hud/move-rift', { on }).then(set);

@@ -198,6 +198,8 @@ pub struct BridgeInner {
     champ_map_cache: Option<HashMap<String, (String, String, String)>>,
     pub current_patch: Option<String>,
     busy: bool,
+    lockfile: Option<(Instant, (u16, String, String))>,
+    session: Option<(Instant, String, Value)>,
 }
 
 struct InflightGuard {
@@ -276,6 +278,8 @@ impl BridgeEngine {
             champ_map_cache: None,
             current_patch: None,
             busy: false,
+            lockfile: None,
+            session: None,
         }));
 
         Self {
@@ -356,15 +360,17 @@ impl BridgeEngine {
         });
     }
 
-    pub fn spawn_loop(&self) {
+    /// Lee el cliente de LoL sin parar. `on_tick` se llama tras cada lectura para avisar a las ventanas.
+    pub fn spawn_loop(&self, on_tick: impl Fn() + Send + Sync + 'static) {
         let eng = self.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
             loop {
                 eng.tick().await;
+                on_tick();
                 let delay = {
                     let g = eng.inner.lock().unwrap();
-                    if g.live.is_some() || g.champ_select.is_some() {
+                    if g.live.is_some() || g.champ_select.is_some() || g.demo_started_at.is_some() {
                         1000
                     } else if g.lcu_connected {
                         2000
@@ -378,15 +384,7 @@ impl BridgeEngine {
     }
 
     async fn lcu_request(&self, method: &str, pathname: &str, body: Option<Value>) -> (u16, Option<Value>) {
-        let Some((port, pass, path_str)) = find_lockfile() else {
-            let mut g = self.inner.lock().unwrap();
-            g.lockfile_path = None;
-            return (0, None);
-        };
-        {
-            let mut g = self.inner.lock().unwrap();
-            g.lockfile_path = Some(path_str);
-        }
+        let Some((port, pass)) = self.lockfile() else { return (0, None) };
         let auth = base64::engine::general_purpose::STANDARD.encode(format!("riot:{pass}"));
         let url = format!("https://127.0.0.1:{port}{pathname}");
         let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
@@ -400,8 +398,39 @@ impl BridgeEngine {
                 let j = r.json::<Value>().await.ok();
                 (st, j)
             }
-            Err(_) => (0, None),
+            Err(_) => {
+                // El cliente se cerró o se reinició con otro puerto.
+                self.inner.lock().unwrap().lockfile = None;
+                (0, None)
+            }
         }
+    }
+
+    /// Puerto y clave del cliente de LoL. Se recuerdan unos segundos para no leer el disco en cada petición.
+    fn lockfile(&self) -> Option<(u16, String)> {
+        if let Some((at, (port, pass, _))) = self.inner.lock().unwrap().lockfile.as_ref() {
+            if at.elapsed() < Duration::from_secs(5) {
+                return Some((*port, pass.clone()));
+            }
+        }
+        let found = find_lockfile();
+        let mut g = self.inner.lock().unwrap();
+        g.lockfile_path = found.as_ref().map(|f| f.2.clone());
+        g.lockfile = found.clone().map(|f| (Instant::now(), f));
+        found.map(|(port, pass, _)| (port, pass))
+    }
+
+    /// Datos de la partida según el cliente. Apenas cambian dentro de una misma fase, así que se reutilizan.
+    async fn gameflow_session(&self, phase: &str, ttl: Duration) -> Option<Value> {
+        if let Some((at, p, v)) = self.inner.lock().unwrap().session.as_ref() {
+            if p == phase && at.elapsed() < ttl && num_u64(&v["gameData"]["gameId"]).is_some_and(|id| id > 0) {
+                return Some(v.clone());
+            }
+        }
+        let (st, session) = self.lcu_get("/lol-gameflow/v1/session").await;
+        let session = session.filter(|_| st == 200)?;
+        self.inner.lock().unwrap().session = Some((Instant::now(), phase.to_string(), session.clone()));
+        Some(session)
     }
 
     async fn lcu_get(&self, pathname: &str) -> (u16, Option<Value>) {
@@ -418,6 +447,15 @@ impl BridgeEngine {
             }
             Err(_) => (0, None),
         }
+    }
+
+    /// Carril rápido del HUD: solo mi campeón, sin esperar al ciclo general de 1 s.
+    pub async fn active_player(&self) -> Option<Value> {
+        if self.inner.lock().unwrap().live.is_none() {
+            return None;
+        }
+        let (st, data) = self.live_get("/liveclientdata/activeplayer").await;
+        data.as_ref().filter(|_| st == 200).and_then(parse_active_player)
     }
 
     pub async fn tick(&self) {
@@ -514,10 +552,8 @@ impl BridgeEngine {
 
         let mut session_json: Option<Value> = None;
         if connected && (in_game || post_game || in_cs) {
-            let (ss, sj) = self.lcu_get("/lol-gameflow/v1/session").await;
-            if ss == 200 {
-                session_json = sj;
-            }
+            let ttl = if in_game { 20 } else if in_cs { 4 } else { 2 };
+            session_json = self.gameflow_session(&phase, Duration::from_secs(ttl)).await;
             if let Some(ref sj_val) = session_json {
                 let gd = &sj_val["gameData"];
                 if gd.is_object() {
@@ -1326,12 +1362,7 @@ impl BridgeEngine {
             return (200, self.snapshot());
         }
         if pathname == "/bridge/live/fast" {
-            // Carril rápido del HUD: solo mi campeón, sin esperar al ciclo general de 1 s.
-            if self.inner.lock().unwrap().live.is_none() {
-                return (404, json!({ "error": "Sin partida en curso." }));
-            }
-            let (st, data) = self.live_get("/liveclientdata/activeplayer").await;
-            return match data.as_ref().filter(|_| st == 200).and_then(parse_active_player) {
+            return match self.active_player().await {
                 Some(active) => (200, active),
                 None => (404, json!({ "error": "Sin partida en curso." })),
             };

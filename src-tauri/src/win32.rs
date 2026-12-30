@@ -1,7 +1,7 @@
 use crate::parsers::OcrLine;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PhysRect {
@@ -60,25 +60,95 @@ pub fn hotkey_vks(hotkey: &str) -> Vec<i32> {
     }
 }
 
+/// Última ventana de la partida vista en primer plano, para devolverle el foco al cerrar el panel.
+static LOL_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Enseña u oculta una ventana sin darle el foco, para no sacar a nadie de la partida.
+pub fn show_quietly(hwnd: isize, on: bool) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
+        let _ = ShowWindow(HWND(hwnd as *mut _), if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
+    }
+    #[cfg(not(windows))]
+    let _ = (hwnd, on);
+}
+
+/// Devuelve el foco a la partida. Solo funciona si lo tiene una ventana nuestra (el panel).
+pub fn focus_lol() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+        let hwnd = HWND(LOL_HWND.load(Ordering::Relaxed) as *mut _);
+        if !hwnd.0.is_null() && IsWindow(hwnd).as_bool() {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+/// Teclas cada 20 ms con la partida delante, para que el panel responda al instante; fuera, con calma.
+const KEYS_MS: u64 = 20;
+const IDLE_MS: u64 = 120;
+const FOCUS_EVERY: Duration = Duration::from_millis(100);
+/// Una ventana ya identificada no se vuelve a investigar hasta pasado este tiempo.
+const REIDENTIFY: Duration = Duration::from_secs(5);
+
+/// ¿Es la ventana de la partida? ¿Es una de las nuestras sobre el juego?
+#[cfg(windows)]
+fn identify(hwnd: windows::Win32::Foundation::HWND) -> (bool, bool) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextW, GetWindowThreadProcessId};
+
+    let mut proc_name = String::new();
+    let title = unsafe {
+        let mut buf = [0u16; 256];
+        let tlen = GetWindowTextW(hwnd, &mut buf);
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid > 0 {
+            if let Ok(ph) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut pbuf = [0u16; 512];
+                let mut plen = pbuf.len() as u32;
+                if QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, windows::core::PWSTR(pbuf.as_mut_ptr()), &mut plen).is_ok() {
+                    let full = String::from_utf16_lossy(&pbuf[..plen as usize]);
+                    if let Some(file) = full.rsplit('\\').next() {
+                        proc_name = file.trim_end_matches(".exe").to_string();
+                    }
+                }
+                let _ = CloseHandle(ph);
+            }
+        }
+        String::from_utf16_lossy(&buf[..tlen.max(0) as usize])
+    };
+    let is_lol = proc_name.eq_ignore_ascii_case("League of Legends") || title.starts_with("League of Legends (TM) Client");
+    let is_overlay = matches!(title.as_str(), "VeyraLoL · Panel" | "VeyraLoL · Marcador" | "VeyraLoL · HUD" | "VeyraLoL · Aumentos");
+    (is_lol, is_overlay)
+}
+
+/// `on_event` devuelve `false` si aún no puede atender el aviso: entonces se repite en la siguiente vuelta.
 #[cfg(windows)]
 pub fn spawn_win32_watcher<F>(
     hotkey_lock: Arc<Mutex<(bool, String)>>,
     stop_flag: Arc<AtomicBool>,
     on_event: F,
 ) where
-    F: Fn(Win32Event) + Send + 'static,
+    F: Fn(Win32Event) -> bool + Send + 'static,
 {
-    use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
-    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
 
     std::thread::spawn(move || {
         let mut was_down = false;
         let mut move_down = false;
         let mut last_focus: Option<bool> = None;
         let mut last_rect: Option<PhysRect> = None;
-        let mut tick: u32 = 0;
+        let mut last_check: Option<Instant> = None;
+        // Ventana en primer plano ya identificada: (ventana, cuándo, es LoL, es nuestra).
+        let mut known: Option<(isize, Instant, bool, bool)> = None;
 
         while !stop_flag.load(Ordering::Relaxed) {
             let (enabled, hk) = {
@@ -89,7 +159,7 @@ pub fn spawn_win32_watcher<F>(
             if !vks.is_empty() {
                 let all_down = vks.iter().all(|&vk| unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 });
                 if all_down && !was_down {
-                    on_event(Win32Event::Toggle);
+                    let _ = on_event(Win32Event::Toggle);
                 }
                 was_down = all_down;
             } else {
@@ -99,43 +169,27 @@ pub fn spawn_win32_watcher<F>(
             // Ctrl+Shift+M: mover el HUD sin salir de la partida.
             let move_now = enabled && [0x11, 0x10, 0x4d].iter().all(|&vk| unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 });
             if move_now && !move_down {
-                on_event(Win32Event::ToggleMove);
+                let _ = on_event(Win32Event::ToggleMove);
             }
             move_down = move_now;
 
-            if tick % 5 == 0 {
+            if last_check.map_or(true, |at| at.elapsed() >= FOCUS_EVERY) {
+                last_check = Some(Instant::now());
                 unsafe {
                     let hwnd: HWND = GetForegroundWindow();
                     if !hwnd.0.is_null() {
-                        let mut buf = [0u16; 256];
-                        let tlen = GetWindowTextW(hwnd, &mut buf);
-                        let title = String::from_utf16_lossy(&buf[..tlen.max(0) as usize]);
-
-                        let mut pid: u32 = 0;
-                        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                        let mut proc_name = String::new();
-                        if pid > 0 {
-                            if let Ok(ph) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                                let mut pbuf = [0u16; 512];
-                                let mut plen = pbuf.len() as u32;
-                                if QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, windows::core::PWSTR(pbuf.as_mut_ptr()), &mut plen).is_ok() {
-                                    let full = String::from_utf16_lossy(&pbuf[..plen as usize]);
-                                    if let Some(file) = full.rsplit('\\').next() {
-                                        proc_name = file.trim_end_matches(".exe").to_string();
-                                    }
-                                }
-                                let _ = CloseHandle(ph);
-                            }
-                        }
-
-                        let is_lol = proc_name.eq_ignore_ascii_case("League of Legends")
-                            || title.starts_with("League of Legends (TM) Client");
-                        let is_overlay = title == "VeyraLoL · Panel"
-                            || title == "VeyraLoL · Marcador"
-                            || title == "VeyraLoL · HUD"
-                            || title == "VeyraLoL · Aumentos";
+                        let id = hwnd.0 as isize;
+                        let cached = known.filter(|k| k.0 == id && k.1.elapsed() < REIDENTIFY);
+                        let (is_lol, is_overlay) = if let Some(k) = cached {
+                            (k.2, k.3)
+                        } else {
+                            let (is_lol, is_overlay) = identify(hwnd);
+                            known = Some((id, Instant::now(), is_lol, is_overlay));
+                            (is_lol, is_overlay)
+                        };
 
                         if is_lol {
+                            LOL_HWND.store(id, Ordering::Relaxed);
                             use windows::Win32::Foundation::POINT;
                             use windows::Win32::Graphics::Gdi::ClientToScreen;
                             use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
@@ -173,20 +227,19 @@ pub fn spawn_win32_watcher<F>(
                             if let Some(next_rect) = next_opt {
                                 if last_rect != Some(next_rect) {
                                     last_rect = Some(next_rect);
-                                    on_event(Win32Event::LolRect(next_rect));
+                                    let _ = on_event(Win32Event::LolRect(next_rect));
                                 }
                             }
                         }
 
-                        if !is_overlay && last_focus != Some(is_lol) {
+                        if !is_overlay && last_focus != Some(is_lol) && on_event(Win32Event::Focus(is_lol)) {
                             last_focus = Some(is_lol);
-                            on_event(Win32Event::Focus(is_lol));
                         }
                     }
                 }
             }
-            tick = tick.wrapping_add(1);
-            std::thread::sleep(Duration::from_millis(80));
+            // `last_focus` sigue siendo LoL mientras el foco lo tiene el panel.
+            std::thread::sleep(Duration::from_millis(if last_focus == Some(true) { KEYS_MS } else { IDLE_MS }));
         }
     });
 }
@@ -194,7 +247,7 @@ pub fn spawn_win32_watcher<F>(
 #[cfg(not(windows))]
 pub fn spawn_win32_watcher<F>(_: Arc<Mutex<(bool, String)>>, _: Arc<AtomicBool>, _: F)
 where
-    F: Fn(Win32Event) + Send + 'static,
+    F: Fn(Win32Event) -> bool + Send + 'static,
 {
 }
 

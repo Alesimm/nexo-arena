@@ -6,7 +6,7 @@ import {
   getClientCacheStats,
   PHASE_LABEL,
   setDemo,
-  useBridge,
+  useBridgeValue,
   type BackendCacheStats,
   type ClientCacheStats,
 } from '../bridge/client';
@@ -96,15 +96,16 @@ function Group({
 
 function General() {
   const { settings } = useApp();
-  const bridge = useBridge();
+  const available = useBridgeValue((b) => b !== null);
+  const lolOnline = useBridgeValue((b) => Boolean(b?.lcu.connected));
+  const lolName = useBridgeValue((b) => b?.lcu.me || PHASE_LABEL[b?.lcu.phase ?? ''] || 'Conectado');
   const desktop = useDesktop();
   const { data: champs, error: champsErr } = useChampions();
   const setMatch = (change: Partial<MatchDefaults>) => saveSettings({ match: { ...settings.match, ...change } });
 
-  const lolOnline = Boolean(bridge?.lcu.connected);
   const lolValue = lolOnline
-    ? bridge?.lcu.me || PHASE_LABEL[bridge?.lcu.phase ?? ''] || 'Conectado'
-    : bridge
+    ? lolName
+    : available
       ? 'En espera'
       : 'Solo escritorio';
 
@@ -265,7 +266,7 @@ function Overlay() {
   const { settings } = useApp();
   const auto = settings.autoImport ?? defaultAutoImport();
   const desktop = useDesktop();
-  const bridge = useBridge();
+  const demo = useBridgeValue((b) => Boolean(b?.demo));
   const o = settings.overlay;
   const set = (change: Partial<OverlaySettings>) => saveSettings({ overlay: { ...o, ...change, opacity: 1 } });
   const off = !desktop || !o.enabled;
@@ -441,7 +442,7 @@ function Overlay() {
           <Btn small disabled={!desktop} onClick={() => void previewAugmentOverlay(!desktop?.augments)}>
             {desktop?.augments ? 'Ocultar aumentos' : 'Aumentos'}
           </Btn>
-          {bridge?.demo && (
+          {demo && (
             <Btn small kind="ghost" onClick={() => setOverlayMode('hidden').then(() => setDemo(false))}>
               Terminar prueba
             </Btn>
@@ -539,7 +540,7 @@ function Appearance() {
 
 function SystemAndData() {
   const app = useApp();
-  const bridge = useBridge();
+  const lastError = useBridgeValue((b) => b?.diagnostics?.lastError ?? null);
   const desktop = useDesktop();
   const updates = desktop?.updates;
   const fileRef = useRef<HTMLInputElement>(null);
@@ -699,8 +700,8 @@ function SystemAndData() {
             <strong>{clientCache.total} entradas</strong>
           </div>
         </div>
-        {bridge?.diagnostics?.lastError && (
-          <div className="notice warn">{bridge.diagnostics.lastError}</div>
+        {lastError && (
+          <div className="notice warn">{lastError}</div>
         )}
         <div className="row gap-s wrap center-y">
           <Btn small onClick={refreshCacheStats}>

@@ -1,10 +1,14 @@
-import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react';
+import { Component, lazy, StrictMode, Suspense, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './App';
 import '@fontsource-variable/inter';
 import './styles.css';
 import { getState } from './store/store';
+import { hideSplash } from './splash';
 import { applyTheme } from './theme';
+
+const isOverlay = location.hash.startsWith('#/overlay');
+// Cada ventana carga solo su parte: las del overlay no traen la app entera.
+const Root = isOverlay ? lazy(() => import('./OverlayApp').then((m) => ({ default: m.OverlayApp }))) : lazy(() => import('./App').then((m) => ({ default: m.App })));
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
@@ -12,6 +16,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
     return { error };
   }
   componentDidCatch(error: Error, info: ErrorInfo) {
+    hideSplash();
     console.error('VeyraLoL UI error:', error, info.componentStack);
   }
   render() {
@@ -35,12 +40,14 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
 
 // Antes del primer pintado, para que no parpadee con el color por defecto.
 applyTheme(getState().settings);
-if (location.hash.startsWith('#/overlay')) document.documentElement.classList.add('is-overlay');
+if (isOverlay) document.documentElement.classList.add('is-overlay');
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AppErrorBoundary>
-      <App />
+      <Suspense fallback={null}>
+        <Root />
+      </Suspense>
     </AppErrorBoundary>
   </StrictMode>,
 );

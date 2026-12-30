@@ -1,7 +1,9 @@
 import type { RecentGame } from '../core/playerTags';
 import { useSyncExternalStore } from 'react';
 import type { CounterMap } from '../core/picks';
-import { apiFetch } from './api';
+import { isAwake, onAwakeChange } from '../core/awake';
+import { apiFetch, isTauri } from './api';
+import { onHost } from './events';
 import type { GameSide, Player } from '../core/types';
 import { champFromLive, type ChampData } from '../data/ddragon';
 
@@ -142,12 +144,35 @@ export interface BridgeState {
   diagnostics?: BridgeDiagnostics;
 }
 
-// Un único sondeo compartido por toda la app, activo solo mientras alguien lo usa.
+// Un único estado compartido por toda la app. En escritorio lo envía Rust solo cuando cambia;
+// en el navegador se sondea mientras alguien lo usa.
 let snapshot: BridgeState | null = null;
 let timer: number | undefined;
+let stale = false;
 const subs = new Set<() => void>();
 
+/** Lo que debe reaccionar aunque la ventana esté tapada: importar la build, cambiar de fase o registrar el resultado. */
+export function bridgeKey(s: BridgeState | null): string {
+  if (!s) return '';
+  const { timeLeftSec: _clock, ...select } = s.champSelect ?? { timeLeftSec: 0 };
+  return JSON.stringify([s.lcu, Boolean(s.live), s.live?.players.length ?? 0, s.champSelect ? select : null, s.result?.gameId ?? null, s.result?.at ?? null, s.demo, s.lobby?.players.length ?? 0]);
+}
+
+function publish(next: BridgeState | null) {
+  const notify = isAwake() || bridgeKey(next) !== bridgeKey(snapshot);
+  snapshot = next;
+  if (notify) {
+    stale = false;
+    subs.forEach((s) => s());
+  } else {
+    stale = true;
+  }
+}
+
+let pushes = 0;
+
 async function poll() {
+  const before = pushes;
   let next: BridgeState | null = null;
   try {
     const res = await apiFetch('/bridge/state', { cache: 'no-store' });
@@ -155,10 +180,8 @@ async function poll() {
   } catch {
     next = null;
   }
-  if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
-    snapshot = next;
-    subs.forEach((s) => s());
-  }
+  // Si mientras tanto llegó un aviso, ese es más reciente.
+  if (before === pushes && JSON.stringify(next) !== JSON.stringify(snapshot)) publish(next);
 }
 
 // Ritmo del sondeo: cada segundo en partida, más espaciado en reposo o con la ventana oculta.
@@ -171,12 +194,32 @@ async function loop(mine: number) {
   timer = window.setTimeout(() => loop(mine), active ? 1000 : document.hidden ? 3000 : 2000);
 }
 
+let pushed = false;
+
+/** Conecta con los avisos de la app de escritorio una sola vez por ventana. */
+function startPush() {
+  if (pushed) return;
+  pushed = true;
+  onHost<BridgeState>('bridge', (next) => {
+    pushes++;
+    publish(next);
+  });
+  onAwakeChange(() => {
+    if (!isAwake()) return;
+    // Al volver se enseña al momento lo último recibido y se pide lo que falte.
+    if (stale) publish(snapshot);
+    void poll();
+  });
+  void poll();
+}
+
 function subscribe(cb: () => void) {
   subs.add(cb);
-  if (subs.size === 1) void loop(++generation);
+  if (isTauri()) startPush();
+  else if (subs.size === 1) void loop(++generation);
   return () => {
     subs.delete(cb);
-    if (!subs.size) {
+    if (!subs.size && !isTauri()) {
       generation++;
       window.clearTimeout(timer);
     }
@@ -186,6 +229,11 @@ function subscribe(cb: () => void) {
 /** Estado del puente con el cliente de LoL. `null` = el puente no está disponible. */
 export function useBridge(): BridgeState | null {
   return useSyncExternalStore(subscribe, () => snapshot);
+}
+
+/** Un solo dato del puente (texto, número o booleano): quien lo usa solo repinta cuando cambia ese dato. */
+export function useBridgeValue<T extends string | number | boolean | null | undefined>(select: (s: BridgeState | null) => T): T {
+  return useSyncExternalStore(subscribe, () => select(snapshot));
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, '');

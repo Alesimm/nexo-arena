@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from 'react';
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ');
 
@@ -6,6 +6,9 @@ export const cx = (...parts: (string | false | null | undefined)[]) => parts.fil
 export const plural = (n: number, one: string, many = one + 's') => n + ' ' + (n === 1 ? one : many);
 
 export const pct = (n: number) => `${Math.round(n * 100)} %`;
+
+/** «Control+Shift+Space» → «Ctrl + Shift + Espacio». */
+export const hotkeyLabel = (accelerator: string) => accelerator.replace('Control', 'Ctrl').replace(/\+/g, ' + ').replace('Space', 'Espacio');
 
 export function tierBadge(tier?: number | null): { label: string; cls: string } {
   if (tier == null) return { label: '—', cls: 'c' };
@@ -58,17 +61,30 @@ export function Panel({ title, actions, children, className }: { title?: ReactNo
 }
 
 export function Modal({ title, onClose, children, footer, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+  const [closing, setClosing] = useState(false);
+  const done = useRef(onClose);
+  done.current = onClose;
+  const close = () => (document.documentElement.dataset.motion === 'off' ? done.current() : setClosing(true));
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, []);
+  // Se despide con una animación corta y entonces avisa a quien la abrió.
+  useEffect(() => {
+    if (!closing) return;
+    const id = window.setTimeout(() => {
+      setClosing(false);
+      done.current();
+    }, 120);
+    return () => window.clearTimeout(id);
+  }, [closing]);
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className={cx('overlay', closing && 'closing')} onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div className={cx('modal', wide && 'wide')} role="dialog" aria-modal="true">
         <header className="modal-head">
           <h2>{title}</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Cerrar">
+          <button type="button" className="icon-btn" onClick={close} aria-label="Cerrar">
             ✕
           </button>
         </header>
