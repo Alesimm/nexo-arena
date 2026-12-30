@@ -767,6 +767,17 @@ export async function fetchLcuMatchDetail(gameId: string): Promise<LcuMatchDetai
   return body;
 }
 
+/** Riot ID de los amigos del cliente de LoL. Solo con él abierto. */
+export async function fetchLcuFriends(): Promise<string[] | null> {
+  try {
+    const res = await apiFetch('/bridge/lcu/friends', { cache: 'no-store' });
+    const body = res.ok ? ((await res.json()) as { friends?: string[] }) : null;
+    return Array.isArray(body?.friends) ? body.friends : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface TrackerMatchItem extends LcuMatchItem {
   createdAt: string;
   gameType: string;

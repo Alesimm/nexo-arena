@@ -459,7 +459,7 @@ function Overlay() {
 
 function Appearance() {
   const { settings } = useApp();
-  const safeScale = Math.max(0.8, Math.min(1.25, settings.uiScale ?? 0.96));
+  const safeScale = Math.max(0.8, Math.min(1.25, settings.uiScale ?? 1));
 
   return (
     <>
@@ -496,8 +496,8 @@ function Appearance() {
             <Btn
               small
               kind="ghost"
-              disabled={Math.abs(safeScale - 0.96) < 0.01}
-              onClick={() => saveSettings({ uiScale: 0.96 })}
+              disabled={Math.abs(safeScale - 1) < 0.01}
+              onClick={() => saveSettings({ uiScale: 1 })}
             >
               Restablecer
             </Btn>

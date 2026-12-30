@@ -8,6 +8,7 @@ mod diagnostics;
 mod hud_detect;
 mod overlay;
 mod parsers;
+mod tray;
 mod updater;
 mod win32;
 
@@ -21,9 +22,6 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use updater::{check_for_updates, download_update_asset, install_downloaded_update, UpdateState};
 use win32::{acquire_single_instance, capture_and_ocr, capture_pixels, spawn_win32_watcher, PhysRect, Win32Event};
@@ -187,7 +185,14 @@ fn push_changed(app: &AppHandle, event: &str, last: &Mutex<String>, read: impl F
 /// Avisa a las ventanas de lo que ha cambiado en la app de escritorio, para que no tengan que preguntar.
 pub fn push_desktop(app: &AppHandle) {
     static LAST: Mutex<String> = Mutex::new(String::new());
-    push_changed(app, "desktop", &LAST, || desktop_state_json(&app.state::<AppCtx>()));
+    let ctx = app.state::<AppCtx>();
+    push_changed(app, "desktop", &LAST, || desktop_state_json(&ctx));
+    let overlay_on = ctx.overlay.lock().unwrap().config.enabled;
+    let new_version = {
+        let up = ctx.updates.lock().unwrap();
+        up.latest_version.clone().filter(|_| matches!(up.status.as_str(), "available" | "ready"))
+    };
+    tray::show_desktop(app, overlay_on, ctx.autostart.load(Ordering::Relaxed), new_version);
 }
 
 /// Lo mismo con el estado de la partida. La hora de la última lectura cambia siempre y no le importa a nadie.
@@ -199,6 +204,7 @@ fn push_bridge(app: &AppHandle) {
             d.remove("lcuLastOkAt");
             d.remove("liveLastOkAt");
         }
+        tray::show_bridge(app, &snap);
         snap
     });
 }
@@ -267,6 +273,23 @@ pub fn refresh_main(app: &AppHandle) {
                 MAIN_OFF.store(true, Ordering::Relaxed);
             }
         });
+    });
+}
+
+/// Cierra la app del todo, también la de segundo plano.
+pub fn quit(app: &AppHandle) {
+    app.state::<AppCtx>().stop_flag.store(true, Ordering::Relaxed);
+    app.exit(0);
+}
+
+/// Cambia el inicio con Windows. El registro tarda: se hace fuera del hilo principal.
+pub fn toggle_autostart(app: &AppHandle) {
+    let ah = app.clone();
+    std::thread::spawn(move || {
+        let ctx = ah.state::<AppCtx>();
+        let _ = set_autostart(!ctx.autostart.load(Ordering::Relaxed));
+        ctx.autostart.store(query_autostart(), Ordering::Relaxed);
+        push_desktop(&ah);
     });
 }
 
@@ -441,8 +464,7 @@ async fn api_request(
     }
 
     if pathname == "/desktop/quit" {
-        ctx.stop_flag.store(true, Ordering::Relaxed);
-        app.exit(0);
+        quit(&app);
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
@@ -459,6 +481,7 @@ async fn api_request(
         } else {
             ctx.autostart.store(query_autostart(), Ordering::Relaxed);
         }
+        push_desktop(&app);
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
@@ -796,34 +819,13 @@ fn main() {
                 push_desktop(&ah_auto);
             });
 
-            // Bandeja del sistema nativa con icono transparente V (no fatal si falla en algún entorno)
-            let _ = (|| -> tauri::Result<()> {
-                let tray_img = Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
-                let open_i = MenuItem::with_id(&ah, "open", "Abrir VeyraLoL", true, None::<&str>)?;
-                let live_i = MenuItem::with_id(&ah, "live", "Ir a En vivo / Selección", true, None::<&str>)?;
-                let quit_i = MenuItem::with_id(&ah, "quit", "Salir de VeyraLoL", true, None::<&str>)?;
-                let menu = Menu::with_items(&ah, &[&open_i, &live_i, &quit_i])?;
-                let _ = TrayIconBuilder::with_id("main-tray")
-                    .icon(tray_img)
-                    .tooltip("VeyraLoL — En segundo plano")
-                    .menu(&menu)
-                    .on_menu_event(|app, ev| match ev.id().as_ref() {
-                        "open" => sync_main_window_geometry(app, None),
-                        "live" => sync_main_window_geometry(app, Some("vivo".to_string())),
-                        "quit" => {
-                            app.state::<AppCtx>().stop_flag.store(true, Ordering::Relaxed);
-                            app.exit(0);
-                        }
-                        _ => {}
-                    })
-                    .on_tray_icon_event(|tray, ev| {
-                        if let TrayIconEvent::Click { button: MouseButton::Left, .. } = ev {
-                            sync_main_window_geometry(tray.app_handle(), None);
-                        }
-                    })
-                    .build(&ah)?;
-                Ok(())
-            })();
+            // No es fatal si falla en algún entorno: queda anotado en el diagnóstico.
+            if let Err(e) = tray::init(&ah) {
+                diagnostics::record("bandeja", &e.to_string());
+            }
+            // Abrir la app cuando ya está en segundo plano: el segundo proceso solo avisa a este.
+            let ah_open = ah.clone();
+            win32::on_open_request(move || sync_main_window_geometry(&ah_open, None));
 
             let ctx = ah.state::<AppCtx>();
             let ah_tick = ah.clone();

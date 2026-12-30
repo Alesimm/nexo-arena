@@ -49,3 +49,6 @@ export function ladderPoints(q: RankLike): number {
   const tier = LADDER.indexOf(q.tier);
   return tier < 0 ? q.lp : tier * 400 + (DIVISION[q.rank] ?? 0) * 100 + q.lp;
 }
+
+/** Rango sin los puntos: «Oro II», «Maestro». */
+export const shortRank = (q: RankLike): string => `${TIER_ES[q.tier] ?? q.tier}${APEX.has(q.tier) ? '' : ` ${q.rank}`}`;

@@ -10,7 +10,6 @@ export const ACCENT_COLORS: Record<Accent, { label: string; base: string; hover:
   rose: { label: 'Rosa', base: '#d93d76', hover: '#ee5a8f', text: '#ff9dbd' },
 };
 
-/** Aplica al documento el acento, densidad, tamaño de fuente, escala y animaciones. */
 /** Tinta que mejor se lee sobre un color de fondo (contraste WCAG). */
 function inkOn(hex: string): string {
   const [r, g, b] = [1, 3, 5].map((i) => {
@@ -21,10 +20,11 @@ function inkOn(hex: string): string {
   return 1.05 / (lum + 0.05) > (lum + 0.05) / 0.056 ? '#ffffff' : '#140c04';
 }
 
+/** Aplica al documento el acento, densidad, tamaño de fuente, escala y animaciones. */
 export function applyTheme(settings: Pick<Settings, 'accent' | 'density' | 'fontSize' | 'uiScale' | 'motion'>): void {
   const root = document.documentElement;
   const c = ACCENT_COLORS[settings.accent] ?? ACCENT_COLORS.amber;
-  const safeScale = Math.max(0.8, Math.min(1.25, Number(settings.uiScale) || 0.96));
+  const safeScale = Math.max(0.8, Math.min(1.25, Number(settings.uiScale) || 1));
   root.style.setProperty('--accent', c.base);
   root.style.setProperty('--on-accent', inkOn(c.base));
   root.style.setProperty('--accent-hover', c.hover);

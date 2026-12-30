@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { forgetHistory, HISTORY_EVENT, loadHistory, recordProfile, type AccountHistory } from '../core/history';
 import { clearDetails, hasDetail } from '../core/matchArchive';
 import { clearLastProfile, loadLastProfile, mergePublicProfile, profileFromPublic, saveLastProfile, type SavedLcuProfile } from '../core/profileCache';
-import { fetchLcuMe, fetchTrackerSummoner, useBridgeValue, type LcuMatchItem } from './client';
+import { clearFriends, saveFriends } from '../core/recent';
+import { fetchLcuFriends, fetchLcuMe, fetchTrackerSummoner, useBridgeValue, type LcuMatchItem } from './client';
 import { loadMatchDetail } from './matchDetail';
 
 const REFRESH_MS = 5 * 60_000;
@@ -56,7 +57,10 @@ export function useMyProfile(region: string) {
         recordProfile(next);
         const known = saved?.riotId === next.riotId ? saved.matches : [];
         setProfile(saveLastProfile(next.matches.length ? next : { ...next, matches: known }));
-        if (online) void archiveRecent(next.matches, next.riotId, region);
+        if (online) {
+          void fetchLcuFriends().then((names) => names && saveFriends(next.riotId, names));
+          void archiveRecent(next.matches, next.riotId, region);
+        }
       } catch (e) {
         if (mine === request.current) setError((e as Error).message);
       } finally {
@@ -92,6 +96,7 @@ export function useMyProfile(region: string) {
     const old = loadLastProfile();
     if (old) forgetHistory(old.riotId);
     clearDetails();
+    clearFriends();
     clearLastProfile();
     setProfile(null);
     setLoading(false);

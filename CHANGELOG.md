@@ -1,5 +1,33 @@
 # Historial de cambios
 
+## 1.14.0 — 30/12/2026
+
+**Diseño**
+- Las secciones pasan a una barra superior de dos filas: arriba, la búsqueda, el estado de LoL, el overlay y los ajustes; abajo, tu cuenta, las secciones y el cambio entre Companion y Arena. El contenido gana todo el ancho del menú lateral.
+- Botones de atrás y adelante, como en un navegador.
+- Letra y botones más grandes, y la ventana se abre más ancha (1651 × 936 en 1080p).
+
+**Mi perfil**
+- Nueva estructura: a la izquierda, tus rangos, el rendimiento por campeón y con quién has jugado últimamente; en el centro, el historial por días.
+- «Jugaste recientemente con» muestra a quienes repiten equipo contigo, con el resultado juntos, y señala a tus amigos del cliente. La lista de amigos se queda en tu equipo.
+- Cada día resume victorias, KDA y puntos de liga, con los campeones que jugaste.
+- Las partidas son tarjetas con KDA, daño y súbditos por minuto, objetos, tu puesto y los diez jugadores.
+- Puntos de liga de cada clasificatoria, cuando se pueden saber con certeza, y una pestaña propia con su evolución.
+
+**Partidas**
+- Al abrir una partida se ve a pantalla completa: tu actuación con la ilustración del campeón y, debajo, las pestañas Resumen y Estadísticas.
+- Tablas por equipo con puesto (MVP y ACE), rango actual, objetos, KDA, súbditos y daño.
+- Se pasa de una partida a otra con las flechas del teclado y se cierra con Esc o Atrás. Funciona igual en Inicio, Mi perfil y Tracker.
+
+**Segundo plano**
+- Icono nuevo en la bandeja, dibujado al tamaño exacto de tu pantalla. El clic izquierdo abre la app y el derecho, el menú.
+- Menú oscuro con iconos: estado de LoL, accesos a En vivo, Builds y Mi perfil, overlay e inicio con Windows, actualizaciones, ajustes y salir.
+
+**Corregido**
+- Al abrir VeyraLoL estando ya en segundo plano, la ventana podía quedarse en blanco y no volver a cerrarse. Ahora la segunda copia avisa a la que está abierta y es ella la que se enseña.
+- El HUD, el panel y las demás ventanas del overlay ya no aparecen en Alt+Tab.
+- Si la app se había abierto como administrador, abrirla otra vez iniciaba una segunda copia.
+
 ## 1.13.0 — 30/12/2026
 
 **Diseño**

@@ -1,4 +1,4 @@
-use crate::win32::{focus_lol, show_quietly, PhysRect};
+use crate::win32::{focus_lol, overlay_owner, show_quietly, PhysRect};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -311,6 +311,7 @@ fn ensure_overlay_window(
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
+        // Con dueño, Windows no la enseña en Alt+Tab ni en la barra de tareas.
         .skip_taskbar(true)
         .shadow(false)
         .visible(false)
@@ -319,7 +320,15 @@ fn ensure_overlay_window(
     if label == "panel" {
         b = b.min_inner_size(560.0, 400.0);
     }
-    b.build().ok()
+    #[cfg(windows)]
+    if let (Some(owner), Some(Ok(mut hwnd))) = (overlay_owner(), app.get_webview_window("main").map(|m| m.hwnd())) {
+        // Mismo tipo que usa Tauri para sus ventanas, con el identificador de la dueña.
+        hwnd.0 = owner as *mut _;
+        b = b.owner_raw(hwnd);
+    }
+    let win = b.build().ok()?;
+    set_crisp_icons(&win);
+    Some(win)
 }
 
 pub const OVERLAY_LABELS: [&str; 4] = ["hud", "panel", "compact", "augments"];
@@ -662,6 +671,7 @@ pub fn sync_main_window_geometry(app: &AppHandle, route: Option<String>) {
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
+            crate::refresh_main(&ah);
             if let Some(r) = route {
                 route_window(&w, &format!("#/{r}"));
             }
@@ -669,11 +679,11 @@ pub fn sync_main_window_geometry(app: &AppHandle, route: Option<String>) {
     });
 }
 
-/// Tamaño con el que se abre la app: el menú completo, el historial y la columna lateral caben sin
+/// Tamaño con el que se abre la app: la barra de secciones, el historial y la columna lateral caben sin
 /// apretarse, y siempre queda margen alrededor. En pantallas pequeñas ocupa casi todo el escritorio.
 fn main_window_size(work_w: f64, work_h: f64) -> (f64, f64) {
-    let w = (work_w * 0.8).clamp(1240.0, 1600.0).min(work_w - 32.0).max(960.0);
-    let h = (work_h * 0.9).clamp(760.0, 1020.0).min(work_h - 32.0).max(620.0);
+    let w = (work_w * 0.86).clamp(1240.0, 1720.0).min(work_w - 32.0).max(960.0);
+    let h = (work_h * 0.9).clamp(760.0, 1080.0).min(work_h - 32.0).max(620.0);
     (w.round(), h.round())
 }
 
@@ -688,7 +698,7 @@ pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
         _ => (1280.0, 800.0),
     };
     let bg = tauri::window::Color(9, 10, 12, 255);
-    let mut b = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let b = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("VeyraLoL")
         .inner_size(init_w, init_h)
         .min_inner_size(960.0, 620.0)
@@ -696,25 +706,19 @@ pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
         .background_color(bg)
         .center()
         .visible(!start_minimized);
+    let win = b.build().ok()?;
+    set_crisp_icons(&win);
+    Some(win)
+}
 
-    // Usa el icono embebido oficial (`icon.ico` -> crisp 16/32/48/64/256) o fallback `64x64.png`.
-    let icon_opt = app
-        .default_window_icon()
-        .cloned()
-        .or_else(|| tauri::image::Image::from_bytes(include_bytes!("../icons/64x64.png")).ok());
-    if let Some(icon_img) = icon_opt {
-        b = b.icon(icon_img).unwrap_or_else(|_| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("VeyraLoL")
-                .inner_size(init_w, init_h)
-                .min_inner_size(960.0, 620.0)
-                .decorations(false)
-                .background_color(bg)
-                .center()
-                .visible(!start_minimized)
-        });
+/// Cada sitio donde Windows enseña el icono (título, barra, Alt+Tab) recibe el dibujo hecho a su tamaño.
+fn set_crisp_icons(w: &WebviewWindow) {
+    #[cfg(windows)]
+    if let Ok(h) = w.hwnd() {
+        crate::win32::set_window_icons(h.0 as isize);
     }
-    b.build().ok()
+    #[cfg(not(windows))]
+    let _ = w;
 }
 
 pub fn phys_pos_to_logical(app: &AppHandle, pos: PhysicalPosition<i32>) -> (i32, i32) {
@@ -735,9 +739,9 @@ mod tests {
 
     #[test]
     fn main_window_fits_common_screens() {
-        assert_eq!(main_window_size(1920.0, 1040.0), (1536.0, 936.0), "1080p");
-        assert_eq!(main_window_size(2560.0, 1400.0), (1600.0, 1020.0), "1440p");
-        assert_eq!(main_window_size(1536.0, 824.0), (1240.0, 760.0), "1080p al 125 %");
+        assert_eq!(main_window_size(1920.0, 1040.0), (1651.0, 936.0), "1080p");
+        assert_eq!(main_window_size(2560.0, 1400.0), (1720.0, 1080.0), "1440p");
+        assert_eq!(main_window_size(1536.0, 824.0), (1321.0, 760.0), "1080p al 125 %");
         assert_eq!(main_window_size(1366.0, 728.0), (1240.0, 696.0), "portátil pequeño");
         assert_eq!(main_window_size(900.0, 500.0), (960.0, 620.0), "nunca por debajo del mínimo");
     }

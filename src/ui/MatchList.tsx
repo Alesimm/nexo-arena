@@ -1,11 +1,14 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { LcuMatchDetail, LcuMatchItem } from '../bridge/client';
+import { useDetails } from '../bridge/matchDetail';
 import { fmtAgo, fmtDur, groupByDay, queueName } from '../core/matchFormat';
+import { placeLabel, placePlayers } from '../core/matchScore';
 import { isRealGame } from '../core/progress';
+import { signed } from '../core/recent';
 import { img, type ChampData } from '../data/ddragon';
 import { SPELL_BY_KEY } from '../data/meta';
-import { cx } from './kit';
-import { ItemRow, MatchDetail } from './MatchDetail';
+import { cx, pct } from './kit';
+import { ItemCells, MatchView } from './MatchView';
 
 /** Lo más destacado de una partida en una palabra, si hubo algo. */
 export function highlight(m: LcuMatchItem): string | null {
@@ -20,12 +23,17 @@ export function highlight(m: LcuMatchItem): string | null {
   return null;
 }
 
-/** Historial de partidas en filas alineadas. Al pulsar una se abre su detalle debajo. */
+/** La partida abierta vive en el historial de navegación: «Atrás» la cierra y, al volver a la página, reaparece. */
+const openInHistory = (): string | null => (window.history.state as { match?: string } | null)?.match ?? null;
+
+/** Historial de partidas en tarjetas. Al pulsar una se abre su vista completa. */
 export function MatchList<T extends LcuMatchItem>({
   matches,
   champs,
   load,
+  region,
   byDay,
+  lp,
   focusLabel,
   onSelectPlayer,
   extra,
@@ -33,87 +41,181 @@ export function MatchList<T extends LcuMatchItem>({
   matches: T[];
   champs: ChampData | null;
   load: (match: LcuMatchItem) => Promise<LcuMatchDetail>;
+  region: string;
   byDay?: boolean;
+  /** PL ganados o perdidos en cada partida, cuando se saben. */
+  lp?: Map<string, number>;
   focusLabel?: string;
   onSelectPlayer?: (riotId: string) => void;
   /** Dato propio de quien usa la lista; si no, se enseña lo más destacado. */
   extra?: (match: T) => ReactNode;
 }) {
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(openInHistory);
+  const details = useDetails(matches, load);
   const version = champs?.version ?? null;
+  const at = open ? matches.findIndex((m) => m.id === open) : -1;
 
-  const row = (m: T) => {
+  useEffect(() => {
+    const sync = () => setOpen(openInHistory());
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, []);
+  const show = (id: string) => {
+    window.history.pushState({ match: id }, '');
+    setOpen(id);
+  };
+  const move = (step: number) => {
+    const next = matches[at + step];
+    if (!next) return;
+    window.history.replaceState({ match: next.id }, '');
+    setOpen(next.id);
+  };
+
+  const card = (m: T) => {
     const c = champs?.byKey[m.championKey] ?? champs?.byId[m.championKey];
     const mins = Math.max(1, m.durationSec / 60);
     const real = isRealGame(m);
     const spells = (m.spells ?? []).map((id) => SPELL_BY_KEY[id]).filter(Boolean);
-    const isOpen = open === m.id;
-    const level = (m as { level?: number }).level;
-    const note = extra ? extra(m) : highlight(m);
+    const detail = details[m.id];
+    const me = detail?.players.find((p) => p.isMe);
+    const level = me?.level ?? (m as { level?: number }).level;
+    const place = me && real ? placePlayers(detail).get(me.participantId) : undefined;
+    const note = extra?.(m) ?? highlight(m);
+    const change = lp?.get(m.id);
     return (
-      <li key={m.id} className={cx('ml-item', !real ? 'void' : m.win ? 'win' : 'loss', isOpen && 'open')}>
-        <button type="button" className="ml-row" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : m.id)}>
-          <span className="lvl-pic">
-            {c && version ? <img src={img.square(version, c.id)} width={48} height={48} alt="" loading="lazy" /> : <i />}
-            {level != null && <b>{level}</b>}
+      <li key={m.id}>
+        <button type="button" className={cx('mc', !real ? 'void' : m.win ? 'win' : 'loss')} onClick={() => show(m.id)} aria-label={`${c?.name ?? 'Partida'}, ${!real ? 'rehecha' : m.win ? 'victoria' : 'derrota'}, ver la partida`}>
+          <span className="mc-pic">
+            <span className="lvl-pic">
+              {c && version ? <img src={img.square(version, c.id)} width={60} height={60} alt="" loading="lazy" /> : <i />}
+              {level != null && <b>{level}</b>}
+            </span>
+            <span className="spell-col">
+              {version && spells.slice(0, 2).map((s) => <img key={s.id} src={img.spell(version, s.id)} width={29} height={29} alt={s.name} title={s.name} loading="lazy" />)}
+            </span>
           </span>
-          <span className="spell-col">
-            {version && spells.slice(0, 2).map((s) => <img key={s.id} src={img.spell(version, s.id)} width={23} height={23} alt={s.name} title={s.name} loading="lazy" />)}
-          </span>
-          <span className="ml-main">
-            <strong>{c?.name ?? 'Campeón'}</strong>
+          <span className="mc-main">
+            <strong>
+              {c?.name ?? 'Campeón'}
+              {note && <em>{note}</em>}
+            </strong>
             <small>
-              <em>{!real ? 'Rehecha' : m.win ? 'Victoria' : 'Derrota'}</em> · {queueName(m)}
+              <b>{!real ? 'Rehecha' : m.win ? 'Victoria' : 'Derrota'}</b>
+              {change != null && <b> {signed(change)} PL</b>} · {queueName(m)}
+            </small>
+            <small>
+              {fmtDur(m.durationSec)} · {byDay ? new Date(m.at).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' }) : fmtAgo(m.at)}
             </small>
           </span>
-          <span className="ml-num">
-            <strong>
+          <span className="mc-num">
+            <strong>{((m.k + m.a) / Math.max(1, m.d)).toFixed(1)}</strong>
+            <small>KDA</small>
+            <small>
               {m.k} / {m.d} / {m.a}
-            </strong>
-            <small>{((m.k + m.a) / Math.max(1, m.d)).toFixed(1)} KDA</small>
+            </small>
           </span>
-          <span className="ml-num ml-cs">
-            <strong>{m.cs}</strong>
-            <small>{(m.cs / mins).toFixed(1)} CS/min</small>
+          <span className="mc-num mc-dmg">
+            <strong>{Math.round(m.damage / mins).toLocaleString('es')}</strong>
+            <small>Daño/min</small>
+            <small>{m.damage.toLocaleString('es')}</small>
           </span>
-          <span className="ml-num ml-dmg">
-            <strong>{m.damage.toLocaleString('es')}</strong>
-            <small>{Math.round(m.damage / mins)} daño/min</small>
+          <span className="mc-num mc-cs">
+            <strong>{(m.cs / mins).toFixed(1)}</strong>
+            <small>CS/min</small>
+            <small>{m.cs} CS</small>
           </span>
-          <ItemRow items={m.items} version={version} />
-          <span className="ml-note">{note}</span>
-          <span className="ml-num ml-when">
-            <strong>{fmtDur(m.durationSec)}</strong>
-            <small>{byDay ? new Date(m.at).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' }) : fmtAgo(m.at)}</small>
+          <span className="mc-items">
+            <ItemCells items={m.items} trinket={me?.trinket || undefined} version={version} />
           </span>
-          <svg className="ml-chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M6 9l6 6 6-6" />
-          </svg>
+          <span className="mc-place">{place && <b className={cx('place', place.badge?.toLowerCase())}>{placeLabel(place)}</b>}</span>
+          <span className="mc-players">
+            {detail &&
+              [100, 200].map((team) => (
+                <span key={team}>
+                  {detail.players
+                    .filter((p) => p.teamId === team)
+                    .slice(0, 5)
+                    .map((p) => {
+                      const pc = champs?.byKey[p.championKey];
+                      return (
+                        <span key={p.participantId} className={cx(p.isMe && 'me')}>
+                          {pc && version ? <img src={img.square(version, pc.id)} width={16} height={16} alt="" loading="lazy" /> : <i />}
+                          <span>{p.riotId.split('#')[0]}</span>
+                        </span>
+                      );
+                    })}
+                </span>
+              ))}
+          </span>
         </button>
-        {isOpen && <MatchDetail match={m} champs={champs} load={load} focusLabel={focusLabel} onSelectPlayer={onSelectPlayer} />}
       </li>
     );
   };
 
-  if (!byDay) return <ul className="ml">{matches.map(row)}</ul>;
   return (
-    <div className="ml-days">
-      {groupByDay(matches).map((g) => {
-        const real = g.items.filter(isRealGame);
-        const wins = real.filter((m) => m.win).length;
-        return (
-          <section key={g.label}>
-            <h3>
-              {g.label}
-              <small>
-                {wins}V {real.length - wins}D
-              </small>
-            </h3>
-            <ul className="ml">{g.items.map(row)}</ul>
-          </section>
-        );
-      })}
-    </div>
+    <>
+      {byDay ? (
+        <div className="ml-days">
+          {groupByDay(matches).map((g) => (
+            <section key={g.label}>
+              <DayHead label={g.label} items={g.items} champs={champs} lp={lp} />
+              <ul className="ml">{g.items.map(card)}</ul>
+            </section>
+          ))}
+        </div>
+      ) : (
+        <ul className="ml">{matches.map(card)}</ul>
+      )}
+      {at >= 0 && (
+        <MatchView
+          match={matches[at]}
+          champs={champs}
+          load={load}
+          region={region}
+          lp={lp?.get(matches[at].id)}
+          focusLabel={focusLabel}
+          onClose={() => window.history.back()}
+          onPrev={at > 0 ? () => move(-1) : undefined}
+          onNext={at < matches.length - 1 ? () => move(1) : undefined}
+          onSelectPlayer={
+            onSelectPlayer &&
+            ((id) => {
+              setOpen(null);
+              onSelectPlayer(id);
+            })
+          }
+        />
+      )}
+    </>
+  );
+}
+
+/** Cabecera de un día: resultado, KDA y PL, con los campeones jugados a la derecha. */
+function DayHead({ label, items, champs, lp }: { label: string; items: LcuMatchItem[]; champs: ChampData | null; lp?: Map<string, number> }) {
+  const real = useMemo(() => items.filter(isRealGame), [items]);
+  const wins = real.filter((m) => m.win).length;
+  const sum = (pick: (m: LcuMatchItem) => number) => real.reduce((s, m) => s + pick(m), 0);
+  // El total del día solo se da si se sabe el de cada clasificatoria: a medias engañaría.
+  const solo = real.filter((m) => m.queueId === 420);
+  const total = solo.length && solo.every((m) => lp?.has(m.id)) ? solo.reduce((s, m) => s + lp!.get(m.id)!, 0) : null;
+  return (
+    <h3 className="day-head">
+      <strong>{label}</strong>
+      {real.length > 0 && (
+        <span>
+          {wins}V {real.length - wins}D <em className={wins * 2 >= real.length ? 'up' : 'down'}>{pct(wins / real.length)}</em>
+          <i>{((sum((m) => m.k) + sum((m) => m.a)) / Math.max(1, sum((m) => m.d))).toFixed(1)} KDA</i>
+          {total != null && total !== 0 && <i className={total > 0 ? 'up' : 'down'}>{signed(total)} PL</i>}
+        </span>
+      )}
+      <span className="day-champs" aria-hidden="true">
+        {champs &&
+          items.slice(0, 10).map((m) => {
+            const c = champs.byKey[m.championKey] ?? champs.byId[m.championKey];
+            return c && <img key={m.id} className={!isRealGame(m) ? undefined : m.win ? 'win' : 'loss'} src={img.square(champs.version, c.id)} width={24} height={24} alt="" loading="lazy" />;
+          })}
+      </span>
+    </h3>
   );
 }
 

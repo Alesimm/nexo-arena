@@ -11,40 +11,129 @@ pub struct PhysRect {
     pub height: i32,
 }
 
+/// Nombre propio de la app dentro de la sesión. En desarrollo, `VEYRALOL_DEV=nombre` abre una copia aparte
+/// que convive con la instalada.
+#[cfg(windows)]
+fn session_name(kind: &str) -> windows::core::HSTRING {
+    let dev = if cfg!(debug_assertions) { std::env::var("VEYRALOL_DEV").unwrap_or_default() } else { String::new() };
+    windows::core::HSTRING::from(format!("Local\\VeyraLoL_{kind}{dev}_v1"))
+}
+
+/// `true` si esta es la única copia abierta. Si ya hay otra (quizá en segundo plano), le pide que se enseñe.
+/// Antes se mostraba su ventana desde fuera y ella no se enteraba: al cerrarla se quedaba en blanco.
 #[cfg(windows)]
 pub fn acquire_single_instance() -> bool {
-    use windows::core::w;
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-    use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
-
-    // Solo en desarrollo: permite probar junto a la versión instalada sin cerrarla.
-    if cfg!(debug_assertions) && std::env::var_os("VEYRALOL_DEV").is_some() {
-        return true;
-    }
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::{CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
     unsafe {
-        let handle = CreateMutexW(None, true, w!("Local\\VeyraLoL_SingleInstance_v1"));
-        if handle.is_err() {
+        let mutex = CreateMutexW(None, true, &session_name("SingleInstance"));
+        let code = GetLastError();
+        // Sin permiso sobre el nombre: la otra copia se abrió como administrador, pero existe.
+        let taken = if mutex.is_ok() { code == ERROR_ALREADY_EXISTS } else { code == ERROR_ACCESS_DENIED };
+        if !taken {
             return true;
         }
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(hwnd) = FindWindowW(None, w!("VeyraLoL")) {
-                if !hwnd.is_invalid() {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
-                    let _ = SetForegroundWindow(hwnd);
-                }
+        // Windows solo deja pasar al frente a quien acaba de abrir el usuario: se le cede ese permiso.
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        // Recién arrancada puede no haber creado aún el aviso.
+        for _ in 0..20 {
+            if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, &session_name("Open")) {
+                let _ = SetEvent(ev);
+                let _ = CloseHandle(ev);
+                break;
             }
-            return false;
+            std::thread::sleep(Duration::from_millis(100));
         }
-        true
+        false
     }
 }
 
 #[cfg(not(windows))]
 pub fn acquire_single_instance() -> bool {
     true
+}
+
+/// Atiende a las copias que se abren después: cada vez que una avisa, se llama a `open`.
+pub fn on_open_request(open: impl Fn() + Send + 'static) {
+    #[cfg(windows)]
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+        let Ok(ev) = CreateEventW(None, false, false, &session_name("Open")) else { return };
+        while WaitForSingleObject(ev, INFINITE) == WAIT_OBJECT_0 {
+            open();
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = open;
+}
+
+/// Lado en píxeles de los iconos pequeños con la escala de pantalla actual.
+pub fn small_icon_px() -> u32 {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+        return GetSystemMetrics(SM_CXSMICON).clamp(16, 64) as u32;
+    }
+    #[cfg(not(windows))]
+    16
+}
+
+/// Los menús nativos siguen el tema del sistema; el de la bandeja va siempre oscuro, como la app.
+pub fn force_dark_menus() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::{w, PCSTR};
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        // Funciones de uxtheme sin nombre público: 135 elige el tema de los menús y 136 lo aplica.
+        let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+        if let Some(set_mode) = GetProcAddress(ux, PCSTR(135 as *const u8)) {
+            let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
+            set_mode(2);
+        }
+        if let Some(flush) = GetProcAddress(ux, PCSTR(136 as *const u8)) {
+            let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+            flush();
+        }
+    }
+}
+
+/// Pone a una ventana los iconos del ejecutable, cada uno al tamaño en que se va a ver.
+#[cfg(windows)]
+pub fn set_window_icons(hwnd: isize) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, SM_CXICON, SM_CXSMICON, WM_SETICON,
+    };
+    /// Número con el que `tauri-build` guarda `icon.ico` en el ejecutable.
+    const APP_ICON: usize = 32512;
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let px = GetSystemMetrics(metric);
+            if let Ok(icon) = LoadImageW(HINSTANCE(module.0), PCWSTR(APP_ICON as *const u16), IMAGE_ICON, px, px, LR_SHARED) {
+                SendMessageW(HWND(hwnd as *mut _), WM_SETICON, WPARAM(kind as usize), LPARAM(icon.0 as isize));
+            }
+        }
+    }
+}
+
+/// Ventana que nunca se ve y es la dueña de las del overlay: así no salen en Alt+Tab. No puede serlo la
+/// principal porque, al minimizarla, Windows escondería también el overlay. Solo en el hilo principal.
+#[cfg(windows)]
+pub fn overlay_owner() -> Option<isize> {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP};
+    static OWNER: std::sync::OnceLock<Option<isize>> = std::sync::OnceLock::new();
+    *OWNER.get_or_init(|| unsafe {
+        CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), w!("VeyraLoL"), WS_POPUP, 0, 0, 0, 0, None, None, None, None)
+            .ok()
+            .map(|h| h.0 as isize)
+    })
 }
 
 pub fn hotkey_vks(hotkey: &str) -> Vec<i32> {

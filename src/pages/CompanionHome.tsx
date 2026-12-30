@@ -3,12 +3,13 @@ import { fetchOpggPicks, type LcuMatchItem, type OpggTierPick } from '../bridge/
 import { loadMatchDetail } from '../bridge/matchDetail';
 import { useHistory, useMyProfile } from '../bridge/profile';
 import { fmtAgo } from '../core/matchFormat';
+import { lpChanges } from '../core/recent';
 import { buildGoals, isRealGame, lastSession, sessionAdvice } from '../core/progress';
 import { REGIONS, ROLE_LABEL, ROLES } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
 import { useDesktop } from '../desktop';
 import { saveSettings, useApp } from '../store/store';
-import { AccountHero, RecentBand } from '../ui/Account';
+import { AccountHero, Rank, RecentBand } from '../ui/Account';
 import { openBuild, openMultiSearch, openPlayer } from '../ui/jump';
 import { Btn, navigate, Panel, pct, plural, RoleIcon } from '../ui/kit';
 import { LinkAccount } from '../ui/LinkAccount';
@@ -96,6 +97,7 @@ export function CompanionHome() {
 
   const games = history.matches.length ? history.matches : (me?.matches ?? []);
   const session = useMemo(() => lastSession(games), [games]);
+  const lp = useMemo(() => lpChanges(games, history.lp), [games, history.lp]);
   const advice = sessionAdvice(session);
   const goals = useMemo(() => buildGoals(games, history.goals), [games, history.goals]);
   const mains = useMemo(() => {
@@ -134,6 +136,8 @@ export function CompanionHome() {
             </>
           }
         >
+          <Rank label="Solo / Dúo" info={me.solo} />
+          <Rank label="Flexible" info={me.flex} />
           <PlayerSearch defaultRegion={region} />
         </AccountHero>
       ) : (
@@ -154,20 +158,19 @@ export function CompanionHome() {
         <>
           <RecentBand matches={games} />
           <div className="home-cols">
-            <Panel
-              title="Historial"
-              actions={
+            <section className="games-col">
+              <header className="sec-head">
+                <h2>Últimas partidas</h2>
                 <a href="#/perfil" className="more">
-                  Ver todas las partidas
+                  Ver todas
                 </a>
-              }
-            >
+              </header>
               {games.length ? (
-                <MatchList matches={games.slice(0, HISTORY_ROWS)} champs={champs} load={load} byDay onSelectPlayer={(id) => openPlayer(id, region)} />
+                <MatchList matches={games.slice(0, HISTORY_ROWS)} champs={champs} load={load} region={region} lp={lp} byDay onSelectPlayer={(id) => openPlayer(id, region)} />
               ) : (
                 <p className="muted">Tu próxima partida aparecerá aquí con su detalle.</p>
               )}
-            </Panel>
+            </section>
 
             <div className="home-side">
               <Panel

@@ -6,7 +6,9 @@ import type { LcuMatchDetail } from '../bridge/client';
  */
 
 const PREFIX = 'veyralol/match/';
-export const MAX_DETAILS = 80;
+/** Sale al guardar una partida nueva. */
+export const MATCH_EVENT = 'veyralol:match';
+export const MAX_DETAILS = 150;
 
 const keys = (): string[] => {
   const out: string[] = [];
@@ -26,6 +28,15 @@ export function savedDetail(id: string): LcuMatchDetail | null {
   }
 }
 
+/** Todos los detalles guardados, sin orden. */
+export function allDetails(): LcuMatchDetail[] {
+  try {
+    return keys().flatMap((key) => savedDetail(key.slice(PREFIX.length)) ?? []);
+  } catch {
+    return [];
+  }
+}
+
 export function hasDetail(id: string): boolean {
   try {
     return localStorage.getItem(PREFIX + id) !== null;
@@ -41,6 +52,7 @@ export function saveDetail(id: string, detail: LcuMatchDetail): void {
   if (!detail.players?.length) return;
   try {
     localStorage.setItem(PREFIX + id, JSON.stringify(detail));
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(MATCH_EVENT));
     const all = keys();
     if (all.length <= MAX_DETAILS) return;
     const oldest = all.map((key) => ({ key, at: atOf(key) })).sort((a, b) => a.at - b.at);

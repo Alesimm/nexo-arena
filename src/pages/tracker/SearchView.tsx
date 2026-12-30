@@ -580,9 +580,9 @@ export function SearchTrackerView({
                     : 'Prueba cambiar el filtro de cola para ver otras partidas.'}
                 </Empty>
               ) : (
-                <Panel>
-                  <MatchList
+                  <MatchList<TrackerMatchItem>
                     key={data.riotId}
+                    region={data.region}
                     matches={filteredMatches}
                     champs={champs}
                     byDay
@@ -591,7 +591,6 @@ export function SearchTrackerView({
                     onSelectPlayer={(rid) => void runSearch(rid, data.region, false)}
                     extra={(m) => formatTier(m.avgTier, m.avgRank) || null}
                   />
-                </Panel>
               )}
             </section>
           </div>

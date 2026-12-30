@@ -728,6 +728,16 @@ pub fn parse_lcu_match_list(data: &Value, my_puuid: Option<&str>) -> Vec<Value> 
     out
 }
 
+/// Riot ID de cada amigo del cliente. Solo el nombre: ni estado, ni notas, ni grupos.
+pub fn parse_lcu_friends(data: &Value) -> Vec<String> {
+    let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    data.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| Some(format!("{}#{}", text(&f["gameName"])?, text(&f["gameTag"])?)))
+        .collect()
+}
+
 pub fn parse_lcu_match_detail(g: &Value, my_puuid: Option<&str>) -> Option<Value> {
     let parts = g.get("participants")?.as_array()?;
     let mut ident_by_pid: HashMap<u64, &Value> = HashMap::new();
@@ -2075,6 +2085,13 @@ mod tests {
             assert_eq!(r["statModIds"], json!([5005, 5008, 5001]));
             assert_eq!(r["play"], json!(94517));
         }
+    }
+
+    #[test]
+    fn keeps_only_the_riot_id_of_each_friend() {
+        let list = json!([{ "gameName": "Uno", "gameTag": "LAS", "note": "x" }, { "gameName": "", "gameTag": "LAS" }, { "name": "viejo" }]);
+        assert_eq!(parse_lcu_friends(&list), vec!["Uno#LAS"]);
+        assert!(parse_lcu_friends(&json!({ "error": 1 })).is_empty());
     }
 
     #[test]

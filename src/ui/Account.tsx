@@ -16,11 +16,12 @@ export function ProfilePicture({ me, champs, size }: { me: Pick<LcuMeProfile, 'r
   );
 }
 
-function Rank({ label, info }: { label: string; info: RiotRankInfo | null }) {
+/** Un rango con su emblema y su registro de la temporada. */
+export function Rank({ label, info }: { label: string; info: RiotRankInfo | null }) {
   const games = info ? info.wins + info.losses : 0;
   return (
     <div className="acc-rank">
-      <img src={img.rankCrest(info?.tier)} width={56} height={56} alt="" />
+      <img src={img.rankCrest(info?.tier)} width={54} height={54} alt="" />
       <span>
         <small>{label}</small>
         <strong>{rankLabel(info)}</strong>
@@ -30,15 +31,15 @@ function Rank({ label, info }: { label: string; info: RiotRankInfo | null }) {
   );
 }
 
-/** Cabecera de tu cuenta, igual en Inicio y en Mi perfil: ilustración, nombre y rangos. */
-export function AccountHero({ me, champs, art, meta, actions, children }: { me: LcuMeProfile; champs: ChampData | null; art?: string; meta: string; actions?: ReactNode; children?: ReactNode }) {
+/** Cabecera de tu cuenta, igual en Inicio y en Mi perfil: ilustración, nombre y, debajo, lo que ponga cada página. */
+export function AccountHero({ me, champs, art, meta, actions, children }: { me: LcuMeProfile; champs: ChampData | null; art?: string; meta: string; actions?: ReactNode; children: ReactNode }) {
   const [name, tag] = me.riotId.split('#');
   return (
     <header className="acc">
       {art && <div key={art} className="acc-art" style={{ backgroundImage: `url(${img.splash(art)})` }} aria-hidden="true" />}
       <div className="acc-top">
         <span className="acc-pic-box">
-          <ProfilePicture me={me} champs={champs} size={84} />
+          <ProfilePicture me={me} champs={champs} size={92} />
           {me.level != null && <b>{me.level}</b>}
         </span>
         <div className="acc-name">
@@ -51,8 +52,6 @@ export function AccountHero({ me, champs, art, meta, actions, children }: { me: 
         {actions && <div className="acc-actions">{actions}</div>}
       </div>
       <div className="acc-bottom">
-        <Rank label="Solo / Dúo" info={me.solo} />
-        <Rank label="Flexible" info={me.flex} />
         {children}
       </div>
     </header>
@@ -68,7 +67,7 @@ export function RecentBand({ matches, className }: { matches: LcuMatchItem[]; cl
   const mins = sum((m) => m.durationSec) / 60;
   const cells = [
     { label: 'KDA', value: ((sum((m) => m.k) + sum((m) => m.a)) / Math.max(1, sum((m) => m.d))).toFixed(1), hint: `${(sum((m) => m.k) / list.length).toFixed(1)} / ${(sum((m) => m.d) / list.length).toFixed(1)} / ${(sum((m) => m.a) / list.length).toFixed(1)}` },
-    { label: 'Súbditos por minuto', value: (sum((m) => m.cs) / mins).toFixed(1), hint: `${Math.round(sum((m) => m.cs) / list.length)} por partida` },
+    { label: 'CS por minuto', value: (sum((m) => m.cs) / mins).toFixed(1), hint: `${Math.round(sum((m) => m.cs) / list.length)} por partida` },
     { label: 'Daño por minuto', value: Math.round(sum((m) => m.damage) / mins).toLocaleString('es'), hint: `${Math.round(sum((m) => m.damage) / list.length).toLocaleString('es')} por partida` },
   ];
   return (

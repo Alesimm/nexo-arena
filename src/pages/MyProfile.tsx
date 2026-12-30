@@ -1,13 +1,16 @@
-import { useMemo, useState } from 'react';
-import { matchPlayer, useBridgeValue, type LcuMatchItem } from '../bridge/client';
+import { useEffect, useMemo, useState } from 'react';
+import { matchPlayer, useBridgeValue, type LcuMatchItem, type LcuMeProfile } from '../bridge/client';
 import { loadMatchDetail } from '../bridge/matchDetail';
 import { useHistory, useMyProfile } from '../bridge/profile';
-import { fmtAgo } from '../core/matchFormat';
+import { HISTORY_EVENT } from '../core/history';
+import { allDetails, MATCH_EVENT } from '../core/matchArchive';
+import { fmtAgo, queueName } from '../core/matchFormat';
 import { isRealGame } from '../core/progress';
 import { ladderPoints, rankLabel } from '../core/ranks';
-import { img, useChampions } from '../data/ddragon';
+import { loadFriends, lpChanges, recentMates, signed } from '../core/recent';
+import { img, useChampions, type ChampData } from '../data/ddragon';
 import { savePlayer, useApp } from '../store/store';
-import { AccountHero, RecentBand } from '../ui/Account';
+import { AccountHero, Rank, RecentBand } from '../ui/Account';
 import { ChampIcon, WinBar } from '../ui/bits';
 import { TrendLine } from '../ui/charts';
 import { openBuild, openPlayer } from '../ui/jump';
@@ -16,7 +19,7 @@ import { LinkAccount } from '../ui/LinkAccount';
 import { MatchList } from '../ui/MatchList';
 
 type QueueKind = 'all' | 'solo' | 'flex' | 'aram' | 'other';
-type SubTab = 'partidas' | 'campeones' | 'maestrias';
+type SubTab = 'resumen' | 'campeones' | 'maestrias' | 'pl';
 
 const PAGE = 20;
 const day = (t: number) => new Date(t).toLocaleDateString('es', { day: 'numeric', month: 'short' });
@@ -52,6 +55,82 @@ function totalsByChampion(matches: LcuMatchItem[]): [string, ChampTotals][] {
   return [...by.entries()].sort((x, y) => y[1].games - x[1].games);
 }
 
+/** Rangos de la temporada y, debajo, lo jugado en las demás colas según el historial guardado. */
+function Queues({ matches, me }: { matches: LcuMatchItem[]; me: Pick<LcuMeProfile, 'solo' | 'flex'> }) {
+  const others = useMemo(() => {
+    const by = new Map<string, { games: number; wins: number }>();
+    for (const m of matches) {
+      if (!isRealGame(m) || m.queueId === 420 || m.queueId === 440) continue;
+      const q = by.get(queueName(m)) ?? { games: 0, wins: 0 };
+      by.set(queueName(m), { games: q.games + 1, wins: q.wins + (m.win ? 1 : 0) });
+    }
+    return [...by].sort((a, b) => b[1].games - a[1].games).slice(0, 4);
+  }, [matches]);
+  return (
+    <Panel title="Rangos">
+      <div className="ranks">
+        <Rank label="Solo / Dúo" info={me.solo} />
+        <Rank label="Flexible" info={me.flex} />
+      </div>
+      {others.length > 0 && (
+        <ul className="queues" title="Según las partidas guardadas en este equipo">
+          {others.map(([name, q]) => (
+            <li key={name}>
+              <span>{name}</span>
+              <small>
+                {q.wins}V {q.games - q.wins}D
+              </small>
+              <b className={q.games < 3 ? undefined : q.wins * 2 >= q.games ? 'up' : 'down'}>{pct(q.wins / q.games)}</b>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
+/** Gente con la que has coincidido en tu equipo, sacada de las partidas guardadas. */
+function Mates({ riotId, region, champs }: { riotId: string; region: string; champs: ChampData | null }) {
+  const read = () => recentMates(allDetails(), riotId, loadFriends(riotId));
+  const [mates, setMates] = useState(read);
+  useEffect(() => {
+    // Los detalles se van guardando mientras se ve el historial.
+    const sync = () => setMates(read());
+    sync();
+    const events = [MATCH_EVENT, HISTORY_EVENT];
+    events.forEach((e) => window.addEventListener(e, sync));
+    return () => events.forEach((e) => window.removeEventListener(e, sync));
+  }, [riotId]);
+  return (
+    <Panel title="Jugaste recientemente con">
+      {mates.length ? (
+        <ul className="champ-list">
+          {mates.map((m) => {
+            const c = champs?.byKey[m.championKey];
+            const [name, tag] = m.riotId.split('#');
+            return (
+              <li key={m.riotId}>
+                <button type="button" onClick={() => openPlayer(m.riotId, region)} title={`Ver el perfil de ${m.riotId}`}>
+                  {c && champs ? <img src={img.square(champs.version, c.id)} width={40} height={40} alt="" /> : <i />}
+                  <span>
+                    <strong>{name}</strong>
+                    <small>{m.friend ? <em className="friend">Amigo</em> : `#${tag}`} · {plural(m.games, 'partida')}</small>
+                  </span>
+                  <em className={m.games < 3 ? undefined : m.wins * 2 >= m.games ? 'up' : 'down'}>
+                    {m.wins}V {m.games - m.wins}D
+                  </em>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="muted">Aquí verás a quienes repiten equipo contigo cuando haya varias partidas guardadas.</p>
+      )}
+    </Panel>
+  );
+}
+
 export function MyProfilePage({ section }: { section?: string }) {
   const app = useApp();
   const region = app.settings.region;
@@ -63,12 +142,13 @@ export function MyProfilePage({ section }: { section?: string }) {
   const [champKey, setChampKey] = useState('');
   const [shown, setShown] = useState(PAGE);
   const [note, setNote] = useState<string | null>(null);
-  const tab: SubTab = section === 'campeones' || section === 'maestrias' ? section : 'partidas';
+  const tab: SubTab = section === 'campeones' || section === 'maestrias' || section === 'pl' ? section : 'resumen';
 
   const all = history.matches.length ? history.matches : (profile?.matches ?? []);
   const inQueue = useMemo(() => (kind === 'all' ? all : all.filter((m) => kindOf(m) === kind)), [all, kind]);
   const filtered = useMemo(() => (champKey ? inQueue.filter((m) => m.championKey === champKey) : inQueue), [inQueue, champKey]);
   const champions = useMemo(() => totalsByChampion(inQueue), [inQueue]);
+  const changes = useMemo(() => lpChanges(all, history.lp), [all, history.lp]);
 
   if (!profile) {
     if (!available) {
@@ -142,10 +222,11 @@ export function MyProfilePage({ section }: { section?: string }) {
       ]}
     />
   );
-  const tabs: { id: SubTab; label: string; count: number }[] = [
-    { id: 'partidas', label: 'Partidas', count: all.length },
-    { id: 'campeones', label: 'Campeones', count: champions.length },
-    { id: 'maestrias', label: 'Maestrías', count: profile.mastery.length },
+  const tabs: { id: SubTab; label: string }[] = [
+    { id: 'resumen', label: 'Resumen' },
+    { id: 'campeones', label: 'Campeones' },
+    { id: 'maestrias', label: 'Maestrías' },
+    { id: 'pl', label: 'Puntos de liga' },
   ];
 
   return (
@@ -169,86 +250,115 @@ export function MyProfilePage({ section }: { section?: string }) {
             </Btn>
           </>
         }
-      />
-      {note && <div className="notice ok">{note}</div>}
-
-      <div className="profile-bar">
-        <nav className="profile-tabs" aria-label="Partes del perfil">
+      >
+        <nav className="sub-tabs" aria-label="Partes del perfil">
           {tabs.map((t) => (
-            <button key={t.id} type="button" className={cx(tab === t.id && 'on')} aria-current={tab === t.id ? 'page' : undefined} onClick={() => navigate(t.id === 'partidas' ? 'perfil' : `perfil/${t.id}`)}>
-              {t.label} <small>{t.count}</small>
+            <button key={t.id} type="button" className={cx(tab === t.id && 'on')} aria-current={tab === t.id ? 'page' : undefined} onClick={() => navigate(t.id === 'resumen' ? 'perfil' : `perfil/${t.id}`)}>
+              {t.label}
             </button>
           ))}
         </nav>
-        {tab !== 'maestrias' && filters}
-      </div>
+      </AccountHero>
+      {note && <div className="notice ok">{note}</div>}
 
-      {tab === 'partidas' && (
-        <>
-          <RecentBand matches={filtered} />
-          <div className="home-cols">
+      {tab === 'resumen' && (
+        <div className="home-cols side-first">
+          <div className="home-side">
+            <Queues matches={all} me={profile} />
             <Panel
-              title={champKey ? `Partidas con ${champs?.byKey[champKey]?.name ?? 'este campeón'}` : 'Historial'}
+              title="Rendimiento por campeón"
               actions={
-                champKey ? (
-                  <Btn small kind="ghost" onClick={() => pickChamp(champKey)}>
-                    Quitar filtro
-                  </Btn>
-                ) : (
-                  <small className="muted">Pulsa una partida para ver a los diez jugadores</small>
-                )
+                <a href="#/perfil/campeones" className="more">
+                  Ver todos
+                </a>
               }
             >
-              {filtered.length ? (
-                <>
-                  <MatchList matches={filtered.slice(0, shown)} champs={champs} load={load} byDay onSelectPlayer={(id) => openPlayer(id, region)} />
-                  {filtered.length > shown && (
-                    <Btn onClick={() => setShown((n) => n + PAGE)}>Ver más ({filtered.length - shown})</Btn>
-                  )}
-                </>
+              {champions.length ? (
+                <ul className="champ-list">
+                  {champions.slice(0, 7).map(([key, c]) => {
+                    const ch = champs?.byKey[key];
+                    return (
+                      <li key={key}>
+                        <button type="button" className={cx(champKey === key && 'on')} aria-pressed={champKey === key} onClick={() => pickChamp(key)} title={`Ver solo tus partidas con ${ch?.name ?? 'este campeón'}`}>
+                          {ch && version ? <img src={img.square(version, ch.id)} width={40} height={40} alt="" /> : <i />}
+                          <span>
+                            <strong>{ch?.name ?? key}</strong>
+                            <small>
+                              {((c.k + c.a) / Math.max(1, c.d)).toFixed(1)} KDA · {(c.cs / c.mins).toFixed(1)} CS/min
+                            </small>
+                          </span>
+                          <em className={c.games < 3 ? undefined : c.wins / c.games >= 0.5 ? 'up' : 'down'}>
+                            {pct(c.wins / c.games)}
+                            <small>{plural(c.games, 'partida')}</small>
+                          </em>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
               ) : (
-                <p className="muted">{loading ? 'Buscando tus partidas…' : 'No hay partidas recientes con este filtro.'}</p>
+                <p className="muted">Sin partidas con este filtro.</p>
               )}
             </Panel>
-
-            <div className="home-side">
-              <Panel title="Campeones">
-                {champions.length ? (
-                  <ul className="champ-list">
-                    {champions.slice(0, 8).map(([key, c]) => {
-                      const ch = champs?.byKey[key];
-                      return (
-                        <li key={key}>
-                          <button type="button" className={cx(champKey === key && 'on')} aria-pressed={champKey === key} onClick={() => pickChamp(key)} title={`Ver solo tus partidas con ${ch?.name ?? 'este campeón'}`}>
-                            {ch && version ? <img src={img.square(version, ch.id)} width={40} height={40} alt="" /> : <i />}
-                            <span>
-                              <strong>{ch?.name ?? key}</strong>
-                              <small>
-                                {plural(c.games, 'partida')} · {((c.k + c.a) / Math.max(1, c.d)).toFixed(1)} KDA
-                              </small>
-                            </span>
-                            <em className={c.games < 3 ? undefined : c.wins / c.games >= 0.5 ? 'up' : 'down'}>{pct(c.wins / c.games)}</em>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <p className="muted">Sin partidas con este filtro.</p>
-                )}
-              </Panel>
-              {lp.length > 1 && (
-                <Panel title="Puntos de liga">
-                  <TrendLine label="Evolución de los puntos de liga en Solo/Dúo" points={lp.map((p) => ({ value: ladderPoints(p), title: rankLabel(p), detail: day(p.at) }))} />
-                </Panel>
-              )}
-            </div>
+            <Mates riotId={profile.riotId} region={region} champs={champs} />
           </div>
-        </>
+
+          <section className="games-col">
+            <header className="sec-head">
+              <h2>{champKey ? `Partidas con ${champs?.byKey[champKey]?.name ?? 'este campeón'}` : 'Historial'}</h2>
+              {champKey && (
+                <Btn small onClick={() => pickChamp(champKey)}>
+                  Quitar filtro
+                </Btn>
+              )}
+              {filters}
+            </header>
+            <RecentBand matches={filtered} />
+            {filtered.length ? (
+              <>
+                <MatchList matches={filtered.slice(0, shown)} champs={champs} load={load} region={region} lp={changes} byDay onSelectPlayer={(id) => openPlayer(id, region)} />
+                {filtered.length > shown && <Btn onClick={() => setShown((n) => n + PAGE)}>Ver más ({filtered.length - shown})</Btn>}
+              </>
+            ) : (
+              <p className="muted">{loading ? 'Buscando tus partidas…' : 'No hay partidas recientes con este filtro.'}</p>
+            )}
+          </section>
+        </div>
+      )}
+
+      {tab === 'pl' && (
+        <Panel title="Puntos de liga en Solo / Dúo">
+          {lp.length > 1 ? (
+            <>
+              <div className="lp-chart">
+                <TrendLine label="Evolución de los puntos de liga en Solo/Dúo" points={lp.map((p) => ({ value: ladderPoints(p), title: rankLabel(p), detail: day(p.at) }))} />
+              </div>
+              <ul className="lp-list">
+                {all
+                  .filter((m) => changes.has(m.id))
+                  .slice(0, 12)
+                  .map((m) => {
+                    const c = champs?.byKey[m.championKey];
+                    const n = changes.get(m.id)!;
+                    return (
+                      <li key={m.id}>
+                        <ChampIcon id={c?.id} size={32} />
+                        <span>{c?.name ?? 'Campeón'}</span>
+                        <small>{fmtAgo(m.at)}</small>
+                        <b className={n > 0 ? 'up' : 'down'}>{signed(n)} PL</b>
+                      </li>
+                    );
+                  })}
+              </ul>
+            </>
+          ) : (
+            <p className="muted">VeyraLoL anota tus PL cada vez que cambian. Con dos lecturas empieza la gráfica.</p>
+          )}
+        </Panel>
       )}
 
       {tab === 'campeones' && (
-        <Panel title="Rendimiento por campeón">
+        <Panel title="Rendimiento por campeón" actions={filters}>
           {!champions.length ? (
             <p className="muted">Sin partidas con este filtro.</p>
           ) : (

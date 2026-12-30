@@ -1,7 +1,7 @@
 use crate::cache::{CacheHit, DiskCache};
 use crate::demo::{demo_clock, demo_game};
 use crate::parsers::{
-    estimate_unranked_augment, norm_aug, num_u64, parse_champ_select, parse_eog, parse_history, parse_lcu_match_detail,
+    estimate_unranked_augment, norm_aug, num_u64, parse_champ_select, parse_eog, parse_history, parse_lcu_friends, parse_lcu_match_detail,
     parse_lcu_match_list, parse_lcu_ranked, parse_live, parse_lobby, parse_opgg_analysis, parse_opgg_aram_augments,
     parse_active_player, parse_opgg_counters, parse_opgg_game_detail, parse_opgg_lane_matchup, parse_opgg_leaderboard, parse_opgg_pro_match,
     parse_opgg_summoner_matches, parse_opgg_summoner_profile, parse_opgg_synergies, parse_opgg_tier_list,
@@ -1332,6 +1332,13 @@ impl BridgeEngine {
                 "mastery": mastery,
                 "matches": matches,
             }));
+        }
+        if pathname == "/bridge/lcu/friends" {
+            let (st, list) = self.lcu_get("/lol-chat/v1/friends").await;
+            let Some(list) = list.filter(|_| st == 200) else {
+                return (404, json!({ "error": "Abre League of Legends para leer tu lista de amigos." }));
+            };
+            return (200, json!({ "friends": parse_lcu_friends(&list) }));
         }
         if pathname == "/bridge/lcu/match" {
             let gid = params.get("gameId").map(|s| s.trim()).unwrap_or("");
