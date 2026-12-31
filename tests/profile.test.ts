@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LcuMatchDetail, LcuMatchDetailPlayer, LcuMatchItem } from '../src/bridge/client';
 import { placeLabel, placePlayers } from '../src/core/matchScore';
 import { clearFriends, loadFriends, lpChanges, recentMates, saveFriends, signed } from '../src/core/recent';
-import { mergeSettings } from '../src/core/types';
+import { DEFAULT_UI_SCALE, mergeSettings } from '../src/core/types';
 
 const player = (id: number, over: Partial<LcuMatchDetailPlayer> = {}): LcuMatchDetailPlayer => ({
   participantId: id, teamId: id <= 5 ? 100 : 200, riotId: `J${id}#LAS`, isMe: id === 1, championKey: String(id), level: 15, role: null, win: id <= 5,
@@ -68,8 +68,9 @@ describe('con quién has jugado', () => {
   });
 });
 
-it('sube la escala antigua por defecto, pero respeta la elegida', () => {
-  expect(mergeSettings({ visualStyle: 'v4', uiScale: 0.96 }).uiScale).toBe(1);
+it('migra la escala antigua por defecto al 80 %, pero respeta una escala personalizada', () => {
+  expect(mergeSettings({ visualStyle: 'v4', uiScale: 0.96 }).uiScale).toBe(DEFAULT_UI_SCALE);
+  expect(mergeSettings({ visualStyle: 'v5', uiScale: 1 }).uiScale).toBe(DEFAULT_UI_SCALE);
   expect(mergeSettings({ visualStyle: 'v4', uiScale: 1.1 }).uiScale).toBe(1.1);
-  expect(mergeSettings({ visualStyle: 'v5', uiScale: 0.96 }).uiScale).toBe(0.96);
+  expect(mergeSettings({ visualStyle: 'v6', uiScale: 0.96 }).uiScale).toBe(0.96);
 });

@@ -13,6 +13,7 @@ import {
 } from '../bridge/client';
 import {
   ACCENTS,
+  DEFAULT_UI_SCALE,
   GAME_MODES,
   LEGAL_API_SHORT,
   OVERLAY_CORNERS,
@@ -459,7 +460,7 @@ function Overlay() {
 
 function Appearance() {
   const { settings } = useApp();
-  const safeScale = Math.max(0.8, Math.min(1.25, settings.uiScale ?? 1));
+  const safeScale = Math.max(0.8, Math.min(1.25, settings.uiScale ?? DEFAULT_UI_SCALE));
 
   return (
     <>
@@ -483,24 +484,37 @@ function Appearance() {
       </Group>
 
       <Group title="Tamaño y lectura" hint="También puedes ajustar la escala al instante con Ctrl +, Ctrl −, Ctrl 0 o Ctrl + rueda.">
-        <Field label={`Escala de la interfaz · ${Math.round(safeScale * 100)} %`}>
-          <div className="row gap center-y">
+        <Field label={`Escala de la interfaz · ${Math.round(safeScale * 100)} %${Math.abs(safeScale - DEFAULT_UI_SCALE) < 0.01 ? ' (Predeterminada)' : ''}`}>
+          <div className="row gap center-y wrap">
             <input
               type="range"
               min={0.8}
               max={1.25}
               step={0.02}
               value={safeScale}
+              style={{ flex: '1 1 220px' }}
               onChange={(e) => saveSettings({ uiScale: Number(e.target.value) })}
             />
-            <Btn
-              small
-              kind="ghost"
-              disabled={Math.abs(safeScale - 1) < 0.01}
-              onClick={() => saveSettings({ uiScale: 1 })}
-            >
-              Restablecer
-            </Btn>
+            <div className="row gap-s center-y">
+              {[0.8, 0.9, 1].map((preset) => (
+                <Btn
+                  key={preset}
+                  small
+                  kind={Math.abs(safeScale - preset) < 0.01 ? 'primary' : 'default'}
+                  onClick={() => saveSettings({ uiScale: preset })}
+                >
+                  {Math.round(preset * 100)} %
+                </Btn>
+              ))}
+              <Btn
+                small
+                kind="ghost"
+                disabled={Math.abs(safeScale - DEFAULT_UI_SCALE) < 0.01}
+                onClick={() => saveSettings({ uiScale: DEFAULT_UI_SCALE })}
+              >
+                Restablecer
+              </Btn>
+            </div>
           </div>
         </Field>
         <div className="form-grid">

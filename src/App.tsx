@@ -3,7 +3,7 @@ import { useBridgeValue } from './bridge/client';
 import { onHost } from './bridge/events';
 import { clock } from './core/live';
 import { pushOverlayConfig, pushTrayConfig, pushUpdateConfig, useDesktop } from './desktop';
-import { LEGAL_API_SHORT } from './core/types';
+import { DEFAULT_UI_SCALE, LEGAL_API_SHORT } from './core/types';
 import { saveSettings, useApp } from './store/store';
 import { applyTheme } from './theme';
 import { hideSplash, splashStep } from './splash';
@@ -175,19 +175,19 @@ function Shell({ route }: { route: string[] }) {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
         e.preventDefault();
-        applyScale((uiScale ?? 1) + 0.04);
+        applyScale((uiScale ?? DEFAULT_UI_SCALE) + 0.04);
       } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
         e.preventDefault();
-        applyScale((uiScale ?? 1) - 0.04);
+        applyScale((uiScale ?? DEFAULT_UI_SCALE) - 0.04);
       } else if (e.key === '0' || e.code === 'Numpad0') {
         e.preventDefault();
-        applyScale(1);
+        applyScale(DEFAULT_UI_SCALE);
       }
     };
     const onWheel = (e: WheelEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
-      applyScale((uiScale ?? 1) + (e.deltaY < 0 ? 0.04 : -0.04));
+      applyScale((uiScale ?? DEFAULT_UI_SCALE) + (e.deltaY < 0 ? 0.04 : -0.04));
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('wheel', onWheel, { passive: false });

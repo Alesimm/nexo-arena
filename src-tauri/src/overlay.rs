@@ -679,15 +679,15 @@ pub fn sync_main_window_geometry(app: &AppHandle, route: Option<String>) {
     });
 }
 
-/// Tamaño con el que se abre la app: la barra de secciones, el historial y la columna lateral caben sin
-/// apretarse, y siempre queda margen alrededor. En pantallas pequeñas ocupa casi todo el escritorio.
+/// Tamaño con el que se abre la app: amplio para que con la escala al 80 % quepa todo holgado y ordenado,
+/// dejando margen limpio alrededor. En pantallas pequeñas ocupa casi todo el escritorio.
 fn main_window_size(work_w: f64, work_h: f64) -> (f64, f64) {
-    let w = (work_w * 0.86).clamp(1240.0, 1720.0).min(work_w - 32.0).max(960.0);
-    let h = (work_h * 0.9).clamp(760.0, 1080.0).min(work_h - 32.0).max(620.0);
+    let w = (work_w * 0.92).clamp(1320.0, 1960.0).min(work_w - 24.0).max(960.0);
+    let h = (work_h * 0.93).clamp(780.0, 1240.0).min(work_h - 24.0).max(620.0);
     (w.round(), h.round())
 }
 
-pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
+pub fn init_main_window(app: &AppHandle, init_zoom: f64) -> Option<WebviewWindow> {
     let start_minimized = std::env::args().any(|a| a == "--minimized");
     let (init_w, init_h) = match app.primary_monitor() {
         Ok(Some(mon)) => {
@@ -695,9 +695,9 @@ pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
             let wa = mon.work_area();
             main_window_size(wa.size.width as f64 / sf, wa.size.height as f64 / sf)
         }
-        _ => (1280.0, 800.0),
+        _ => (1440.0, 900.0),
     };
-    let bg = tauri::window::Color(9, 10, 12, 255);
+    let bg = tauri::window::Color(12, 13, 15, 255);
     let b = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("VeyraLoL")
         .inner_size(init_w, init_h)
@@ -707,6 +707,7 @@ pub fn init_main_window(app: &AppHandle) -> Option<WebviewWindow> {
         .center()
         .visible(!start_minimized);
     let win = b.build().ok()?;
+    let _ = win.set_zoom(init_zoom.clamp(0.8, 1.25));
     set_crisp_icons(&win);
     Some(win)
 }
@@ -739,10 +740,10 @@ mod tests {
 
     #[test]
     fn main_window_fits_common_screens() {
-        assert_eq!(main_window_size(1920.0, 1040.0), (1651.0, 936.0), "1080p");
-        assert_eq!(main_window_size(2560.0, 1400.0), (1720.0, 1080.0), "1440p");
-        assert_eq!(main_window_size(1536.0, 824.0), (1321.0, 760.0), "1080p al 125 %");
-        assert_eq!(main_window_size(1366.0, 728.0), (1240.0, 696.0), "portátil pequeño");
+        assert_eq!(main_window_size(1920.0, 1040.0), (1766.0, 967.0), "1080p");
+        assert_eq!(main_window_size(2560.0, 1400.0), (1960.0, 1240.0), "1440p");
+        assert_eq!(main_window_size(1536.0, 824.0), (1413.0, 780.0), "1080p al 125 %");
+        assert_eq!(main_window_size(1366.0, 728.0), (1320.0, 704.0), "portátil pequeño");
         assert_eq!(main_window_size(900.0, 500.0), (960.0, 620.0), "nunca por debajo del mínimo");
     }
 

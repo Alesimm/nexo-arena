@@ -279,17 +279,21 @@ export function OverlayPage({ mode }: { mode: string }) {
         <img className="brand-logo sm" src="./logo-64.webp" width={24} height={24} alt="" />
         <strong>{view ? clock(view.live.gameTime) : 'VeyraLoL'}</strong>
         <div className="segmented">
-          <button type="button" className={cx(tab === 'scout' && 'on')} onClick={() => setTab('scout')}>
-            Jugadores
+          <button type="button" className={cx('row gap-s center-y', tab === 'scout' && 'on')} onClick={() => setTab('scout')}>
+            <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm-5.8 9c0-3.2 2.6-5.8 5.8-5.8s5.8 2.6 5.8 5.8M17 11a3 3 0 1 0-1-5.8M20.8 20c0-2.7-1.6-4.9-3.8-5.6" /></svg>
+            <span>Jugadores</span>
           </button>
-          <button type="button" className={cx(tab === 'match' && 'on')} onClick={() => setTab('match')}>
-            Marcador
+          <button type="button" className={cx('row gap-s center-y', tab === 'match' && 'on')} onClick={() => setTab('match')}>
+            <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12h4l2.8-7.5 4.4 15L17 12h4" /></svg>
+            <span>Marcador</span>
           </button>
-          <button type="button" className={cx(tab === 'assist' && 'on')} onClick={() => setTab('assist')}>
-            Build
+          <button type="button" className={cx('row gap-s center-y', tab === 'assist' && 'on')} onClick={() => setTab('assist')}>
+            <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 2.5 19.5 8 16.5 20.5h-9L4.5 8 12 2.5z" /></svg>
+            <span>Build</span>
           </button>
-          <button type="button" className={cx(tab === 'group' && 'on')} onClick={() => setTab('group')}>
-            Grupo
+          <button type="button" className={cx('row gap-s center-y', tab === 'group' && 'on')} onClick={() => setTab('group')}>
+            <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 4h8v5a4 4 0 0 1-8 0zM12 13v5m-3.5 2h7" /></svg>
+            <span>Grupo</span>
           </button>
         </div>
         <span className="ov-hint" title="Arrastra desde esta barra para mover el panel">

@@ -1,5 +1,17 @@
 # Historial de cambios
 
+## 1.15.0 — 30/12/2026
+
+**Diseño e inicio**
+- Inicio general renovado: buscador de jugadores, accesos rápidos a En vivo, Builds, Tracker y Análisis, tarjetas compactas de cuenta, sesión, objetivos y campeones, y tarjetas ilustradas del meta por línea.
+- Vuelven los iconos en todas las secciones de la barra superior, el selector Companion / Arena, el botón de overlay, las pestañas del panel en partida y las acciones principales.
+- Paleta oscura refinada con bordes nítidos de 1 px, esquinas equilibradas, etiquetas legibles y proporciones más limpias en toda la app y el overlay.
+
+**Iconos y ventana**
+- Vuelve el emblema grabado original tanto en el icono principal de la barra de tareas como en el icono de segundo plano de la bandeja del sistema.
+- La escala de la interfaz ahora aplica zoom real sobre toda la ventana principal sin afectar al overlay dentro de la partida.
+- La app viene al 80 % de escala por defecto y se abre en una ventana más amplia (1766 × 967 en 1080p, 1960 × 1240 en 1440p) para que todo quepa ordenado.
+
 ## 1.14.0 — 30/12/2026
 
 **Diseño**

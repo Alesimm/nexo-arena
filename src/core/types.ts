@@ -254,6 +254,9 @@ export interface MatchDefaults {
 
 export type AppMode = 'companion' | 'arena';
 
+/** Escala global predeterminada (80 %, compacta y ordenada en ventanas amplias). */
+export const DEFAULT_UI_SCALE = 0.8;
+
 export interface Settings {
   groupName: string;
   region: string;
@@ -262,7 +265,7 @@ export interface Settings {
   /** Modo de espacio de trabajo activo: Companion LoL o Arena Amigos. */
   appMode?: AppMode;
   /** Marca la versión del sistema visual para migrar preferencias por defecto sin pisar elecciones futuras. */
-  visualStyle?: 'v2' | 'v3' | 'v4' | 'v5';
+  visualStyle?: 'v2' | 'v3' | 'v4' | 'v5' | 'v6';
   density: 'comfortable' | 'compact';
   fontSize: 'sm' | 'md' | 'lg';
   /** Escala global de la ventana principal (0.8 – 1.25). */
@@ -286,10 +289,10 @@ export const defaultSettings = (): Settings => ({
   locale: 'es_MX',
   accent: 'amber',
   appMode: 'companion',
-  visualStyle: 'v5',
+  visualStyle: 'v6',
   density: 'compact',
   fontSize: 'md',
-  uiScale: 1,
+  uiScale: DEFAULT_UI_SCALE,
   motion: true,
   autoOpenLive: true,
   closeToTray: true,
@@ -338,8 +341,8 @@ export function mergeSettings(saved: Partial<Settings> | undefined): Settings {
       ? 'md'
       : (saved?.fontSize ?? base.fontSize);
   const upgradedScale =
-    (isPreV3 && saved?.uiScale === 0.92) || (saved?.visualStyle !== 'v5' && saved?.uiScale === 0.96)
-      ? 1
+    saved?.visualStyle !== 'v6' && (saved?.uiScale == null || saved.uiScale === 0.92 || saved.uiScale === 0.96 || saved.uiScale === 1)
+      ? DEFAULT_UI_SCALE
       : (saved?.uiScale ?? base.uiScale);
   return {
     ...base,
@@ -347,7 +350,7 @@ export function mergeSettings(saved: Partial<Settings> | undefined): Settings {
     accent: upgradedAccent,
     fontSize: upgradedFontSize,
     uiScale: upgradedScale,
-    visualStyle: 'v5',
+    visualStyle: 'v6',
     match: { ...base.match, ...saved?.match },
     autoImport: { ...defaultAutoImport(), ...saved?.autoImport },
     overlay: {

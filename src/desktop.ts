@@ -164,6 +164,12 @@ export const setHudMove = (on: boolean) => call('hud/move-rift', { on }).then(se
 export const minimizeWindow = () => call('window/minimize', {}).then(set);
 export const toggleMaximizeWindow = () => call('window/maximize', {}).then(set);
 export const closeWindow = () => call('window/close', {}).then(set);
+export const setWindowZoom = (scale: number) =>
+  apiFetch('/desktop/window/zoom', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scale }),
+  }).catch(() => null);
 export const checkUpdates = (manual = true) => call('updates/check', { manual }).then(set);
 export const downloadUpdate = () => call('updates/download', {}).then(set);
 export const installUpdate = () => call('updates/install', {}).then(set);

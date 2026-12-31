@@ -448,6 +448,19 @@ async fn api_request(
         return Ok(ApiResponse { status: 200, body: desktop_state_json(&ctx) });
     }
 
+    if pathname == "/desktop/window/zoom" {
+        if let Some(scale) = body.as_ref().and_then(|b| b["scale"].as_f64()) {
+            let safe = scale.clamp(0.8, 1.25);
+            let ah = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(w) = ah.get_webview_window("main") {
+                    let _ = w.set_zoom(safe);
+                }
+            });
+        }
+        return Ok(ApiResponse { status: 200, body: json!({ "ok": true }) });
+    }
+
     if pathname == "/desktop/window/close" {
         let to_tray = ctx.overlay.lock().unwrap().close_to_tray;
         if let Some(w) = app.get_webview_window("main") {
@@ -808,7 +821,17 @@ fn main() {
         })
         .setup(|app| {
             let ah = app.handle().clone();
-            let _ = init_main_window(&ah);
+            let init_zoom = std::fs::read_to_string(&ah.state::<AppCtx>().backup_file)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|v| {
+                    (v["settings"]["visualStyle"].as_str() == Some("v6"))
+                        .then(|| v["settings"]["uiScale"].as_f64())
+                        .flatten()
+                })
+                .unwrap_or(0.8)
+                .clamp(0.8, 1.25);
+            let _ = init_main_window(&ah, init_zoom);
             refresh_main(&ah);
 
             // Consultar el registro tarda: se hace aparte para no retrasar la ventana.

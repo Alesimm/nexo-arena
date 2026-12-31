@@ -46,10 +46,23 @@ function ArenaHome() {
           </p>
           <div className="hero-ctas">
             <Btn kind="primary" onClick={() => navigate('partida')}>
-              {pending ? 'Continuar partida' : 'Nueva partida'}
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M4.5 4.5 14 14m5.5-9.5L10 14M6 16l2 2m10-2-2 2M4 20l3-3m13 3-3-3" />
+              </svg>
+              <span>{pending ? 'Continuar partida' : 'Nueva partida'}</span>
             </Btn>
-            <Btn onClick={() => navigate('torneos/nuevo')}>Crear torneo</Btn>
-            <Btn onClick={() => navigate('salas')}>Salas en línea</Btn>
+            <Btn onClick={() => navigate('torneos/nuevo')}>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M8 4h8v5.5a4 4 0 0 1-8 0zM12 13.5V18m-3.8 2h7.6" />
+              </svg>
+              <span>Crear torneo</span>
+            </Btn>
+            <Btn onClick={() => navigate('salas')}>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M16 11a3 3 0 1 0-3-3m3 12v-1.8a3.8 3.8 0 0 0-3.8-3.8H6.3a3.8 3.8 0 0 0-3.8 3.8V20M9.2 11a3.8 3.8 0 1 0 0-7.6 3.8 3.8 0 0 0 0 7.6z" />
+              </svg>
+              <span>Salas en línea</span>
+            </Btn>
           </div>
         </section>
 
