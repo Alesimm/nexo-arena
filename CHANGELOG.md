@@ -1,5 +1,12 @@
 # Historial de cambios
 
+## 1.15.2 — 31/12/2026
+
+**Corregido**
+- Las ventanas del overlay (`HUD`, `Panel`, `Marcador` y `Aumentos`) se marcan explícitamente con `WS_EX_TOOLWINDOW` y sin `WS_EX_APPWINDOW` para no aparecer en Alt+Tab ni en Vista de tareas.
+- La ventana dueña oculta del overlay ya no lleva el título `VeyraLoL` (evita miniaturas vacías sin icono en el selector de ventanas).
+- La ventana principal ya no oculta su WebView interno al minimizarse o pasar a segundo plano, evitando que aparezca vacía en blanco en Alt+Tab o al volver a abrirla. Sigue pausando animaciones (`html.asleep`) y liberando memoria a los 5 s.
+
 ## 1.15.1 — 30/12/2026
 
 **Corregido**

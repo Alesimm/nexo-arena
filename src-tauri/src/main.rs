@@ -216,19 +216,10 @@ fn covered_share(a: PhysRect, b: PhysRect) -> f64 {
     (w.max(0) as f64 * h.max(0) as f64) / (a.width as f64 * a.height as f64).max(1.0)
 }
 
-/// El motor de la ventana principal está apagado (lleva un rato oculta).
-static MAIN_OFF: AtomicBool = AtomicBool::new(false);
-
-/// Vuelve a encender la ventana principal. Hay que llamarla antes de mostrarla. Solo en el hilo principal.
-pub fn wake_main(w: &WebviewWindow) {
-    if MAIN_OFF.swap(false, Ordering::Relaxed) {
-        let webview: &tauri::Webview = w.as_ref();
-        let _ = webview.show();
-    }
-}
-
 /// Decide si la ventana principal merece recursos: oculta, minimizada o tapada entera por el juego, deja de
-/// repintar al momento; si sigue así unos segundos, suelta memoria. Solo en el hilo principal.
+/// repintar al momento (`html.asleep`) y suelta memoria a los 5 s. No se llama a `webview.hide()` porque
+/// deja el marco `Tauri Window` visible con el WebView interno oculto (tarjeta vacía en blanco en Alt+Tab).
+/// Solo en el hilo principal.
 pub fn refresh_main(app: &AppHandle) {
     static TURN: AtomicU64 = AtomicU64::new(0);
 
@@ -243,9 +234,6 @@ pub fn refresh_main(app: &AppHandle) {
         (Some(g), Ok(p), Ok(s)) => covered_share(PhysRect { x: p.x, y: p.y, width: s.width as i32, height: s.height as i32 }, g) > 0.97,
         _ => false,
     };
-    if visible {
-        wake_main(&w);
-    }
     let awake = visible && !covered;
     if !set_awake("main", awake) {
         return;
@@ -266,12 +254,6 @@ pub fn refresh_main(app: &AppHandle) {
                 return;
             }
             set_low_memory(&w, true);
-            // Tapada por el juego sigue «visible» para Windows; solo se apaga del todo si está oculta.
-            if !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false) {
-                let webview: &tauri::Webview = w.as_ref();
-                let _ = webview.hide();
-                MAIN_OFF.store(true, Ordering::Relaxed);
-            }
         });
     });
 }

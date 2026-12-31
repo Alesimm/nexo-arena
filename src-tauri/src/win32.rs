@@ -130,10 +130,30 @@ pub fn overlay_owner() -> Option<isize> {
     use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP};
     static OWNER: std::sync::OnceLock<Option<isize>> = std::sync::OnceLock::new();
     *OWNER.get_or_init(|| unsafe {
-        CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), w!("VeyraLoL"), WS_POPUP, 0, 0, 0, 0, None, None, None, None)
+        CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None)
             .ok()
             .map(|h| h.0 as isize)
     })
+}
+
+/// Marca una ventana como auxiliar (`WS_EX_TOOLWINDOW`) y le quita `WS_EX_APPWINDOW` para que Windows
+/// nunca la liste en Alt+Tab ni en Vista de tareas, aunque sea visible y esté encima del juego.
+#[cfg(windows)]
+pub fn hide_from_task_switcher(hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    };
+    unsafe {
+        let h = HWND(hwnd as *mut _);
+        let cur = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let next = (cur | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+        if next != cur {
+            let _ = SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
 }
 
 pub fn hotkey_vks(hotkey: &str) -> Vec<i32> {

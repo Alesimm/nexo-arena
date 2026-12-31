@@ -1,6 +1,6 @@
 [package]
 name = "veyralol"
-version = "1.15.1"
+version = "1.15.2"
 license = "MIT"
 description = "VeyraLoL — Compañero de League of Legends nativo en Rust + Tauri v2"
 authors = ["Alesimm"]

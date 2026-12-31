@@ -327,6 +327,10 @@ fn ensure_overlay_window(
         b = b.owner_raw(hwnd);
     }
     let win = b.build().ok()?;
+    #[cfg(windows)]
+    if let Ok(h) = win.hwnd() {
+        crate::win32::hide_from_task_switcher(h.0 as isize);
+    }
     set_crisp_icons(&win);
     Some(win)
 }
@@ -667,7 +671,6 @@ pub fn sync_main_window_geometry(app: &AppHandle, route: Option<String>) {
     let ah = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(w) = ah.get_webview_window("main") {
-            crate::wake_main(&w);
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
