@@ -108,7 +108,9 @@ export function recommendItems(champ: Champ, allItems: MetaItem[], enemyChamps: 
   const arch = archetypeOf(champ);
   const enemyComp = teamComposition(enemyChamps);
   const completed = allItems.filter((it) => isCompleted(it, mapId));
-  const bootsPool = allItems.filter((it) => it.purchasable && it.maps[String(mapId)] !== false && hasTag(it, 'Boots') && it.gold >= 900 && it.into.length === 0);
+  // Las de nivel 3 son un premio de misión, no una compra: se descartan las que salen de otras botas terminadas.
+  const finishedBoots = allItems.filter((it) => it.purchasable && it.maps[String(mapId)] !== false && hasTag(it, 'Boots') && it.gold >= 900);
+  const bootsPool = finishedBoots.filter((it) => !it.from.some((id) => finishedBoots.some((b) => b.id === Number(id))));
   const used = new Set<number>();
 
   // 1) Botas adaptadas al rival o al arquetipo
@@ -196,15 +198,15 @@ export function recommendItems(champ: Champ, allItems: MetaItem[], enemyChamps: 
   }
   if (enemyComp.apPct >= 60) {
     addSit(
-      arch === 'tank' ? [2504, 3065, 4401] : arch === 'mage' ? [3102, 3157] : [3156, 3091, 3139],
-      (it) => (hasTag(it, 'SpellBlock') ? 3 : 0),
+      arch === 'enchanter' ? [3190, 3222] : arch === 'tank' ? [2504, 3065, 4401] : arch === 'mage' ? [3102, 3157] : [3156, 3091, 3139],
+      (it) => (arch !== 'enchanter' && hasTag(it, 'SpellBlock') ? 3 : 0),
       'Resistencia mágica contra daño AP rival',
     );
   }
   if (enemyComp.adPct >= 60) {
     addSit(
-      arch === 'mage' || arch === 'assassin-ap' ? [3157] : arch === 'tank' ? [3075, 3143, 3110] : [6333, 3026],
-      (it) => (hasTag(it, 'Armor') ? 3 : 0),
+      arch === 'enchanter' ? [3190, 3109] : arch === 'mage' || arch === 'assassin-ap' ? [3157] : arch === 'tank' ? [3075, 3143, 3110] : arch === 'marksman' ? [3026] : [6333, 3026],
+      (it) => (arch !== 'enchanter' && hasTag(it, 'Armor') ? 3 : 0),
       'Armadura contra exceso de daño físico',
     );
   }
@@ -406,18 +408,19 @@ export function recommendBuildVariants(
       order.push(bootItem.item);
     }
     pushComps(nextCore[1]?.item);
+    const placed = new Set(nextCore.map((c) => c.item.id));
     const compSix = [
       ...(nextCore[0] ? [nextCore[0].item] : []),
       ...(bootItem ? [bootItem.item] : []),
       ...nextCore.slice(1).map((c) => c.item),
-      ...plan.situational.slice(0, 2).map((s) => s.item),
+      ...plan.situational.filter((s) => !placed.has(s.item.id)).slice(0, 5 - nextCore.length).map((s) => s.item),
     ].slice(0, 6);
     return { ...plan, boots: bootItem, core: nextCore, buildOrder: order.slice(0, 10), completed: compSix };
   };
 
   const makeStyle = (id: string, label: string, subtitle: string, ids: number[], tag?: string, bootId?: number): BuildVariant | null => {
     const usedStyle = new Set<number>();
-    const items = pickByIdsOrScore(completed, ids, () => 1, 3, usedStyle).map((item) => ({ item, reason: subtitle }));
+    const items = pickByIdsOrScore(completed, ids, () => 0, 3, usedStyle).map((item) => ({ item, reason: subtitle }));
     if (items.length < 2) return null;
     return { id, label, subtitle, tag, plan: rebuildForCore(base, items, bootId) };
   };
@@ -436,7 +439,7 @@ export function recommendBuildVariants(
       enchanter: [6617, 3107, 3504, 3222],
       fighter: [6610, 3071, 3053, 6333],
     };
-    const coreAram = pickByIdsOrScore(completed, aramIds[arch], () => 1, 3, usedAram).map((item) => ({ item, reason: 'Óptimo en peleas constantes de ARAM' }));
+    const coreAram = pickByIdsOrScore(completed, aramIds[arch], () => 0, 3, usedAram).map((item) => ({ item, reason: 'Óptimo en peleas constantes de ARAM' }));
     if (coreAram.length) metaPlan = rebuildForCore(base, coreAram);
   }
 
@@ -449,7 +452,8 @@ export function recommendBuildVariants(
   }
   const pushCounter = (ids: number[], reason: string) => {
     if (counterCore.length >= 3) return;
-    const hit = pickByIdsOrScore(completed, ids, () => 1, 1, counterUsed)[0];
+    // Solo lo que de verdad responde al rival: sin respaldo, para no colar el objeto más caro de la tienda.
+    const hit = pickByIdsOrScore(completed, ids, () => 0, 1, counterUsed)[0];
     if (hit) counterCore.push({ item: hit, reason });
   };
   if (healers.length > 0) {
@@ -460,19 +464,19 @@ export function recommendBuildVariants(
   }
   if (enemyComp.tankCount >= 2 || laneOpponent?.tags.includes('Tank')) {
     pushCounter(
-      arch === 'mage' || arch === 'assassin-ap' ? [6653, 3135, 3137] : arch === 'marksman' ? [3036, 3153, 3033] : [3071, 3153, 3036],
+      arch === 'enchanter' ? [] : arch === 'mage' || arch === 'assassin-ap' ? [6653, 3135, 3137] : arch === 'marksman' ? [3036, 3153, 3033] : [3071, 3153, 3036],
       'Counter a tanques y vida alta',
     );
   }
   if (enemyComp.apPct >= 60 || (laneOpponent && laneOpponent.info.magic >= 7)) {
     pushCounter(
-      arch === 'tank' ? [2504, 3065] : arch === 'mage' ? [3102, 3157] : [3156, 3091, 3139],
+      arch === 'enchanter' ? [3190, 3222] : arch === 'tank' ? [2504, 3065] : arch === 'mage' ? [3102, 3157] : [3156, 3091, 3139],
       'Counter a daño mágico (AP)',
     );
   }
   if (enemyComp.adPct >= 60 || (laneOpponent && laneOpponent.info.attack >= 7)) {
     pushCounter(
-      arch === 'mage' || arch === 'assassin-ap' ? [3157] : arch === 'tank' ? [3075, 3143, 3110] : [6333, 3026],
+      arch === 'enchanter' ? [3190, 3109] : arch === 'mage' || arch === 'assassin-ap' ? [3157] : arch === 'tank' ? [3075, 3143, 3110] : arch === 'marksman' ? [3026] : [6333, 3026],
       'Counter a daño físico (AD)',
     );
   }

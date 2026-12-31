@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { PHASE_LABEL, scoutRiotAccounts, setDemo, type ChampSelectState, type RiotAccountScout } from '../bridge/client';
-import { classifyMatchWorth } from '../core/live';
+import { classifyMatchWorth, isLoading } from '../core/live';
 import { useActiveBuild } from '../core/activeBuild';
 import { toLanePos } from '../core/roles';
 import { selectOpponent, selectPosition } from '../core/selectRole';
@@ -220,6 +220,7 @@ export function LivePage() {
     );
   }
 
+  const loading = isLoading(view.live);
   const allRows = view.pairs.flatMap((p) => [p.blue, p.red]).filter((r): r is NonNullable<typeof r> => Boolean(r));
   const focusRow = view.me ?? allRows[0];
   const focusPair = view.pairs.find((p) => p.blue === focusRow || p.red === focusRow);
@@ -241,7 +242,7 @@ export function LivePage() {
       <header className="page-head">
         <div>
           <div className="row gap-s center-y wrap">
-            <h1>En vivo</h1>
+            <h1>{loading ? 'Cargando partida' : 'En vivo'}</h1>
             {liveClass && (
               <span className={cx('scout-tag', liveClass.visibility === 'private' ? 'good' : 'info')}>
                 {liveClass.label}
@@ -282,7 +283,7 @@ export function LivePage() {
         </div>
       </header>
       {scoutMsg && <div className="notice">{scoutMsg}</div>}
-      <MyTiles view={view} />
+      {!loading && <MyTiles view={view} />}
       {liveLayout === 'poro' ? (
         <PorofessorCards view={view} scouts={scouts} />
       ) : liveLayout === 'cards' ? (
@@ -302,7 +303,8 @@ export function LivePage() {
           live={Boolean(view.me)}
           keystone={view.live.active?.keystone}
           ownedIds={view.me?.p.items?.flatMap((it) => Array.from({ length: Math.max(1, it.count) }, () => it.id))}
-          gameTime={view.live.gameTime}
+          gameTime={loading ? undefined : view.live.gameTime}
+          loading={loading}
           currentCs={focusRow.p.cs}
         />
       )}

@@ -48,6 +48,8 @@ export interface TeamTotals {
 
 export interface LiveGame {
   gameTime: number;
+  /** LoL ya informa durante la pantalla de carga, con el reloj parado. */
+  stage?: 'loading' | 'playing' | 'ended';
   gameMode?: string;
   me: string | null;
   active: {

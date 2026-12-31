@@ -1377,6 +1377,7 @@ html[data-font='lg'] body { font-size: 15px; }
 .blitz-card .rt-row.keys img { width: 38px; height: 38px; }
 .build-start { display: flex; flex-wrap: wrap; gap: 12px 32px; }
 .build-route { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.build-route.seven { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .build-route li { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; border-radius: var(--radius); text-align: center; }
 .build-route li.next { border-color: var(--accent); }
 .build-route li.done .route-icon img, .build-route li.done .route-parts { opacity: .45; }
@@ -1387,7 +1388,7 @@ html[data-font='lg'] body { font-size: 15px; }
 .build-route li.done .route-icon b { background: var(--ok); border-color: var(--ok); color: #06140d; }
 .build-route strong { min-height: 2.5em; margin-top: 3px; font-size: 11.5px; font-weight: 600; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .build-route small { color: var(--muted); font-size: max(11px, var(--fine)); font-variant-numeric: tabular-nums; }
-.route-parts { display: flex; justify-content: center; gap: 3px; min-height: 24px; }
+.route-parts { display: flex; align-items: center; justify-content: center; max-width: 100%; gap: 3px; min-height: 24px; }
 .route-parts img { min-width: 0; flex: 0 1 24px; height: auto; aspect-ratio: 1; }
 .build-situ { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .build-situ > span { display: flex; align-items: center; gap: 9px; min-width: 0; }
@@ -1402,7 +1403,7 @@ html[data-font='lg'] body { font-size: 15px; }
 .lane-pick button:hover { color: var(--text); }
 .lane-pick button.on { background: var(--accent-soft); color: var(--accent-text); }
 @container (max-width: 1040px) { .blitz-main { grid-template-columns: minmax(0, 1fr); } .rune-tree { max-width: 560px; gap: 48px; } .rune-options { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); } }
-@container (max-width: 700px) { .blitz-body { grid-template-columns: minmax(0, 1fr); } .build-route { grid-template-columns: repeat(3, minmax(0, 1fr)); } .build-situ { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 700px) { .blitz-body { grid-template-columns: minmax(0, 1fr); } .build-route, .build-route.seven { grid-template-columns: repeat(3, minmax(0, 1fr)); } .build-situ { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* ───────── HUD: fosos y ruta de compra ───────── */
 .pit { --c: #d9d6cf; position: absolute; transform: translate(-50%, -50%); display: grid; place-items: center; border-radius: 50%; background: rgba(8, 10, 12, .72); color: #f0eee9; animation: pitIn .28s cubic-bezier(.2, .9, .3, 1.2); }
@@ -2192,6 +2193,8 @@ html.viewing { overflow: hidden; }
 .hud-bar i { display: block; height: 100%; background: var(--accent-hover); transform-origin: left; }
 .hud-buy.ready .hud-bar i { background: var(--ok); }
 .hud-route { gap: 3px; padding: 0 7px 7px; }
+.hud-upgrade { display: flex; align-items: center; gap: 7px; padding: 0 9px 7px 7px; color: var(--ok); font-size: 11.5px; }
+.hud-upgrade img { border-radius: 3px; display: block; }
 .hud-route span { border-radius: 3px; }
 .hud-route img { border-radius: 3px; display: block; }
 .hud-route .done { box-shadow: none; opacity: .4; }

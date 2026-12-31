@@ -12,8 +12,17 @@ export const toLanePos = (raw?: string | null): LanePos | null => ALIAS[String(r
 
 const SMITE = 11;
 export const JUNGLE_PETS = [1101, 1102, 1103];
-/** Atlas del Mundo y todas sus mejoras. */
-const SUPPORT_ITEMS = new Set([3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877]);
+/** Objeto de soporte: se compra al salir, mejora solo con la misión y al final se elige gratis una de las cinco formas. */
+export const WORLD_ATLAS = 3865;
+/** Misión terminada: falta elegir la forma final en la tienda. */
+export const SUPPORT_READY = 3867;
+export const SUPPORT_UPGRADES = [3869, 3870, 3871, 3876, 3877];
+const SUPPORT_ITEMS = new Set([WORLD_ATLAS, 3866, SUPPORT_READY, ...SUPPORT_UPGRADES]);
+export const isSupportItem = (id: number) => SUPPORT_ITEMS.has(id);
+export const isSupportUpgrade = (id: number) => SUPPORT_UPGRADES.includes(id);
+
+/** Objetos que caben en la build final: al tirador su misión le pasa las botas a un hueco aparte. */
+export const buildSlots = (position: LanePos | null | undefined) => (position === 'BOTTOM' ? 7 : 6);
 
 export interface RoleClue {
   position?: string | null;

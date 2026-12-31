@@ -1,5 +1,23 @@
 # Historial de cambios
 
+## 1.15.3 — 31/12/2026
+
+**Corregido**
+- El HUD (subir habilidad, minimapa, oro y compra) y el marcador automático ya no salen en la pantalla de carga: esperan a que empiece la partida y a que la interfaz del juego esté en pantalla. La app y la bandeja dicen «Cargando partida» mientras tanto.
+- Las builds de soporte enseñan su objeto: el Mapamundi de salida y la mejora que le toca a cada campeón, marcada como gratis. También se incluye al importar los objetos al cliente.
+- El HUD ya no propone comprar la mejora de soporte. Al completar la misión avisa de que la tienes gratis en la tienda.
+- El plan de partida se queda visible durante la carga; antes desaparecía justo cuando había tiempo de leerlo.
+- Una línea igualada se mostraba como «EVEN» y daba por hecho que ganaba el rival. Ahora dice «igualada» y no inventa un consejo.
+- Las rutas ya no juntan objetos que el juego no deja llevar a la vez (por ejemplo, Dominik y Recordatorio Mortal), y el HUD no propone uno que choque con lo que ya llevas.
+- Las botas de nivel 3, que son un premio de misión, ya no aparecen como compra.
+- A los encantadores ya no se les recomiendan objetos de luchador contra el daño físico.
+- Las botas de la runa Calzado Mágico cuentan como botas al calcular la siguiente compra.
+
+**Mejorado**
+- La ruta del tirador tiene siete objetos, porque desde la temporada 2026 sus botas pasan al hueco de misión.
+- Las builds con pocas partidas ya no enseñan un porcentaje de victorias, y la de alto elo solo aparece con muestra suficiente.
+- Los componentes de cada objeto caben en su columna en ventanas pequeñas.
+
 ## 1.15.2 — 31/12/2026
 
 **Corregido**

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { matchBuild, parseActiveBuild } from '../src/core/activeBuild';
-import { computeBuyPlan } from '../src/core/buy';
-import { inferTeamPositions } from '../src/core/roles';
+import { itemBlocks } from '../src/core/autoImport';
+import { computeBuyPlan, ownsItem } from '../src/core/buy';
+import { clash, compatible } from '../src/core/itemGroups';
+import { isLoading, liveClock } from '../src/core/live';
+import { buildSlots, inferTeamPositions } from '../src/core/roles';
 import { computeMapTimers, computeNextSkillKey } from '../src/core/timers';
-import { isFinished, startersForRole, variantForKeystone, type LiveVariant } from '../src/core/variants';
+import { completedForRole, isFinished, startersForRole, supportUpgradeFor, variantForKeystone, type LiveVariant } from '../src/core/variants';
 import type { Champ } from '../src/data/ddragon';
 import type { MetaItem, RuneRec } from '../src/data/meta';
 
@@ -102,6 +105,85 @@ describe('salida y build por rol', () => {
     expect(matchBuild(b, 'LeeSin', 11, 1000 + 4 * 3600_000)).toBeNull();
     expect(parseActiveBuild('{roto')).toBeNull();
   });
+});
+
+describe('objeto de soporte y huecos por rol', () => {
+  const shop = Object.fromEntries(
+    [
+      ...[3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877].map((id) => item(id, { gold: 400, from: id >= 3869 ? ['3867'] : [], into: id === 3867 ? ['3869', '3870'] : [] })),
+      ...[1, 2, 3, 4, 5, 6, 7].map((id) => item(id, { gold: 3000 })),
+      item(1001, { gold: 300, tags: ['Boots'], into: ['3006'] }),
+      item(3006, { gold: 1100, tags: ['Boots'], from: ['1001'] }),
+      item(2422, { gold: 300, tags: ['Boots'], into: ['3006'] }),
+      item(2003, { gold: 50, tags: ['Consumable'] }),
+    ].map((x) => [x.id, x]),
+  );
+  const list = (...n: number[]) => n.map((id) => shop[id]);
+  const fighter = { tags: ['Fighter'], info: { attack: 8, magic: 2, defense: 5 } } as unknown as Champ;
+  const as = (...tags: string[]) => ({ ...fighter, tags }) as Champ;
+
+  it('usa la mejora que se lleva de verdad y, sin datos, la del estilo del campeón', () => {
+    expect(supportUpgradeFor([1, 3876, 3869], as('Mage'), shop)?.id).toBe(3876);
+    expect([as('Support', 'Mage'), as('Support', 'Tank'), as('Tank'), as('Mage'), as('Marksman')].map((c) => supportUpgradeFor([1, 2], c, shop)?.id)).toEqual([3870, 3869, 3869, 3871, 3877]);
+    expect(supportUpgradeFor([], as('Mage'), {})).toBeNull();
+  });
+
+  it('el soporte lleva su objeto y cinco más; el tirador, siete; el resto, seis', () => {
+    const plan = { completed: list(1, 3006, 2, 3, 4, 5), situational: list(5, 6, 7).map((x) => ({ item: x, reason: '' })) };
+    expect(ids(completedForRole(plan, 'UTILITY', shop[3870]))).toEqual([3870, 1, 3006, 2, 3, 4]);
+    expect(ids(completedForRole(plan, 'BOTTOM', null))).toEqual([1, 3006, 2, 3, 4, 5, 6]);
+    expect(ids(completedForRole(plan, 'TOP', null))).toEqual([1, 3006, 2, 3, 4, 5]);
+    expect([buildSlots('BOTTOM'), buildSlots('UTILITY'), buildSlots(null)]).toEqual([7, 6, 6]);
+  });
+
+  const buy = (ownedIds: number[], slots = 6, pathIds = [3870, 1, 3006, 2, 3, 4]) => computeBuyPlan({ gold: 0, gameTime: 500, ownedIds, coreIds: [], pathIds, situationalIds: [6, 7], slots, itemsById: shop });
+
+  it('nunca manda comprar el objeto de soporte, pero avisa cuando la mejora está lista', () => {
+    expect(buy([3865])).toMatchObject({ target: { id: 1 } });
+    expect(buy([3865])?.upgrade).toBeUndefined();
+    expect(buy([3867])).toMatchObject({ target: { id: 1 }, upgrade: { id: 3870 } });
+    expect(buy([3869, 1])?.upgrade).toBeUndefined();
+    expect(ownsItem(shop, [3869], 3870)).toBe(true);
+    expect(ownsItem(shop, [3867], 3870)).toBe(false);
+  });
+
+  it('con los huecos llenos no recomienda un objeto que no cabe', () => {
+    expect(buy([3870, 1, 3006, 2, 3])?.target.id).toBe(4);
+    expect(buy([3870, 1, 3006, 2, 3, 4, 2003])).toBeNull();
+    expect(buy([1, 3006, 2, 3, 4, 5], 7, [1, 3006, 2, 3, 4, 5, 6])?.target.id).toBe(6);
+  });
+
+  it('nunca junta objetos que el juego no deja llevar a la vez', () => {
+    const adc = Object.fromEntries([1, 2, 3036, 3033, 3026].map((id) => [id, item(id, { gold: 3000 })]));
+    const pick = (...n: number[]) => n.map((id) => adc[id]);
+    expect(ids(compatible(pick(1, 3036, 3033, 1, 3026)))).toEqual([1, 3036, 3026]);
+    expect(clash(3036, 3036)).toBe(false);
+    const next = computeBuyPlan({ gold: 0, gameTime: 900, ownedIds: [1, 3033, 3006], coreIds: [], pathIds: [1, 3036, 3026], itemsById: { ...adc, 3006: shop[3006] } });
+    expect(next?.target.id).toBe(3026);
+  });
+
+  it('descuenta las botas regaladas por la runa', () => {
+    expect(buy([1, 2422])).toMatchObject({ target: { id: 3006 }, remaining: 800 });
+  });
+
+  it('exporta la salida y la mejora de soporte sin repetir objetos', () => {
+    const build = { starter: { ids: [2003, 2003] }, core: { ids: [1, 2, 3] }, boots: { ids: [3006] }, extraItems: [3871, 1, 2, 5] };
+    expect(itemBlocks(build, [3865, 2003, 2003])).toEqual([
+      { type: 'Inicio', items: [3865, 2003, 2003] },
+      { type: 'Mejora de soporte', items: [3871] },
+      { type: 'Núcleo', items: [1, 2, 3] },
+      { type: 'Botas', items: [3006] },
+      { type: 'Situacionales', items: [5] },
+    ]);
+  });
+});
+
+it('distingue la pantalla de carga de la partida en marcha', () => {
+  expect(isLoading({ stage: 'loading' })).toBe(true);
+  expect(isLoading({ stage: 'playing' })).toBe(false);
+  expect(isLoading(null)).toBe(false);
+  expect(liveClock({ stage: 'loading', gameTime: 0 })).toBe('Cargando');
+  expect(liveClock({ stage: 'playing', gameTime: 65 })).toBe('1:05');
 });
 
 describe('habilidad recomendada', () => {

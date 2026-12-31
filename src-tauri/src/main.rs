@@ -942,6 +942,7 @@ fn main() {
                 let overlay_tmp = overlay_file.with_extension("json.tmp");
                 let mut last_saved = String::new();
                 let mut idle_since: Option<std::time::Instant> = None;
+                let mut hud_was_ready = false;
                 loop {
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                     let ctx = ah_poll.state::<AppCtx>();
@@ -1030,7 +1031,12 @@ fn main() {
 
                     let snap_game = {
                         let mut ov = ctx.overlay.lock().unwrap();
-                        if now_live != ov.in_game {
+                        let live = &snap["live"];
+                        let playing = now_live && live["stage"].as_str() == Some("playing");
+                        let stage_changed = ov.set_stage(playing, live["gameTime"].as_f64().unwrap_or(0.0), now_ms());
+                        let ready = ov.hud_ready(now_ms());
+                        let hud_changed = std::mem::replace(&mut hud_was_ready, ready) != ready;
+                        if now_live != ov.in_game || stage_changed || hud_changed {
                             ov.in_game = now_live;
                             if !now_live {
                                 Some(ov.apply_mode_state("hidden"))
@@ -1098,12 +1104,12 @@ fn main() {
                     }
                     let rect = {
                         let mut ov = ctx.overlay.lock().unwrap();
-                        if !ov.in_game {
+                        if !ov.playing {
                             ov.hud_detected = None;
                             prev = (None, None);
                         }
                         let wants = ov.config.show_skill_glow || ov.config.show_minimap_timers;
-                        if ov.in_game && ov.lol_focused && ov.config.enabled && wants && !ov.hud_moving && ov.mode != "panel" { ov.lol_rect } else { None }
+                        if ov.playing && ov.lol_focused && ov.config.enabled && wants && !ov.hud_moving && ov.mode != "panel" { ov.lol_rect } else { None }
                     };
                     let Some(r) = rect else {
                         wait_ms = 1000;
@@ -1132,8 +1138,9 @@ fn main() {
                     };
                     prev = now;
                     let fresh = hud_detect::to_json(skills, map, w, h);
-                    let done = {
+                    let (done, first_seen) = {
                         let mut ov = ctx.overlay.lock().unwrap();
+                        let was_ready = ov.hud_ready(now_ms());
                         let mut merged = ov.hud_detected.clone().filter(|d| d["aspect"] == fresh["aspect"]).unwrap_or_else(|| fresh.clone());
                         for key in ["skills", "minimap"] {
                             if fresh[key].is_object() {
@@ -1142,9 +1149,14 @@ fn main() {
                         }
                         let done = merged["skills"].is_object() && merged["minimap"].is_object();
                         ov.hud_detected = Some(merged);
-                        done
+                        let first_seen = (!was_ready && ov.hud_ready(now_ms())).then(|| ov.snapshot(false, false));
+                        (done, first_seen)
                     };
-                    push_desktop(&ah_hud);
+                    // Primera vez que se ve la interfaz del juego: el HUD sale ya, y ya en su sitio.
+                    match first_seen {
+                        Some(s) => dispatch_overlay_sync(&ah_hud, s),
+                        None => push_desktop(&ah_hud),
+                    }
                     // Algo visible que no coincide con lo anterior: puede haber cambiado la escala y se confirma enseguida.
                     let moved = (now.0.is_some() && skills.is_none()) || (now.1.is_some() && map.is_none());
                     misses = if done || moved { 0 } else { misses + 1 };

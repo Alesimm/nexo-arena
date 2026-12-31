@@ -28,7 +28,7 @@ pub struct OverlayConfig {
 
 impl OverlayConfig {
     /// ¿Hay algo activado que se dibuje sobre la partida?
-    fn any_hud(&self) -> bool {
+    pub fn any_hud(&self) -> bool {
         self.show_skill_glow || self.show_minimap_timers || self.show_cs_gold || self.show_back_advice || self.show_jungle_path
     }
 }
@@ -54,7 +54,12 @@ impl Default for OverlayConfig {
 
 pub struct OverlayState {
     pub mode: String,
+    /// LoL ya responde, también durante la pantalla de carga: vale para preparar ventanas y abrir el panel.
     pub in_game: bool,
+    /// Partida en marcha de verdad: ni pantalla de carga ni pantalla de victoria.
+    pub playing: bool,
+    pub playing_since: u64,
+    pub game_time: f64,
     pub lol_focused: bool,
     pub lol_rect: Option<PhysRect>,
     pub close_to_tray: bool,
@@ -85,6 +90,9 @@ impl Default for OverlayState {
         Self {
             mode: "hidden".into(),
             in_game: false,
+            playing: false,
+            playing_since: 0,
+            game_time: 0.0,
             lol_focused: false,
             lol_rect: None,
             close_to_tray: true,
@@ -142,7 +150,8 @@ impl OverlayState {
 #[derive(Clone)]
 pub struct OverlaySnapshot {
     pub mode: String,
-    pub in_game: bool,
+    pub playing: bool,
+    pub hud_ready: bool,
     pub lol_focused: bool,
     pub lol_rect: Option<PhysRect>,
     pub compact_moving: bool,
@@ -161,16 +170,40 @@ pub struct OverlaySnapshot {
 impl OverlaySnapshot {
     /// ¿Debe verse el HUD ahora mismo?
     fn wants_hud(&self) -> bool {
-        self.hud_preview || self.hud_moving || (self.config.enabled && self.config.any_hud() && self.in_game && self.lol_focused)
+        self.hud_preview || self.hud_moving || (self.config.enabled && self.config.any_hud() && self.hud_ready && self.lol_focused)
     }
 
     /// El marcador se mantiene a la vista toda la partida si el usuario lo ha activado.
     fn keeps_compact(&self) -> bool {
-        self.config.enabled && self.config.auto_show && self.in_game && self.lol_focused
+        self.config.enabled && self.config.auto_show && self.playing && self.lol_focused
     }
 }
 
+/// Si no se consigue medir la interfaz de LoL, el HUD sale igualmente, en su posición calculada, pasado este tiempo.
+const HUD_UNMEASURED_AFTER_MS: u64 = 12_000;
+const HUD_UNMEASURED_AFTER_GAME_S: f64 = 15.0;
+
 impl OverlayState {
+    /// Apunta en qué fase está la partida. Devuelve `true` si empieza o deja de jugarse.
+    pub fn set_stage(&mut self, playing: bool, game_time: f64, now: u64) -> bool {
+        self.game_time = game_time;
+        if self.playing == playing {
+            return false;
+        }
+        self.playing = playing;
+        self.playing_since = if playing { now } else { 0 };
+        true
+    }
+
+    /// ¿Está ya en pantalla la interfaz de LoL? Las habilidades y el minimapa se colocan sobre ella: además de
+    /// que la partida haya empezado, se espera a haberla visto (en la carga y al reconectar no existe).
+    pub fn hud_ready(&self, now: u64) -> bool {
+        let anchored = self.config.show_skill_glow || self.config.show_minimap_timers;
+        let seen = self.hud_detected.as_ref().is_some_and(|d| d["skills"].is_object() || d["minimap"].is_object());
+        let waited = self.game_time >= HUD_UNMEASURED_AFTER_GAME_S && now.saturating_sub(self.playing_since) >= HUD_UNMEASURED_AFTER_MS;
+        self.playing && (!anchored || seen || waited)
+    }
+
     /// Siguiente ventana que conviene dejar preparada, o ninguna si ya están todas.
     pub fn next_to_prewarm(&self, augments: bool, exists: impl Fn(&str) -> bool) -> Option<&'static str> {
         let c = &self.config;
@@ -181,7 +214,7 @@ impl OverlayState {
     /// Calcula el modo efectivo y devuelve una instantánea lista para despachar al hilo UI.
     pub fn apply_mode_state(&mut self, req_mode: &str) -> OverlaySnapshot {
         let mut next = if req_mode == "auto" {
-            if self.config.auto_show && self.in_game && self.lol_focused {
+            if self.config.auto_show && self.playing && self.lol_focused {
                 "compact"
             } else {
                 "hidden"
@@ -219,7 +252,8 @@ impl OverlayState {
     pub fn snapshot(&self, focus_panel: bool, focus_compact: bool) -> OverlaySnapshot {
         OverlaySnapshot {
             mode: self.mode.clone(),
-            in_game: self.in_game,
+            playing: self.playing,
+            hud_ready: self.hud_ready(now_ms()),
             lol_focused: self.lol_focused,
             lol_rect: self.lol_rect,
             compact_moving: self.compact_moving,
@@ -748,6 +782,36 @@ mod tests {
         assert_eq!(main_window_size(1536.0, 824.0), (1413.0, 780.0), "1080p al 125 %");
         assert_eq!(main_window_size(1366.0, 728.0), (1320.0, 704.0), "portátil pequeño");
         assert_eq!(main_window_size(900.0, 500.0), (960.0, 620.0), "nunca por debajo del mínimo");
+    }
+
+    #[test]
+    fn hud_waits_for_the_game_interface() {
+        let mut ov = OverlayState::default();
+        ov.config.enabled = true;
+        ov.config.auto_show = true;
+        ov.lol_focused = true;
+        ov.in_game = true;
+        assert!(!ov.set_stage(false, 0.0, 1_000));
+        let snap = ov.snapshot(false, false);
+        assert!(!snap.wants_hud() && !snap.keeps_compact(), "pantalla de carga");
+
+        assert!(ov.set_stage(true, 1.0, 100_000));
+        assert!(!ov.hud_ready(101_000), "aún no se ha visto la interfaz");
+        assert!(ov.snapshot(false, false).keeps_compact(), "el marcador no depende de ella");
+        ov.hud_detected = Some(serde_json::json!({ "skills": null, "minimap": { "size": 0.2 } }));
+        assert!(ov.hud_ready(101_000));
+
+        // Sin poder medirla, sale pasado un tiempo; al reconectar el reloj ya va alto y manda la espera.
+        ov.hud_detected = Some(serde_json::json!({ "skills": null, "minimap": null }));
+        ov.game_time = 900.0;
+        assert!(!ov.hud_ready(105_000));
+        assert!(ov.hud_ready(112_000));
+
+        ov.config.show_skill_glow = false;
+        ov.config.show_minimap_timers = false;
+        assert!(ov.hud_ready(100_001), "lo demás no se apoya en la interfaz");
+        assert!(ov.set_stage(false, 1800.0, 200_000));
+        assert!(!ov.hud_ready(300_000), "partida terminada");
     }
 
     #[test]

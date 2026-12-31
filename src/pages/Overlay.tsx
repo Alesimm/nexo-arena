@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isTauri, startWindowDrag } from '../bridge/api';
 import { scoutRiotAccounts, setDemo, type RiotAccountScout } from '../bridge/client';
 import { useAwake } from '../core/awake';
-import { clock } from '../core/live';
+import { isLoading, liveClock } from '../core/live';
 import { computeStats } from '../core/stats';
 import { detectMapId } from '../core/timers';
 import { OVERLAY_CORNERS, type OverlayCorner, type OverlaySettings } from '../core/types';
@@ -277,7 +277,7 @@ export function OverlayPage({ mode }: { mode: string }) {
         }}
       >
         <img className="brand-logo sm" src="./logo-64.webp" width={24} height={24} alt="" />
-        <strong>{view ? clock(view.live.gameTime) : 'VeyraLoL'}</strong>
+        <strong>{view ? liveClock(view.live) : 'VeyraLoL'}</strong>
         <div className="segmented">
           <button type="button" className={cx('row gap-s center-y', tab === 'scout' && 'on')} onClick={() => setTab('scout')}>
             <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm-5.8 9c0-3.2 2.6-5.8 5.8-5.8s5.8 2.6 5.8 5.8M17 11a3 3 0 1 0-1-5.8M20.8 20c0-2.7-1.6-4.9-3.8-5.6" /></svg>
@@ -378,7 +378,8 @@ export function OverlayPage({ mode }: { mode: string }) {
               live={Boolean(view?.me)}
               keystone={view?.live.active?.keystone}
               ownedIds={view?.me?.p.items?.flatMap((it) => Array.from({ length: Math.max(1, it.count) }, () => it.id))}
-              gameTime={view?.live.gameTime}
+              gameTime={isLoading(view?.live) ? undefined : view?.live.gameTime}
+              loading={isLoading(view?.live)}
               currentCs={focusRow.p.cs}
               compact
             />

@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { fetchOpggBuild, importItemsToLcu, importRunesToLcu, importSpellsToLcu, useBridge } from '../bridge/client';
 import { defaultAutoImport, itemBlocks, orderSpells } from '../core/autoImport';
 import { classifyQueueMode } from '../core/live';
+import { toLanePos } from '../core/roles';
 import { selectPosition } from '../core/selectRole';
+import { startersForRole } from '../core/variants';
 import { useMetaData } from '../data/meta';
 import { useChampions } from '../data/ddragon';
 import { useApp } from '../store/store';
@@ -75,7 +77,8 @@ export function AutoImport() {
           }),
         );
       }
-      const blocks = itemBlocks(build);
+      const starters = meta && mapId === 11 ? startersForRole((build.starter?.ids ?? []).flatMap((id) => meta.itemsById[id] ?? []), toLanePos(position), champ, meta.itemsById) : [];
+      const blocks = itemBlocks(build, starters.map((it) => it.id));
       if (autoImport.items && blocks.length) {
         await run('objetos', () => importItemsToLcu({ title: `VeyraLoL · ${champ.name}`, championId: Number(champ.key), mapId, blocks }));
       }

@@ -489,8 +489,10 @@ pub fn parse_live(data: &Value) -> Option<Value> {
         feed = feed.split_off(feed_len - 8);
     }
 
+    let game_time = num_f64(&data["gameData"]["gameTime"]).unwrap_or(0.0);
     Some(json!({
-        "gameTime": num_f64(&data["gameData"]["gameTime"]).unwrap_or(0.0),
+        "gameTime": game_time,
+        "stage": game_stage(&events, game_time),
         "gameMode": data["gameData"]["gameMode"],
         "me": me,
         "active": ap.and_then(parse_active_player),
@@ -505,6 +507,22 @@ pub fn parse_live(data: &Value) -> Option<Value> {
         "feed": feed,
         "winnerTeam": winner_team,
     }))
+}
+
+/// Sin ningún evento a estas alturas, la partida ya va en marcha y es la lista la que no ha llegado.
+const STARTED_WITHOUT_EVENTS: f64 = 180.0;
+
+/// Fase de la partida. LoL ya responde durante la pantalla de carga, con los diez jugadores y el reloj
+/// parado: hasta el primer evento (`GameStart`) no hay nada en pantalla sobre lo que dibujar.
+fn game_stage(events: &[Value], game_time: f64) -> &'static str {
+    let is = |name: &str| events.iter().any(|e| e["EventName"].as_str() == Some(name));
+    if is("GameEnd") {
+        "ended"
+    } else if (!events.is_empty() && game_time > 0.0) || game_time >= STARTED_WITHOUT_EVENTS {
+        "playing"
+    } else {
+        "loading"
+    }
 }
 
 /// Oro, nivel y habilidades del jugador activo (`/liveclientdata/activeplayer`).
@@ -2047,6 +2065,19 @@ mod tests {
         assert_eq!(parsed["players"].as_array().unwrap().len(), 10);
         assert!(parsed["winnerTeam"].is_null());
         assert!(parsed["teams"]["blue"]["gold"].as_u64().unwrap() > 0);
+        assert_eq!(parsed["stage"], json!("playing"));
+    }
+
+    #[test]
+    fn tells_the_loading_screen_from_the_match() {
+        let start = json!({ "EventName": "GameStart", "EventTime": 0.02 });
+        let end = json!({ "EventName": "GameEnd", "EventTime": 1800.0, "Result": "Win" });
+        assert_eq!(game_stage(&[], 0.0), "loading");
+        assert_eq!(game_stage(&[], 0.05), "loading", "reloj parado en la carga");
+        assert_eq!(game_stage(&[start.clone()], 0.0), "loading");
+        assert_eq!(game_stage(&[start.clone()], 1.2), "playing");
+        assert_eq!(game_stage(&[], 600.0), "playing", "reconexión sin lista de eventos");
+        assert_eq!(game_stage(&[start, end], 1801.0), "ended");
     }
 
     #[test]

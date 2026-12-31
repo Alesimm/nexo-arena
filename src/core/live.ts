@@ -48,6 +48,11 @@ export function lanePairs<T extends LaneLike>(players: T[]): LanePair<T>[] {
 
 export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
+/** LoL ya envía a los jugadores, pero la partida aún está en la pantalla de carga. */
+export const isLoading = (live: { stage?: string } | null | undefined) => live?.stage === 'loading';
+/** Minuto de partida o, durante la carga, que está cargando: un reloj parado en 0:00 parece roto. */
+export const liveClock = (live: { stage?: string; gameTime: number }) => (isLoading(live) ? 'Cargando' : clock(live.gameTime));
+
 /** Súbditos por minuto; sin dato durante el primer minuto y medio (aún no hay oleadas). */
 export const csPerMin = (cs: number | undefined, gameTime: number) => (cs == null || gameTime < 90 ? null : cs / (gameTime / 60));
 

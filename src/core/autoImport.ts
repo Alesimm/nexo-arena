@@ -1,4 +1,5 @@
 /** Decide qué se envía al cliente de LoL al fijar campeón. Funciones puras, sin red. */
+import { isSupportUpgrade } from './roles';
 
 export interface AutoImportSettings {
   runes: boolean;
@@ -27,16 +28,23 @@ export interface ItemBlock {
   items: number[];
 }
 
-export function itemBlocks(build: {
-  starter?: { ids: number[] } | null;
-  core?: { ids: number[] } | null;
-  boots?: { ids: number[] } | null;
-  extraItems?: number[];
-}): ItemBlock[] {
+/** `starterIds`: salida corregida por rol (`startersForRole`); la de la fuente no trae el objeto de soporte. */
+export function itemBlocks(
+  build: {
+    starter?: { ids: number[] } | null;
+    core?: { ids: number[] } | null;
+    boots?: { ids: number[] } | null;
+    extraItems?: number[];
+  },
+  starterIds?: number[],
+): ItemBlock[] {
+  const extra = build.extraItems ?? [];
+  const placed = new Set([...(build.core?.ids ?? []), ...(build.boots?.ids ?? [])]);
   return [
-    { type: 'Inicio', items: build.starter?.ids ?? [] },
+    { type: 'Inicio', items: starterIds?.length ? starterIds : (build.starter?.ids ?? []) },
+    { type: 'Mejora de soporte', items: extra.filter(isSupportUpgrade) },
     { type: 'Núcleo', items: build.core?.ids ?? [] },
     { type: 'Botas', items: build.boots?.ids ?? [] },
-    { type: 'Situacionales', items: (build.extraItems ?? []).slice(0, 8) },
+    { type: 'Situacionales', items: extra.filter((id) => !placed.has(id) && !isSupportUpgrade(id)).slice(0, 8) },
   ].filter((b) => b.items.length > 0);
 }

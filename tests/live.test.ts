@@ -165,6 +165,32 @@ describe('asistente de builds, composición y meta', () => {
     expect(plan.situational.some((s) => s.item.id === 3102)).toBe(true);
   });
 
+  it('a un encantador no le recomienda objetos de luchador ni botas que no se compran', () => {
+    const nami = mkChamp('Nami', '267', ['Support', 'Mage'], 4, 7, 3);
+    const rivals = [mkChamp('Darius', '122', ['Fighter', 'Tank'], 9, 1, 5), mkChamp('Leona', '89', ['Tank', 'Support'], 4, 3, 8), mkChamp('Jinx', '222', ['Marksman'], 9, 2, 2)];
+    const items: MetaItem[] = [
+      { ...mkItem(3158, 'Jonias', 900, ['Boots']), into: ['3171'], from: ['1001'] },
+      { ...mkItem(3047, 'Punteras', 1200, ['Boots', 'Armor']), into: ['3174'], from: ['1001'] },
+      { ...mkItem(3174, 'Blindadas de Avance', 1200, ['Boots', 'Armor']), from: ['3047'] },
+      { ...mkItem(3173, 'Trituradoras', 1250, ['Boots']), from: ['3111'] },
+      { ...mkItem(3111, 'Mercurio', 1250, ['Boots']), into: ['3173'], from: ['1001'] },
+      mkItem(6617, 'Renovador', 2200, ['ManaRegen', 'AbilityHaste']),
+      mkItem(3504, 'Pebetero', 2200, ['ManaRegen']),
+      mkItem(3107, 'Redención', 2300, ['ManaRegen']),
+      mkItem(3190, 'Relicario', 2200, ['Armor', 'SpellBlock']),
+      mkItem(3109, 'Promesa', 2300, ['Armor', 'Health']),
+      mkItem(6333, 'Danza de la Muerte', 3300, ['Damage', 'Armor']),
+      mkItem(3071, 'Cuchilla Oscura', 3000, ['Damage', 'ArmorPenetration']),
+    ];
+    for (const v of recommendBuildVariants(nami, items, rivals, 11, rivals[1], 'Solo/Dúo')) {
+      const all = [...v.plan.core.map((c) => c.item.id), ...v.plan.situational.map((s) => s.item.id), ...v.plan.completed.map((it) => it.id)];
+      expect(all, v.id).not.toContain(6333);
+      expect(all, v.id).not.toContain(3071);
+      expect(v.plan.boots?.item.id, v.id).toBe(3047);
+      expect(new Set(v.plan.completed.map((it) => it.id)).size, v.id).toBe(v.plan.completed.length);
+    }
+  });
+
   it('recomienda campeones meta compensando falta de daño AP en el equipo', () => {
     const zed = mkChamp('Zed', '238', ['Assassin'], 9, 2, 2);
     const ahri = mkChamp('Ahri', '103', ['Mage'], 3, 8, 4);

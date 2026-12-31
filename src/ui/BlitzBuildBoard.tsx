@@ -12,10 +12,10 @@ import {
 import { saveActiveBuild, useActiveBuild, type ActiveBuild } from '../core/activeBuild';
 import { analyzeMatchup, csBenchmark, HEAVY_HEALERS, pickRuneRecommendation, teamComposition } from '../core/builds';
 import { computeBuyPlan, ownsItem, rankSituational } from '../core/buy';
-import { advantageOf, laneAdvice } from '../core/laneAdvice';
+import { advantageOf, isEven, laneAdvice } from '../core/laneAdvice';
 import { classifyQueueMode, LANE_ROLE } from '../core/live';
 import { savedDay } from '../core/matchFormat';
-import { LANE_POS_LABEL, LANE_POSITIONS, toLanePos } from '../core/roles';
+import { buildSlots, isSupportUpgrade, LANE_POS_LABEL, LANE_POSITIONS, toLanePos, WORLD_ATLAS } from '../core/roles';
 import { buildVariants, isFinished, variantForKeystone } from '../core/variants';
 import { img, loadAbilities, useChampions, type Champ, type ChampAbility } from '../data/ddragon';
 import { orderSpells } from '../core/autoImport';
@@ -269,6 +269,7 @@ export function BlitzBuildBoard({
         starterIds: plan.starting.map((it) => it.id),
         coreIds: plan.core.map((c) => c.item.id),
         pathIds: plan.completed.map((it) => it.id),
+        slots: mapId === 11 ? buildSlots(lane) : 6,
         itemsById: meta.itemsById,
       })
     : null;
@@ -529,20 +530,24 @@ export function BlitzBuildBoard({
 
             <div className="blitz-row">
               <span className="blitz-sec-label">Ruta de compra</span>
-              <ol className="build-route">
+              <ol className={cx('build-route', plan.completed.length > 6 && 'seven')}>
                 {plan.completed.map((it, i) => {
+                  // El de soporte no es una compra: mejora solo desde el objeto de salida.
+                  const free = isSupportUpgrade(it.id);
+                  const step = i + 1 - Number(isSupportUpgrade(plan.completed[0].id));
+                  const parts = free ? [WORLD_ATLAS] : it.from.map(Number);
                   const done = Boolean(ownedIds?.length) && ownsItem(meta.itemsById, ownedIds!, it.id);
                   return (
-                    <li key={it.id} className={cx(done && 'done', i === nextStep && 'next')} title={`${it.name} (${it.gold} oro)`}>
+                    <li key={it.id} className={cx(done && 'done', i === nextStep && 'next')} title={free ? `${it.name}: mejora gratis al completar la misión de soporte` : `${it.name} (${it.gold} oro)`}>
                       <span className="route-icon">
                         <img src={img.item(version, it.id)} width={66} height={66} alt="" />
-                        <b>{done ? '✓' : i + 1}</b>
+                        {(done || !free) && <b>{done ? '✓' : step}</b>}
                       </span>
                       <strong>{it.name}</strong>
-                      <small>{it.gold}</small>
+                      <small>{free ? 'Gratis' : it.gold}</small>
                       <span className="route-parts">
-                        {it.from
-                          .map((id) => meta.itemsById[Number(id)])
+                        {parts
+                          .map((id) => meta.itemsById[id])
                           .filter(Boolean)
                           .slice(0, 3)
                           .map((part, k) => (
@@ -669,13 +674,13 @@ export function BlitzBuildBoard({
               </div>
               <div className="row gap-s wrap">
                 {matchup.laneAdvantage && (
-                  <span className={cx('scout-tag', laneMine ? 'good' : 'warn')}>
-                    Ventaja de línea: {matchup.laneAdvantage}
+                  <span className={cx('scout-tag', laneMine == null ? 'info' : laneMine ? 'good' : 'warn')}>
+                    Ventaja de línea: {isEven(matchup.laneAdvantage) ? 'igualada' : matchup.laneAdvantage}
                   </span>
                 )}
                 {matchup.soloKillAdvantage && (
-                  <span className={cx('scout-tag', duelMine ? 'good' : 'warn')}>
-                    Duelo: {matchup.soloKillAdvantage}
+                  <span className={cx('scout-tag', duelMine == null ? 'info' : duelMine ? 'good' : 'warn')}>
+                    Duelo: {isEven(matchup.soloKillAdvantage) ? 'igualado' : matchup.soloKillAdvantage}
                   </span>
                 )}
                 {matchup.coreItems.length > 0 && (

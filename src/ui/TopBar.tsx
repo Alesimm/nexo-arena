@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react
 import { startWindowDrag } from '../bridge/api';
 import { PHASE_LABEL, useBridge } from '../bridge/client';
 import { HISTORY_EVENT } from '../core/history';
-import { clock } from '../core/live';
+import { clock, isLoading } from '../core/live';
 import { loadLastProfile } from '../core/profileCache';
 import { rankLabel } from '../core/ranks';
 import type { AppMode } from '../core/types';
@@ -45,7 +45,9 @@ function ClientStatus() {
   if (!bridge) return null;
   const { lcu, live, champSelect } = bridge;
   const label = live
-    ? `${bridge.demo ? 'Simulación' : 'En partida'} · ${clock(live.gameTime)}`
+    ? isLoading(live)
+      ? 'Cargando partida'
+      : `${bridge.demo ? 'Simulación' : 'En partida'} · ${clock(live.gameTime)}`
     : champSelect
       ? `Selección · ${champSelect.timeLeftSec}s`
       : lcu.connected

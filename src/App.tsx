@@ -116,12 +116,13 @@ const PageView = memo(function PageView({ path }: { path: string }) {
 /** Aviso flotante para volver a la partida. Va aparte porque su reloj cambia cada segundo. */
 function FloatingReturn({ inChampSelect }: { inChampSelect: boolean }) {
   const seconds = useBridgeValue((s) => (inChampSelect ? s?.champSelect?.timeLeftSec : s?.live?.gameTime) ?? 0);
+  const loading = useBridgeValue((s) => s?.live?.stage === 'loading');
   const queue = useBridgeValue((s) => s?.champSelect?.queueName ?? null);
   return (
     <div className={cx('floating-return', inChampSelect ? 'cs' : 'live')} role="status">
       <span className="floating-dot" aria-hidden="true" />
       <div className="floating-copy">
-        <strong>{inChampSelect ? `Selección de campeones · ${seconds}s` : `Partida en curso · ${clock(seconds)}`}</strong>
+        <strong>{inChampSelect ? `Selección de campeones · ${seconds}s` : loading ? 'Cargando partida' : `Partida en curso · ${clock(seconds)}`}</strong>
         <small>{inChampSelect ? (queue ?? 'En sala de selección') : 'Marcador, builds y seguimiento en tiempo real'}</small>
       </div>
       <button type="button" className="btn primary sm" onClick={() => navigate('vivo')}>

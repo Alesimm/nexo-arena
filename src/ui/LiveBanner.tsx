@@ -1,9 +1,7 @@
 import { PHASE_LABEL, useBridge } from '../bridge/client';
-import { classifyMatchWorth } from '../core/live';
+import { classifyMatchWorth, clock, isLoading } from '../core/live';
 import { useApp } from '../store/store';
 import { Btn, cx, navigate } from './kit';
-
-const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 /** Estado del cliente de LoL en este PC. No se muestra si el puente no está disponible o el cliente está cerrado. */
 export function LiveBanner({ action }: { action?: boolean }) {
@@ -56,7 +54,7 @@ export function LiveBanner({ action }: { action?: boolean }) {
             )}
           </div>
           <span>
-            Minuto {clock(live.gameTime)} · {live.players.length} jugadores
+            {isLoading(live) ? 'Cargando partida' : `Minuto ${clock(live.gameTime)}`} · {live.players.length} jugadores
           </span>
         </div>
         <span className="live-score">

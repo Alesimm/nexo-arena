@@ -6,6 +6,7 @@ import { useAwake } from '../core/awake';
 import { csBenchmark, HEAVY_HEALERS } from '../core/builds';
 import { useActiveBuild } from '../core/activeBuild';
 import { computeBuyPlan, ownsItem, type BuyPlan } from '../core/buy';
+import { buildSlots, toLanePos } from '../core/roles';
 import { variantForKeystone, buildVariants } from '../core/variants';
 import {
   computeBackAdvice,
@@ -181,14 +182,24 @@ interface RouteStep {
 
 function BuyWidget({ plan, version, route = [] }: { plan: BuyPlan; version: string; route?: RouteStep[] }) {
   const icon = (id: number, size: number) => <img src={img.item(version, id)} width={size} height={size} alt="" />;
-  const steps = route.length > 1 && (
-    <span className="hud-route">
-      {route.map((s) => (
-        <span key={s.id} className={cx(s.done && 'done', s.id === plan.target.id && 'on')}>
-          {icon(s.id, 22)}
+  const steps = (
+    <>
+      {plan.upgrade && (
+        <span className="hud-upgrade">
+          {icon(plan.upgrade.id, 22)}
+          <span>Mejora gratis en la tienda: {plan.upgrade.name}</span>
         </span>
-      ))}
-    </span>
+      )}
+      {route.length > 1 && (
+        <span className="hud-route">
+          {route.map((s) => (
+            <span key={s.id} className={cx(s.done && 'done', (s.id === plan.target.id || s.id === plan.upgrade?.id) && 'on')}>
+              {icon(s.id, 22)}
+            </span>
+          ))}
+        </span>
+      )}
+    </>
   );
   if (plan.kind === 'starter') {
     return (
@@ -337,6 +348,8 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
   }, [dueKey]);
 
   if (!view && !isPreview) return null;
+  // En la pantalla de carga y tras la victoria no hay habilidades ni minimapa sobre los que dibujar.
+  if (view && !view.demo && !isMoving && view.live.stage && view.live.stage !== 'playing') return null;
 
   const editing = isMoving || isPreview;
   const lolHud = desktop?.lolHud;
@@ -374,6 +387,7 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
           coreIds: route.core.map((c) => c.item.id),
           pathIds: route.completed.map((it) => it.id),
           situationalIds: route.situational.map((x) => x.item.id),
+          slots: mapId === 11 ? buildSlots(toLanePos(position)) : 6,
           enemies: rows
             .filter((r) => r.p.team !== myTeam && r.champ)
             .map((r) => ({ tags: r.champ!.tags, magic: r.champ!.info.magic, attack: r.champ!.info.attack, kills: r.p.k ?? 0, healer: HEAVY_HEALERS.has(r.champ!.id) })),

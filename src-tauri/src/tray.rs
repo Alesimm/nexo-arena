@@ -115,7 +115,12 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
 /// Qué está pasando, en una línea: encabeza el menú y sale al pasar el ratón por el icono.
 fn status_line(bridge: &Value) -> String {
     if bridge["live"].is_object() {
-        return if bridge["demo"].as_bool() == Some(true) { "Simulación en marcha" } else { "En partida" }.to_string();
+        return match (bridge["demo"].as_bool(), bridge["live"]["stage"].as_str()) {
+            (Some(true), _) => "Simulación en marcha",
+            (_, Some("loading")) => "Cargando partida",
+            _ => "En partida",
+        }
+        .to_string();
     }
     if bridge["champSelect"].is_object() {
         return "Selección de campeones".to_string();
@@ -174,6 +179,7 @@ mod tests {
         assert_eq!(status_line(&json!({ "lcu": { "connected": true, "me": "Uno#LAS" } })), "LoL abierto · Uno");
         assert_eq!(status_line(&json!({ "lcu": { "connected": true }, "champSelect": {} })), "Selección de campeones");
         assert_eq!(status_line(&json!({ "lcu": { "connected": true }, "live": {}, "champSelect": {} })), "En partida");
+        assert_eq!(status_line(&json!({ "lcu": { "connected": true }, "live": { "stage": "loading" } })), "Cargando partida");
     }
 
     #[test]

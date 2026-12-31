@@ -1,4 +1,6 @@
 import type { MetaItem } from '../data/meta';
+import { clash } from './itemGroups';
+import { isSupportItem, isSupportUpgrade, SUPPORT_READY } from './roles';
 
 /**
  * Decide qué comprar ahora: sigue la ruta del meta, pero se adapta a lo que ya llevas,
@@ -28,6 +30,8 @@ export interface BuyInput {
   pathIds?: number[];
   enemies?: EnemyThreat[];
   mapId?: number;
+  /** Objetos que caben en la build final (`buildSlots`). */
+  slots?: number;
   itemsById: ItemMap | undefined;
 }
 
@@ -43,7 +47,13 @@ export interface BuyPlan {
   progress: number;
   ready: boolean;
   reason: string;
+  /** Mejora gratuita del objeto de soporte que ya se puede elegir en la tienda. */
+  upgrade?: BuyItem;
 }
+
+/** Las botas que regala la runa Calzado Mágico valen lo mismo que las básicas al mejorarlas. */
+const MAGIC_BOOTS = 2422;
+const BASIC_BOOTS = 1001;
 
 const isBoots = (it: BuyItem | undefined) => Boolean(it?.tags?.includes('Boots'));
 const isMinor = (it: BuyItem | undefined) => !it || Boolean(it.tags?.some((t) => t === 'Trinket' || t === 'Consumable'));
@@ -55,7 +65,13 @@ function includes(map: ItemMap, owned: number, target: number, depth = 0): boole
 }
 
 /** Ya tienes el objeto (o una mejora suya) en el inventario. */
-export const ownsItem = (map: ItemMap, owned: number[], id: number): boolean => owned.some((o) => includes(map, o, id));
+export const ownsItem = (map: ItemMap, owned: number[], id: number): boolean =>
+  // Cualquier forma final del objeto de soporte cierra ese hueco, aunque no sea la recomendada.
+  isSupportUpgrade(id) ? owned.some(isSupportUpgrade) : owned.some((o) => includes(map, o, id));
+
+/** Objeto que ya no deja su hueco: terminado, botas mejoradas o el de soporte en cualquiera de sus fases. */
+const fillsSlot = (map: ItemMap, id: number) =>
+  isSupportItem(id) || (!isMinor(map[id]) && (isBoots(map[id]) ? map[id].gold > 500 : map[id].gold >= 1600));
 
 /** Oro que falta por pagar y componentes pendientes; cada pieza del inventario se descuenta una sola vez. */
 function remainingFor(map: ItemMap, id: number, owned: number[]): { cost: number; missing: { item: BuyItem; cost: number }[] } {
@@ -121,7 +137,7 @@ export function computeBuyPlan(input: BuyInput): BuyPlan | null {
   if (!map) return null;
   const gold = Math.max(0, Math.floor(input.gold));
   const mapId = String(input.mapId ?? 11);
-  const owned = input.ownedIds.filter((id) => id > 0);
+  const owned = input.ownedIds.filter((id) => id > 0).map((id) => (id === MAGIC_BOOTS && map[BASIC_BOOTS] ? BASIC_BOOTS : id));
   const real = owned.filter((id) => !isMinor(map[id]));
   const has = (id: number) => owned.some((o) => includes(map, o, id));
 
@@ -131,12 +147,18 @@ export function computeBuyPlan(input: BuyInput): BuyPlan | null {
     return { kind: 'starter', target: starter[0], buyNow: starter, remaining: Math.max(0, cost - gold), progress: 1, ready: true, reason: 'Compra inicial' };
   }
 
-  const chosen = (input.pathIds ?? []).filter((id) => map[id]);
+  // El objeto de soporte no se compra: sube solo y la forma final se elige gratis al completar la misión.
+  const supportId = (input.pathIds ?? []).find((id) => isSupportUpgrade(id) && map[id]);
+  const upgrade = supportId && owned.includes(SUPPORT_READY) ? map[supportId] : undefined;
+  // Con todos los huecos ocupados no queda nada que comprar.
+  if (owned.filter((id) => fillsSlot(map, id)).length >= (input.slots ?? 6)) return null;
+
+  const chosen = (input.pathIds ?? []).filter((id) => map[id] && !isSupportUpgrade(id));
   const ownsBoots = owned.some((id) => isBoots(map[id]) && map[id].gold > 500);
   const bootsId = chosen.find((id) => isBoots(map[id])) ?? input.bootsId;
   const boots = bootsId && map[bootsId] && !ownsBoots ? bootsId : null;
   const core = (chosen.length ? chosen : input.coreIds).filter((id) => map[id] && !isBoots(map[id]));
-  const situational = rankSituational((input.situationalIds ?? []).filter((id) => !core.includes(id) && !isBoots(map[id])), input.enemies ?? [], map);
+  const situational = rankSituational((input.situationalIds ?? []).filter((id) => !core.includes(id) && !isBoots(map[id]) && !isSupportUpgrade(id)), input.enemies ?? [], map);
   const why = new Map(situational.map((s) => [s.id, s.reason]));
 
   const path = [...core];
@@ -150,7 +172,9 @@ export function computeBuyPlan(input: BuyInput): BuyPlan | null {
   if (!chosen.length && threat && threat.score >= 1.5 && core.length > 2) path.splice(path.indexOf(core[2]), 0, threat.id);
   for (const s of situational) if (!path.includes(s.id)) path.push(s.id);
 
-  const pending = path.filter((id) => !has(id) && map[id].gold >= 250);
+  // El juego no deja comprar un objeto que choca con otro que ya llevas.
+  const blocked = (id: number) => owned.some((o) => clash(o, id));
+  const pending = path.filter((id) => !has(id) && !blocked(id) && map[id].gold >= 250);
   const invested = (id: number) => map[id].gold - remainingFor(map, id, real).cost;
   let targetId: number | undefined = pending[0];
   let reason = targetId ? (why.get(targetId) ?? (isBoots(map[targetId]) ? 'Botas de la build' : 'Siguiente de tu build')) : '';
@@ -168,7 +192,7 @@ export function computeBuyPlan(input: BuyInput): BuyPlan | null {
     const parts = real.filter((id) => (map[id].into?.length ?? 0) > 0 && !isBoots(map[id]));
     if (parts.length) {
       const own = Object.values(map)
-        .filter((it) => it.gold >= 2000 && !it.into?.length && it.purchasable !== false && it.maps?.[mapId] !== false && !has(it.id))
+        .filter((it) => it.gold >= 2000 && !it.into?.length && it.purchasable !== false && it.maps?.[mapId] !== false && !has(it.id) && !blocked(it.id))
         .map((it) => ({ id: it.id, paid: invested(it.id) }))
         .filter((x) => x.paid >= 800 && x.paid / map[x.id].gold >= 0.35)
         .sort((a, b) => b.paid / map[b.id].gold - a.paid / map[a.id].gold)[0];
@@ -208,5 +232,6 @@ export function computeBuyPlan(input: BuyInput): BuyPlan | null {
     progress: Math.min(1, (target.gold - cost + Math.min(gold, cost)) / target.gold),
     ready,
     reason,
+    ...(upgrade && { upgrade }),
   };
 }

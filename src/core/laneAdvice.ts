@@ -8,9 +8,12 @@ export interface LaneFacts {
 
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
+/** La fuente responde así cuando ninguno de los dos domina. */
+export const isEven = (holder: string | null | undefined) => /^(even|equal|draw|tie|none)$/i.test(holder?.trim() ?? '');
+
 /** Compara con el nombre visible y con el identificador: la fuente los da en inglés. */
 export function advantageOf(holder: string | null, me: { id: string; name: string }): boolean | null {
-  if (!holder) return null;
+  if (!holder || isEven(holder)) return null;
   return [me.id, me.name].some((n) => norm(n) === norm(holder));
 }
 

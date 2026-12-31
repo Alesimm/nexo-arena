@@ -2,7 +2,7 @@ import { recentTags } from '../core/playerTags';
 import { useMemo, type ReactNode } from 'react';
 import { matchPlayer, useBridge, useBridgeValue, type BridgeState, type ChampSelectState, type LiveGame, type LivePlayer, type RiotAccountScout, type TeamTotals } from '../bridge/client';
 import { recommendMetaChampions, teamComposition } from '../core/builds';
-import { clock, csPerMin, fmtGold, goldLead, killShare, LANE_ROLE, lanePairs, winChance, type LanePair } from '../core/live';
+import { clock, csPerMin, fmtGold, goldLead, killShare, LANE_ROLE, lanePairs, liveClock, winChance, type LanePair } from '../core/live';
 import { scoutPlayer, type ScoutTag } from '../core/scouting';
 import { detectMapId } from '../core/timers';
 import { computeStats } from '../core/stats';
@@ -271,7 +271,7 @@ export function LiveBoard({ view, dense, scouts }: { view: LiveView; dense?: boo
         <div className="lb-score">
           <b className="blue">{ally.kills}</b>
           <span className="lb-clock">
-            {clock(live.gameTime)}
+            {liveClock(live)}
             <small>{view.demo ? 'Simulación' : view.custom ? 'Personalizada' : 'En vivo'}</small>
           </span>
           <b className="red">{enemy.kills}</b>
