@@ -5,7 +5,7 @@ import { copyMatchSummaryPng, downloadMatchSummaryPng } from '../core/matchExpor
 import { dayLabel, fmtDur, queueName } from '../core/matchFormat';
 import { placeLabel, placePlayers } from '../core/matchScore';
 import { countsWards } from '../core/postGame';
-import { isRealGame } from '../core/progress';
+import { isRealGame, outcome } from '../core/progress';
 import { rankLabel, shortRank } from '../core/ranks';
 import { signed } from '../core/recent';
 import { img, type ChampData } from '../data/ddragon';
@@ -206,7 +206,7 @@ export function MatchView({
             <div>
               <h1>{champ?.name ?? 'Partida'}</h1>
               <p>
-                <em>{!real ? 'Rehecha' : match.win ? 'Victoria' : 'Derrota'}</em>
+                <em>{outcome(match)}</em>
                 {lp != null && <em> {signed(lp)} PL</em>} · {queueName(match)} · {fmtDur(match.durationSec)} · {dayLabel(match.at)}, {new Date(match.at).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}
               </p>
             </div>

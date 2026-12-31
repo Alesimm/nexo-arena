@@ -3,7 +3,7 @@ import type { LcuMatchDetail, LcuMatchItem } from '../bridge/client';
 import { useDetails } from '../bridge/matchDetail';
 import { fmtAgo, fmtDur, groupByDay, queueName } from '../core/matchFormat';
 import { placeLabel, placePlayers } from '../core/matchScore';
-import { isRealGame } from '../core/progress';
+import { isRealGame, outcome } from '../core/progress';
 import { signed } from '../core/recent';
 import { img, type ChampData } from '../data/ddragon';
 import { SPELL_BY_KEY } from '../data/meta';
@@ -22,6 +22,14 @@ export function highlight(m: LcuMatchItem): string | null {
   if (m.a >= 18) return 'Gran apoyo';
   return null;
 }
+
+/** Hueco de los diez jugadores mientras llegan, con las mismas medidas para que nada se mueva después. */
+const GHOSTS = [0, 1, 2, 3, 4].map((i) => (
+  <span key={i}>
+    <i />
+    <span className="ghost" />
+  </span>
+));
 
 /** La partida abierta vive en el historial de navegación: «Atrás» la cierra y, al volver a la página, reaparece. */
 const openInHistory = (): string | null => (window.history.state as { match?: string } | null)?.match ?? null;
@@ -51,7 +59,7 @@ export function MatchList<T extends LcuMatchItem>({
   extra?: (match: T) => ReactNode;
 }) {
   const [open, setOpen] = useState<string | null>(openInHistory);
-  const details = useDetails(matches, load);
+  const { details, waiting } = useDetails(matches, load);
   const version = champs?.version ?? null;
   const at = open ? matches.findIndex((m) => m.id === open) : -1;
 
@@ -84,7 +92,7 @@ export function MatchList<T extends LcuMatchItem>({
     const change = lp?.get(m.id);
     return (
       <li key={m.id}>
-        <button type="button" className={cx('mc', !real ? 'void' : m.win ? 'win' : 'loss')} onClick={() => show(m.id)} aria-label={`${c?.name ?? 'Partida'}, ${!real ? 'rehecha' : m.win ? 'victoria' : 'derrota'}, ver la partida`}>
+        <button type="button" className={cx('mc', !real ? 'void' : m.win ? 'win' : 'loss')} onClick={() => show(m.id)} aria-label={`${c?.name ?? 'Partida'}, ${outcome(m).toLowerCase()}, ver la partida`}>
           <span className="mc-pic">
             <span className="lvl-pic">
               {c && version ? <img src={img.square(version, c.id)} width={60} height={60} alt="" loading="lazy" /> : <i />}
@@ -100,7 +108,7 @@ export function MatchList<T extends LcuMatchItem>({
               {note && <em>{note}</em>}
             </strong>
             <small>
-              <b>{!real ? 'Rehecha' : m.win ? 'Victoria' : 'Derrota'}</b>
+              <b>{outcome(m)}</b>
               {change != null && <b> {signed(change)} PL</b>} · {queueName(m)}
             </small>
             <small>
@@ -129,6 +137,7 @@ export function MatchList<T extends LcuMatchItem>({
           </span>
           <span className="mc-place">{place && <b className={cx('place', place.badge?.toLowerCase())}>{placeLabel(place)}</b>}</span>
           <span className="mc-players">
+            {!detail && waiting.has(m.id) && [0, 1].map((side) => <span key={side}>{GHOSTS}</span>)}
             {detail &&
               [100, 200].map((team) => (
                 <span key={team}>

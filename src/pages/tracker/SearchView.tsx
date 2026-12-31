@@ -7,6 +7,7 @@ import {
   type TrackerSummonerData,
   type TrackerTrendingPlayer,
 } from '../../bridge/client';
+import { completeRiotId } from '../../core/riotId';
 import { REGIONS } from '../../core/types';
 import { buildLcuTrackerSummary } from '../../core/tracker';
 import { img, type ChampData } from '../../data/ddragon';
@@ -19,12 +20,15 @@ import { type RecentEntry, loadRecent, saveRecent, formatTier, TrackerChart, Ran
 export function SearchTrackerView({
   champs,
   defaultRiotId,
+  myRegion,
   defaultRegion,
   pendingSearch,
   onClearPending,
 }: {
   champs: ChampData | null;
   defaultRiotId?: string | null;
+  /** Región de mi cuenta: no cambia aunque se esté mirando a un jugador de otra. */
+  myRegion: string;
   defaultRegion: string;
   pendingSearch?: { riotId: string; region: string } | null;
   onClearPending?: () => void;
@@ -61,16 +65,16 @@ export function SearchTrackerView({
 
   const runSearch = useCallback(
     async (rawId: string, reg: string, refresh = false) => {
-      const cleaned = rawId.trim();
-      if (!cleaned.includes('#')) {
-        setError('Escribe el Riot ID completo con formato Nombre#TAG (ej. Jugador#LAS).');
+      const wanted = completeRiotId(rawId, reg);
+      if (!wanted) {
+        setError('Escribe el nombre del jugador, por ejemplo Nombre#LAS.');
         return;
       }
       const reqId = ++searchReqIdRef.current;
       setLoading(true);
       setError(null);
       try {
-        const res = await fetchTrackerSummoner(cleaned, reg, refresh);
+        const res = await fetchTrackerSummoner(wanted.riotId, reg, refresh);
         if (reqId !== searchReqIdRef.current) return;
         setData(res);
         setQuery('');
@@ -87,7 +91,8 @@ export function SearchTrackerView({
         });
       } catch (e) {
         if (reqId !== searchReqIdRef.current) return;
-        setError((e as Error).message || 'No se pudo consultar este jugador.');
+        const message = (e as Error).message || 'No se pudo consultar este jugador.';
+        setError(wanted.guessed && message.startsWith('No se encontró') ? `${message} Si su etiqueta no es la habitual de la región, escríbela completa: Nombre#TAG.` : message);
       } finally {
         if (reqId === searchReqIdRef.current) setLoading(false);
       }
@@ -98,6 +103,8 @@ export function SearchTrackerView({
   useEffect(() => {
     if (!pendingSearch?.riotId) return;
     setRegion(pendingSearch.region || defaultRegion);
+    // Si no aparece, lo escrito sigue en la casilla para corregirlo.
+    setQuery(pendingSearch.riotId);
     void runSearch(pendingSearch.riotId, pendingSearch.region || defaultRegion, false);
     onClearPending?.();
   }, [pendingSearch, defaultRegion, runSearch, onClearPending]);
@@ -234,7 +241,7 @@ export function SearchTrackerView({
               <button
                 type="button"
                 className="trk-recent-chip mine"
-                onClick={() => void runSearch(defaultRiotId, region, false)}
+                onClick={() => void runSearch(defaultRiotId, myRegion, false)}
                 disabled={loading}
               >
                 <span>Mi cuenta: {defaultRiotId}</span>
@@ -303,12 +310,12 @@ export function SearchTrackerView({
                   <button
                     type="button"
                     className="trk-recent-card mine"
-                    onClick={() => void runSearch(defaultRiotId, defaultRegion, false)}
+                    onClick={() => void runSearch(defaultRiotId, myRegion, false)}
                   >
                     <span className="trk-recent-ava mine">{defaultRiotId.slice(0, 2).toUpperCase()}</span>
                     <div className="trk-recent-meta">
                       <strong className="trk-ellipsis">{defaultRiotId}</strong>
-                      <small>Mi cuenta local · {defaultRegion}</small>
+                      <small>Mi cuenta local · {myRegion}</small>
                     </div>
                     <span className="trk-mc-cta">Abrir →</span>
                   </button>
@@ -588,7 +595,12 @@ export function SearchTrackerView({
                     byDay
                     focusLabel="Jugador"
                     load={(m) => fetchTrackerMatchDetail(m.id, (m as TrackerMatchItem).createdAt, data.region, data.riotId)}
-                    onSelectPlayer={(rid) => void runSearch(rid, data.region, false)}
+                    onSelectPlayer={(rid) => {
+                      // Se queda en esta misma página: sin esto, la partida compartida se reabriría en el perfil del otro.
+                      window.history.replaceState(null, '');
+                      window.scrollTo(0, 0);
+                      void runSearch(rid, data.region, false);
+                    }}
                     extra={(m) => formatTier(m.avgTier, m.avgRank) || null}
                   />
               )}

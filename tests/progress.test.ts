@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LcuMatchItem, LcuMeProfile, TrackerSummonerData } from '../src/bridge/client';
 import { addMatches, exportHistory, importHistory, loadHistory, recordProfile, saveGoal } from '../src/core/history';
 import { profileFromPublic } from '../src/core/profileCache';
-import { buildGoals, filterGames, lastSession, sessionAdvice, timeBands } from '../src/core/progress';
+import { summarizeTrend } from '../src/core/postGame';
+import { buildGoals, filterGames, isRealGame, lastSession, outcome, sessionAdvice, timeBands } from '../src/core/progress';
+import { buildLcuTrackerSummary } from '../src/core/tracker';
 import { ladderPoints, rankLabel } from '../src/core/ranks';
 
 const MIN = 60_000;
@@ -21,6 +23,21 @@ describe('rangos', () => {
   it('los rangos altos no llevan división', () => {
     expect(rankLabel({ tier: 'MASTER', rank: 'I', lp: 40 })).toBe('Maestro · 40 PL');
     expect(rankLabel(null)).toBe('Sin clasificar');
+  });
+});
+
+describe('partidas que no cuentan', () => {
+  const practice = game(20, false, { queueId: 3140, mode: 'PRACTICETOOL', durationSec: 900, k: 0, d: 1, a: 0 });
+  const remake = game(60, false, { durationSec: 200 });
+  const list = [practice, remake, game(100, true)];
+  it('dice qué fue cada una', () => {
+    expect(list.map(outcome)).toEqual(['No cuenta', 'Rehecha', 'Victoria']);
+    expect(list.filter(isRealGame)).toHaveLength(1);
+  });
+  it('ni la práctica ni la rehecha tocan los promedios', () => {
+    expect(summarizeTrend(list)).toMatchObject({ games: 1, winRate: 1 });
+    expect(buildLcuTrackerSummary(list, { now: NOW })).toMatchObject({ games: 1, wins: 1, losses: 0 });
+    expect(lastSession(list, NOW)?.streak).toBe(1);
   });
 });
 

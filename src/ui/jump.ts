@@ -10,6 +10,12 @@ function handOver(key: 'search' | 'build', value: unknown, route: string): void 
   navigate(route);
 }
 
+/** Abre una partida propia en Mi perfil. «Atrás» la cierra y otro «Atrás» vuelve a donde se estaba. */
+export function openMyMatch(id: string): void {
+  navigate('perfil');
+  window.history.pushState({ match: id }, '');
+}
+
 export const openPlayer = (riotId: string, region: string) => handOver('search', { riotId, region }, 'tracker');
 export const openMultiSearch = () => handOver('search', { multi: true }, 'tracker');
 export const openBuild = (id: string, pos?: string) => handOver('build', { id, pos }, 'builds');

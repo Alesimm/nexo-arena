@@ -17,6 +17,12 @@ export function saveLastProfile(profile: LcuMeProfile): SavedLcuProfile {
   return saved;
 }
 
+/** Guarda lo recién leído sin perder las partidas conocidas si la fuente no devolvió historial esta vez. */
+export function rememberProfile(next: LcuMeProfile): SavedLcuProfile {
+  const last = loadLastProfile();
+  return saveLastProfile(next.matches.length || last?.riotId !== next.riotId ? next : { ...next, matches: last.matches });
+}
+
 /** Recupera la última cuenta guardada localmente, o `null` si nunca se sincronizó ninguna. */
 export function loadLastProfile(): SavedLcuProfile | null {
   try {
@@ -48,16 +54,30 @@ const iconOf = (fresh: TrackerSummonerData): number | null => {
   return icon ? Number(icon) : null;
 };
 
+const newest = (matches: LcuMatchItem[]) => matches.reduce<LcuMatchItem | null>((top, m) => (!top || m.at > top.at ? m : top), null);
+
+/**
+ * La fuente pública tarda en enterarse de las partidas recientes. Si aún no tiene la última que ya se leyó del
+ * cliente, su rango también es anterior y no debe pisar al guardado.
+ */
+export function publicIsBehind(saved: LcuMatchItem[], fresh: LcuMatchItem[]): boolean {
+  const mine = newest(saved);
+  if (!mine) return false;
+  const theirs = newest(fresh);
+  return !theirs || (mine.at > theirs.at && !fresh.some((m) => sameMatch(m, mine)));
+}
+
 /** Pone al día la copia local con datos públicos cuando el cliente de LoL está cerrado. */
 export function mergePublicProfile(saved: LcuMeProfile, fresh: TrackerSummonerData): LcuMeProfile {
   const added = fresh.matches.filter((m) => !saved.matches.some((old) => sameMatch(old, m)));
+  const [first, second] = publicIsBehind(saved.matches, fresh.matches) ? [saved, fresh] : [fresh, saved];
   return {
     ...saved,
     source: added.length || fresh.solo || fresh.flex ? 'public' : saved.source,
     level: fresh.level ?? saved.level,
     profileIconId: iconOf(fresh) ?? saved.profileIconId ?? null,
-    solo: fresh.solo ?? saved.solo,
-    flex: fresh.flex ?? saved.flex,
+    solo: first.solo ?? second.solo,
+    flex: first.flex ?? second.flex,
     matches: [...added, ...saved.matches].sort((a, b) => b.at - a.at).slice(0, 40),
   };
 }

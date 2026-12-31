@@ -109,11 +109,12 @@ fn install_path_from_yaml(raw: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Resumen compacto de las últimas partidas de un jugador, para las etiquetas de scouting.
+/// Resumen compacto de las últimas partidas de un jugador, para las etiquetas de scouting. Sin prácticas ni rehechas.
 fn recent_games(history: Option<&Value>, puuid: &str) -> Vec<Value> {
     let Some(h) = history else { return vec![] };
     parse_lcu_match_list(h, Some(puuid))
         .into_iter()
+        .filter(|m| m["mode"] != "PRACTICETOOL" && m["durationSec"].as_u64().is_some_and(|s| s >= 300))
         .map(|m| json!({ "id": m["id"], "at": m["at"], "queueId": m["queueId"], "championKey": m["championKey"], "win": m["win"], "k": m["k"], "d": m["d"], "a": m["a"] }))
         .collect()
 }
@@ -1593,7 +1594,7 @@ impl BridgeEngine {
                     return (200, v);
                 }
             }
-            let prof_fut = self.opgg_mcp_call("lol_get_summoner_profile", json!({
+            let prof_fut = self.ask_source("lol_get_summoner_profile", json!({
                 "game_name": gn,
                 "tag_line": tl,
                 "region": region,
@@ -1604,7 +1605,7 @@ impl BridgeEngine {
                     "data.summoner.most_champions.champion_stats[].{id,play,win,lose,kill,death,assist,minion_kill}"
                 ]
             }));
-            let matches_fut = self.opgg_mcp_call("lol_list_summoner_matches", json!({
+            let matches_fut = self.ask_source("lol_list_summoner_matches", json!({
                 "game_name": gn,
                 "tag_line": tl,
                 "region": region,
@@ -1614,9 +1615,13 @@ impl BridgeEngine {
                 ]
             }));
             let (prof_txt, matches_txt) = tokio::join!(prof_fut, matches_fut);
-            let prof = prof_txt.as_deref().and_then(|t| parse_opgg_summoner_profile(t, None));
-            let matches = matches_txt.as_deref().map(parse_opgg_summoner_matches).unwrap_or_default();
+            let cut = [&prof_txt, &matches_txt].iter().filter(|r| matches!(r, Err(source::SourceError::Unreachable))).count();
+            let prof = prof_txt.ok().and_then(|t| parse_opgg_summoner_profile(&t, None));
+            let matches = matches_txt.map(|t| parse_opgg_summoner_matches(&t)).unwrap_or_default();
             if prof.is_none() && matches.is_empty() {
+                if cut > 0 {
+                    return (503, json!({ "error": "La fuente pública no responde ahora mismo. Revisa tu conexión y vuelve a intentarlo en unos minutos." }));
+                }
                 return (404, json!({ "error": format!("No se encontró a {riot_id} en {region}. Revisa el nombre, TAG y región.") }));
             }
             let p = prof.unwrap_or_else(|| json!({ "profileImageUrl": null, "level": null, "solo": null, "flex": null, "topChamps": [], "totalSeasonGames": 0 }));
@@ -1632,10 +1637,11 @@ impl BridgeEngine {
                 "totalSeasonGames": p["totalSeasonGames"],
                 "matches": matches,
                 "fetchedAt": now_ms(),
+                "partial": cut > 0,
             });
-            {
-                let mut g = self.inner.lock().unwrap();
-                insert_bounded(&mut g.scout_cache, ckey, payload.clone(), 120);
+            // A medias no se guarda: la próxima consulta puede traer lo que faltó.
+            if cut == 0 {
+                insert_bounded(&mut self.inner.lock().unwrap().scout_cache, ckey, payload.clone(), 120);
             }
             return (200, payload);
         }

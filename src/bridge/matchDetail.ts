@@ -61,8 +61,10 @@ async function readDetail(match: LcuMatchItem, { riotId, region, online }: Detai
  * Los diez jugadores de las partidas que se están viendo. Lo guardado sale al momento; lo que falta se pide
  * de una en una y se deja al segundo fallo seguido: a partir de ahí la fuente ya no las conserva.
  */
-export function useDetails(matches: LcuMatchItem[], load: (m: LcuMatchItem) => Promise<LcuMatchDetail>, limit = 20): Record<string, LcuMatchDetail> {
+export function useDetails(matches: LcuMatchItem[], load: (m: LcuMatchItem) => Promise<LcuMatchDetail>, limit = 20): { details: Record<string, LcuMatchDetail>; waiting: Set<string> } {
   const [details, setDetails] = useState<Record<string, LcuMatchDetail>>(() => fromDisk(matches, {}));
+  /** Las que aún están en camino; una partida que la fuente ya no tiene deja de esperarse. */
+  const [waiting, setWaiting] = useState<Set<string>>(() => new Set());
   const known = useRef(details);
   known.current = details;
   const loadRef = useRef(load);
@@ -79,12 +81,11 @@ export function useDetails(matches: LcuMatchItem[], load: (m: LcuMatchItem) => P
     };
     const saved = fromDisk(matches, known.current);
     add(saved);
-    if (!awake) return;
-    const missing = matches.filter((m) => !known.current[m.id] && !saved[m.id]).slice(0, limit);
+    const missing = awake ? matches.filter((m) => !known.current[m.id] && !saved[m.id]).slice(0, limit) : [];
+    setWaiting((cur) => (cur.size || missing.length ? new Set(missing.map((m) => m.id)) : cur));
     void (async () => {
       let failed = 0;
       for (const m of missing) {
-        if (!alive || failed >= 2) return;
         await loadRef.current(m).then(
           (d) => {
             failed = 0;
@@ -92,13 +93,20 @@ export function useDetails(matches: LcuMatchItem[], load: (m: LcuMatchItem) => P
           },
           () => failed++,
         );
+        if (!alive) return;
+        if (failed >= 2) return setWaiting(new Set());
+        setWaiting((cur) => {
+          const next = new Set(cur);
+          next.delete(m.id);
+          return next;
+        });
       }
     })();
     return () => {
       alive = false;
     };
   }, [ids, awake]);
-  return details;
+  return { details, waiting };
 }
 
 function fromDisk(matches: LcuMatchItem[], known: Record<string, LcuMatchDetail>): Record<string, LcuMatchDetail> {

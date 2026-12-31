@@ -23,6 +23,8 @@ function inkOn(hex: string): string {
 }
 
 let lastDesktopZoom = -1;
+/** Ninguna letra baja de este tamaño en pantalla, por mucho que se reduzca la escala. */
+const SMALLEST_TEXT = 9.2;
 
 /** Aplica al documento el acento, densidad, tamaño de fuente, escala global y animaciones. */
 export function applyTheme(settings: Pick<Settings, 'accent' | 'density' | 'fontSize' | 'uiScale' | 'motion'>): void {
@@ -36,6 +38,7 @@ export function applyTheme(settings: Pick<Settings, 'accent' | 'density' | 'font
   root.style.setProperty('--on-accent', inkOn(c.base));
   root.style.setProperty('--accent-hover', c.hover);
   root.style.setProperty('--accent-text', c.text);
+  root.style.setProperty('--fine', isOverlay ? '0px' : `${(SMALLEST_TEXT / safeScale).toFixed(2)}px`);
 
   if (!isOverlay && isTauri()) {
     root.dataset.tauriZoom = 'on';

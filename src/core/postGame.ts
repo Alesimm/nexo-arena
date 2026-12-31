@@ -1,4 +1,4 @@
-import { goalValue, type Goal, type ProgressGame } from './progress';
+import { goalValue, isRealGame, type Goal, type ProgressGame } from './progress';
 
 /** Análisis posterior a la partida: te compara con tu rival de línea y con tu propio historial. */
 
@@ -156,7 +156,7 @@ export function mergeHistory<T extends { id: string; at: number }>(saved: T[], f
 }
 
 export function summarizeTrend(games: TrendGame[]) {
-  const usable = games.filter((g) => g.durationSec >= 300);
+  const usable = games.filter(isRealGame);
   const n = usable.length;
   const avg = (pick: (g: TrendGame) => number) => (n ? usable.reduce((s, g) => s + pick(g), 0) / n : 0);
   const byChamp = new Map<string, { games: number; wins: number }>();

@@ -1,5 +1,25 @@
 # Historial de cambios
 
+## 1.15.1 — 30/12/2026
+
+**Corregido**
+- Las partidas de práctica ya no cuentan en victorias, KDA, objetivos, campeones ni etiquetas de otros jugadores. Se ven en el historial como «No cuenta».
+- Al cerrar LoL, un rango público atrasado podía sustituir al que ya se había leído del cliente y descuadrar la gráfica de PL. Ahora se conserva el más reciente.
+- Con el panel de partida en su tamaño mínimo, «Abrir app» y el botón de cerrar quedaban fuera de la ventana.
+- Mi perfil se salía por la derecha en ventanas pequeñas con la escala al 125 %.
+- Si el cliente de LoL respondía sin historial durante la selección de campeones, se perdían las partidas guardadas en tu perfil.
+- En el Tracker, elegir a otro jugador desde una partida compartida volvía a abrir esa misma partida, y «Mi cuenta» podía buscarte en la región del último jugador consultado.
+- «Sugerencias» enseñaba por un momento la lista de la línea anterior al cambiar de línea, y se quedaba en «Cargando» si la fuente fallaba. Ahora lo dice y lo vuelve a intentar.
+- Una dirección interna mal escrita ya no muestra la pantalla de error.
+
+**Mejorado**
+- Se puede buscar a un jugador sin escribir su etiqueta: se prueba con la habitual de la región. Si no aparece, lo escrito se queda en la casilla para corregirlo. También desde la búsqueda rápida (Ctrl + K).
+- En Inicio, cada partida reciente abre su detalle; antes todas llevaban a Mi perfil.
+- Inicio avisa cuando no se pudo actualizar tu cuenta y cuando el meta es una copia guardada, con su fecha.
+- Cuando la fuente pública no responde, la app lo dice en lugar de afirmar que el jugador no existe.
+- La letra más pequeña se lee mejor con la escala reducida.
+- Las tarjetas de partida reservan el sitio de los diez jugadores mientras se cargan.
+
 ## 1.15.0 — 30/12/2026
 
 **Diseño e inicio**

@@ -1,4 +1,5 @@
-use super::{install_path_from_yaml, keep_after_failure, BridgeEngine};
+use super::source::{source_answer, SourceError};
+use super::{install_path_from_yaml, keep_after_failure, recent_games, BridgeEngine};
 
 #[test]
 fn tolerates_short_local_api_outages() {
@@ -22,6 +23,22 @@ fn reads_install_path_from_riot_metadata() {
     let yaml = "auto_patching_enabled_by_player: false\nproduct_install_full_path: \"G:/Juegos/League of Legends\"\n";
     assert_eq!(install_path_from_yaml(yaml), Some(PathBuf::from("G:/Juegos/League of Legends")));
     assert_eq!(install_path_from_yaml("otra: cosa"), None);
+}
+
+#[test]
+fn tells_a_missing_player_from_a_source_failure() {
+    assert_eq!(source_answer(&json!({ "result": { "content": [{ "text": "datos" }] } })), Ok("datos".into()));
+    assert_eq!(source_answer(&json!({ "error": { "code": -32600, "message": "Summoner not found" } })), Err(SourceError::NotFound));
+    assert_eq!(source_answer(&json!({ "error": { "code": -32000, "message": "Too many requests" } })), Err(SourceError::Unreachable));
+    assert_eq!(source_answer(&json!({ "result": { "content": [] } })), Err(SourceError::Unreachable));
+}
+
+#[test]
+fn scouting_ignores_practice_and_remakes() {
+    let game = |id: u64, mode: &str, secs: u64| json!({ "gameId": id, "gameMode": mode, "gameDuration": secs, "participants": [{ "puuid": "yo", "championId": 1, "stats": {} }] });
+    let history = json!({ "games": { "games": [game(1, "CLASSIC", 1800), game(2, "PRACTICETOOL", 900), game(3, "CLASSIC", 200)] } });
+    let ids: Vec<_> = recent_games(Some(&history), "yo").iter().map(|g| g["id"].clone()).collect();
+    assert_eq!(ids, vec![json!("1")]);
 }
 
 /// Sirve el puente por HTTP para revisar la interfaz en un navegador (`npm run dev:puente`). Solo local.

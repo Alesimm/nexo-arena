@@ -4,7 +4,7 @@ import { loadMatchDetail } from '../bridge/matchDetail';
 import { useHistory, useMyProfile } from '../bridge/profile';
 import { saveGoal } from '../core/history';
 import { analyzeGame, keyPoints, summarizeTrend } from '../core/postGame';
-import { buildGoals, filterGames, isRealGame, lastSession, series, sessionAdvice, timeBands, type Goal, type ProgressGame, type QueueFilter } from '../core/progress';
+import { buildGoals, filterGames, isRealGame, lastSession, outcome, series, sessionAdvice, timeBands, type Goal, type ProgressGame, type QueueFilter } from '../core/progress';
 import { ladderPoints, rankLabel } from '../core/ranks';
 import { img, useChampions } from '../data/ddragon';
 import { useApp } from '../store/store';
@@ -87,7 +87,7 @@ export function AnalysisPage() {
     return [...count].sort((a, b) => b[1] - a[1]);
   }, [all]);
   const current = detail && detail.id === activeId ? detail : null;
-  const report = useMemo(() => (current?.data ? analyzeGame(current.data.players, current.data.durationSec) : null), [current]);
+  const report = useMemo(() => (current?.data && active && isRealGame(active) ? analyzeGame(current.data.players, current.data.durationSec) : null), [current, active]);
   const points = useMemo(() => (report && active ? keyPoints(report, goals, active) : []), [report, goals, active]);
   const champ = (key: string) => champs?.byKey[key];
 
@@ -249,7 +249,7 @@ export function AnalysisPage() {
                         <span>
                           <strong>{c?.name ?? 'Campeón'}</strong>
                           <small>
-                            {!isRealGame(m) ? 'Rehecha' : m.win ? 'Victoria' : 'Derrota'} · {day(m.at)} · {Math.round(m.durationSec / 60)} min
+                            {outcome(m)} · {day(m.at)} · {Math.round(m.durationSec / 60)} min
                           </small>
                         </span>
                         <em>
@@ -268,13 +268,13 @@ export function AnalysisPage() {
             </Panel>
 
             <div className="col gap">
-              <Panel title={active ? `${champ(active.championKey)?.name ?? 'Partida'} · ${isRealGame(active) ? (active.win ? 'Victoria' : 'Derrota') : 'Rehecha'}` : 'Partida'} actions={active && <small className="muted">{day(active.at)}</small>}>
+              <Panel title={active ? `${champ(active.championKey)?.name ?? 'Partida'} · ${outcome(active)}` : 'Partida'} actions={active && <small className="muted">{day(active.at)}</small>}>
                 {!current ? (
                   <p className="muted an-empty">Cargando el detalle…</p>
                 ) : current.error ? (
                   <p className="muted an-empty">{current.error}</p>
                 ) : !report ? (
-                  <p className="muted an-empty">Esta partida es demasiado corta para analizarla.</p>
+                  <p className="muted an-empty">Las prácticas y las partidas de menos de 5 minutos no se analizan.</p>
                 ) : (
                   <>
                     {points.length > 0 && (

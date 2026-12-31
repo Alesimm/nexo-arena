@@ -1,8 +1,28 @@
 //! Consultas a la fuente pública de builds, meta y perfiles.
 use super::*;
 
+/// Por qué no hubo datos: la fuente contestó que no los tiene o no se pudo hablar con ella.
+#[derive(Debug, PartialEq)]
+pub(super) enum SourceError {
+    NotFound,
+    Unreachable,
+}
+
+/// Texto útil de una respuesta. «Not found» es una contestación válida; cualquier otro error, un fallo de la fuente.
+pub(super) fn source_answer(reply: &Value) -> Result<String, SourceError> {
+    match reply["result"]["content"][0]["text"].as_str() {
+        Some(text) => Ok(text.to_string()),
+        None if reply["error"]["message"].as_str().is_some_and(|m| m.to_lowercase().contains("not found")) => Err(SourceError::NotFound),
+        None => Err(SourceError::Unreachable),
+    }
+}
+
 impl BridgeEngine {
-    pub(super) async fn opgg_mcp_call(&self, name: &str, mut args: Value) -> Option<String> {
+    pub(super) async fn opgg_mcp_call(&self, name: &str, args: Value) -> Option<String> {
+        self.ask_source(name, args).await.ok()
+    }
+
+    pub(super) async fn ask_source(&self, name: &str, mut args: Value) -> Result<String, SourceError> {
         if let Some(obj) = args.as_object_mut() {
             if !obj.contains_key("lang") {
                 obj.insert("lang".into(), json!("es_ES"));
@@ -22,12 +42,11 @@ impl BridgeEngine {
             .json(&body)
             .send()
             .await
-            .ok()?;
+            .map_err(|_| SourceError::Unreachable)?;
         if !res.status().is_success() {
-            return None;
+            return Err(SourceError::Unreachable);
         }
-        let j = res.json::<Value>().await.ok()?;
-        j["result"]["content"][0]["text"].as_str().map(|s| s.to_string())
+        source_answer(&res.json::<Value>().await.map_err(|_| SourceError::Unreachable)?)
     }
 
     pub(super) async fn fetch_cdragon_augments(&self) -> Vec<CDragonAug> {

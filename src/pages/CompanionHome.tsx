@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { fetchOpggPicks, type OpggTierPick } from '../bridge/client';
 import { useHistory, useMyProfile } from '../bridge/profile';
-import { fmtAgo } from '../core/matchFormat';
+import { fmtAgo, savedDay } from '../core/matchFormat';
 import { buildGoals, isRealGame, lastSession, sessionAdvice } from '../core/progress';
 import { rankLabel } from '../core/ranks';
 import { REGIONS, ROLE_LABEL, ROLES } from '../core/types';
@@ -9,7 +9,7 @@ import { img, useChampions, type Champ } from '../data/ddragon';
 import { useDesktop } from '../desktop';
 import { saveSettings, useApp } from '../store/store';
 import { ProfilePicture } from '../ui/Account';
-import { openBuild, openMultiSearch, openPlayer } from '../ui/jump';
+import { openBuild, openMultiSearch, openMyMatch, openPlayer } from '../ui/jump';
 import { Btn, cx, navigate, Panel, pct, plural, RoleIcon, tierBadge } from '../ui/kit';
 import { LinkAccount } from '../ui/LinkAccount';
 import { LiveBanner } from '../ui/LiveBanner';
@@ -100,13 +100,16 @@ export function CompanionHome() {
   const { profile: me, loading, error, online, refresh, link } = useMyProfile(region);
   const history = useHistory(me?.riotId);
   const [tierList, setTierList] = useState<OpggTierPick[]>([]);
+  const [staleSince, setStaleSince] = useState<number | undefined>();
   const [metaRole, setMetaRole] = useState<string>('ALL');
   const overlay = app.settings.overlay;
 
   useEffect(() => {
     let alive = true;
     fetchOpggPicks('ALL').then((res) => {
-      if (alive && res?.tierList) setTierList(res.tierList);
+      if (!alive || !res?.tierList) return;
+      setTierList(res.tierList);
+      setStaleSince(res.staleSince);
     });
     return () => {
       alive = false;
@@ -184,6 +187,7 @@ export function CompanionHome() {
       </section>
 
       <LiveBanner action />
+      {me && error && <div className="notice warn">{error}</div>}
       {advice && <div className="notice warn">{advice}</div>}
 
       <div className="action-grid">
@@ -304,8 +308,8 @@ export function CompanionHome() {
                         key={g.id}
                         type="button"
                         className={cx('home-form-item', g.win ? 'win' : 'loss')}
-                        onClick={() => navigate('perfil')}
-                        title={`${c?.name ?? 'Campeón'} · ${g.win ? 'Victoria' : 'Derrota'} · ${g.k}/${g.d}/${g.a}`}
+                        onClick={() => openMyMatch(g.id)}
+                        title={`${c?.name ?? 'Campeón'} · ${g.win ? 'Victoria' : 'Derrota'} · ${g.k}/${g.d}/${g.a} · Ver la partida`}
                       >
                         {c && champs ? <img src={img.square(champs.version, c.id)} width={30} height={30} alt="" /> : <i />}
                       </button>
@@ -387,7 +391,7 @@ export function CompanionHome() {
 
       {tierList.length > 0 && champs?.version && (
         <Panel
-          title={`Meta dominante${patchLabel ? ` · Parche ${patchLabel}` : ''}`}
+          title={`Meta dominante${patchLabel && !staleSince ? ` · Parche ${patchLabel}` : ''}`}
           actions={
             <div className="row gap-s wrap center-y">
               <div className="segmented" role="tablist" aria-label="Filtrar meta por línea">
@@ -416,6 +420,11 @@ export function CompanionHome() {
             </div>
           }
         >
+          {staleSince && (
+            <div className="notice warn" role="status">
+              La fuente de builds no responde. Esta lista es del {savedDay(staleSince)}.
+            </div>
+          )}
           <div className="builds-featured">
             {featuredMeta.map(({ pick, champ }) => {
               const tb = tierBadge(pick.tier);

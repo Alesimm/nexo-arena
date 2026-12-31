@@ -15,7 +15,8 @@ import { teamComposition } from '../core/builds';
 import { selectPosition } from '../core/selectRole';
 import { compositionFit, counterEdge, guessLaneOpponent, recommendBans, type CounterMap } from '../core/picks';
 import { classifyQueueMode, LANE_ROLE } from '../core/live';
-import { loadLastProfile, saveLastProfile } from '../core/profileCache';
+import { loadLastProfile, rememberProfile } from '../core/profileCache';
+import { isRealGame } from '../core/progress';
 import { ROLES, ROLE_LABEL } from '../core/types';
 import { img, useChampions, type Champ } from '../data/ddragon';
 import { useMetaData } from '../data/meta';
@@ -90,7 +91,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
   const [mode, setMode] = useState<'balanced' | 'meta' | 'mains'>('balanced');
   const [showAllTier, setShowAllTier] = useState(false);
   const [showAllSyn, setShowAllSyn] = useState(false);
-  const [picks, setPicks] = useState<OpggPicksData | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; data: OpggPicksData | null } | null>(null);
   const [aramEvals, setAramEvals] = useState<Record<string, ModeChampEval>>({});
   const [lcuMe, setLcuMe] = useState<LcuMeProfile | null>(() => loadLastProfile());
   const [myOpgg, setMyOpgg] = useState<RiotAccountScout | null>(null);
@@ -109,9 +110,9 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
     let alive = true;
     fetchLcuMe()
       .then((me) => {
-        saveLastProfile(me);
+        const known = rememberProfile(me);
         if (!alive) return;
-        setLcuMe(me);
+        setLcuMe(known);
         if (me.riotId && me.riotId.includes('#')) {
           scoutRiotAccounts([{ riotId: me.riotId, puuid: me.puuid ?? undefined }], app.settings.region)
             .then((res) => {
@@ -136,7 +137,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
     }
     const recentAgg = new Map<string, { games: number; wins: number; k: number; d: number; a: number }>();
     for (const g of lcuMe?.matches ?? []) {
-      if (!g.championKey) continue;
+      if (!g.championKey || !isRealGame(g)) continue;
       const cur = recentAgg.get(g.championKey) ?? { games: 0, wins: 0, k: 0, d: 0, a: 0 };
       cur.games++;
       if (g.win) cur.wins++;
@@ -224,16 +225,26 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
     return { champ: ch, role: LANE_ROLE[candidate.position ?? ''] };
   }, [cs.myTeam, cs.localCellId, champs, role]);
 
+  // Al cambiar de línea no se enseña la lista de la anterior mientras llega la nueva.
+  const picksKey = `${role}:${anchorAlly?.champ.id ?? ''}:${anchorAlly?.role ?? ''}`;
   useEffect(() => {
     if (viewMode !== 'rift') return;
     let alive = true;
-    fetchOpggPicks(role, anchorAlly?.champ.id, anchorAlly?.role).then((res) => {
-      if (alive) setPicks(res);
-    });
+    let retry = 0;
+    const load = () =>
+      void fetchOpggPicks(role, anchorAlly?.champ.id, anchorAlly?.role).then((data) => {
+        if (!alive) return;
+        setLoaded({ key: picksKey, data });
+        if (!data) retry = window.setTimeout(load, 15_000);
+      });
+    load();
     return () => {
       alive = false;
+      window.clearTimeout(retry);
     };
-  }, [viewMode, role, anchorAlly?.champ.id, anchorAlly?.role]);
+  }, [viewMode, picksKey]);
+  const picks = loaded?.key.startsWith(`${role}:`) ? loaded.data : null;
+  const picksFailed = loaded?.key === picksKey && !loaded.data;
 
   const enemyPicks = useMemo(() => {
     if (!champs) return [];
@@ -595,7 +606,7 @@ export function ChampSuggestions({ cs: rawCs }: { cs?: ChampSelectState | null }
             </div>
             {!tierEntries.length ? (
               <p className="muted" style={{ fontSize: 12 }}>
-                Cargando tier list actual…
+                {picksFailed ? 'La fuente no responde. Se vuelve a intentar en unos segundos.' : 'Cargando tier list actual…'}
               </p>
             ) : (
               <div className="csug-list">

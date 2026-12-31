@@ -1,3 +1,4 @@
+import { isRealGame } from './progress';
 import type { LcuMatchItem } from '../bridge/client';
 import type { GameRecord, Player } from './types';
 
@@ -288,7 +289,7 @@ export function buildLcuTrackerSummary(matches: LcuMatchItem[], opts: TrackerFil
   const minTime = opts.range === '7d' ? now - 7 * DAY_MS : opts.range === '30d' ? now - 30 * DAY_MS : 0;
   const filtered = matches
     .filter((m) => {
-      if (minTime > 0 && m.at < minTime) return false;
+      if (!isRealGame(m) || (minTime > 0 && m.at < minTime)) return false;
       if (opts.mode && opts.mode !== 'all' && classifyTrackerMode(m.mode, m.queueId) !== opts.mode) return false;
       return true;
     })

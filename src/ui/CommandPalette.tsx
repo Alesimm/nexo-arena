@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { img, useChampions } from '../data/ddragon';
 import { useApp } from '../store/store';
+import { openBuild, openPlayer } from './jump';
 import { cx, navigate } from './kit';
 
 interface Command {
@@ -55,18 +56,9 @@ export function CommandPalette() {
   const commands = useMemo<Command[]>(() => {
     const q = norm(query.trim());
     const out: Command[] = [];
-    if (query.includes('#')) {
-      const riotId = query.trim();
-      out.push({
-        id: 'tracker',
-        label: `Buscar ${riotId}`,
-        hint: `Historial · ${region}`,
-        run: () => {
-          sessionStorage.setItem('veyralol/pending-search', JSON.stringify({ riotId, region }));
-          navigate(`tracker/${encodeURIComponent(riotId)}`);
-        },
-      });
-    }
+    const text = query.trim();
+    const player: Command = { id: 'tracker', label: `Buscar a ${text}`, hint: `Jugador · ${region}`, run: () => openPlayer(text, region) };
+    if (text.includes('#')) out.push(player);
     for (const [path, label] of SECTIONS) {
       if (!q || norm(label).includes(q)) out.push({ id: `s-${path}`, label, hint: 'Sección', run: () => navigate(path) });
     }
@@ -77,13 +69,12 @@ export function CommandPalette() {
           label: c.name,
           hint: 'Ver build',
           icon: img.square(champs.version, c.id),
-          run: () => {
-            sessionStorage.setItem('veyralol/pending-build', JSON.stringify({ id: c.id }));
-            navigate(`builds/${c.id}`);
-          },
+          run: () => openBuild(c.id),
         });
       }
     }
+    // Sin etiqueta también puede ser un jugador: se ofrece al final para no estorbar a secciones y campeones.
+    if (text.length > 2 && !text.includes('#')) out.push(player);
     return out.slice(0, 9);
   }, [query, champs, region]);
 
@@ -100,7 +91,7 @@ export function CommandPalette() {
         <input
           autoFocus
           value={query}
-          placeholder="Campeón, sección o Nombre#TAG…"
+          placeholder="Campeón, sección o jugador…"
           aria-label="Buscar"
           onChange={(e) => {
             setQuery(e.target.value);

@@ -16,8 +16,14 @@ export interface ProgressGame {
 
 export type QueueFilter = 'all' | 'ranked' | 'normal' | 'aram';
 
-/** Las partidas rehechas (menos de 5 minutos) no cuentan para ningún promedio. */
-export const isRealGame = (g: { durationSec: number }) => g.durationSec >= 300;
+const isPractice = (g: { queueId?: number; mode?: string }) => g.mode === 'PRACTICETOOL' || g.queueId === 3140;
+
+/** Ni las prácticas ni las partidas rehechas (menos de 5 minutos) cuentan para ningún promedio. */
+export const isRealGame = (g: { durationSec: number; queueId?: number; mode?: string }) => g.durationSec >= 300 && !isPractice(g);
+
+/** Cómo acabó, en una palabra. */
+export const outcome = (g: { durationSec: number; queueId?: number; mode?: string; win: boolean }): string =>
+  isPractice(g) ? 'No cuenta' : !isRealGame(g) ? 'Rehecha' : g.win ? 'Victoria' : 'Derrota';
 
 const isAram = (g: ProgressGame) => g.queueId === 450 || g.mode === 'ARAM' || g.mode === 'KIWI';
 

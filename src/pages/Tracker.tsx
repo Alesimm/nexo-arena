@@ -107,6 +107,7 @@ export function TrackerPage() {
         <SearchTrackerView
           champs={champs}
           defaultRiotId={cachedProfile?.riotId ?? null}
+          myRegion={app.settings.region || 'LAS'}
           defaultRegion={defaultRegion}
           pendingSearch={pendingSearch}
           onClearPending={() => setPendingSearch(null)}

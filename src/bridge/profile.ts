@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { forgetHistory, HISTORY_EVENT, loadHistory, recordProfile, type AccountHistory } from '../core/history';
 import { clearDetails, hasDetail } from '../core/matchArchive';
-import { clearLastProfile, loadLastProfile, mergePublicProfile, profileFromPublic, saveLastProfile, type SavedLcuProfile } from '../core/profileCache';
+import { clearLastProfile, loadLastProfile, mergePublicProfile, profileFromPublic, rememberProfile, saveLastProfile, type SavedLcuProfile } from '../core/profileCache';
 import { clearFriends, saveFriends } from '../core/recent';
 import { fetchLcuFriends, fetchLcuMe, fetchTrackerSummoner, useBridgeValue, type LcuMatchItem } from './client';
 import { loadMatchDetail } from './matchDetail';
@@ -53,10 +53,8 @@ export function useMyProfile(region: string) {
       try {
         const next = online ? await fetchLcuMe() : mergePublicProfile(saved!, await fetchTrackerSummoner(saved!.riotId, region, manual));
         if (mine !== request.current) return;
-        // Conserva lo que ya se sabía si la fuente no devuelve historial en este momento.
         recordProfile(next);
-        const known = saved?.riotId === next.riotId ? saved.matches : [];
-        setProfile(saveLastProfile(next.matches.length ? next : { ...next, matches: known }));
+        setProfile(rememberProfile(next));
         if (online) {
           void fetchLcuFriends().then((names) => names && saveFriends(next.riotId, names));
           void archiveRecent(next.matches, next.riotId, region);

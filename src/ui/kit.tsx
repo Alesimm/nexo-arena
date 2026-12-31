@@ -28,9 +28,18 @@ const subscribeHash = (cb: () => void) => {
   return () => window.removeEventListener('hashchange', cb);
 };
 
+/** Una dirección con un «%» suelto no debe tumbar la pantalla. */
+const decode = (part: string): string => {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+};
+
 export function useRoute(): string[] {
   const path = useSyncExternalStore(subscribeHash, hashPath);
-  return path.split('/').filter(Boolean).map(decodeURIComponent);
+  return path.split('/').filter(Boolean).map(decode);
 }
 
 export function navigate(path: string): void {

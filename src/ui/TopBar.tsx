@@ -161,7 +161,7 @@ export function TopBar({ mode, current, busy, onMode }: { mode: AppMode; current
         </div>
         <button type="button" className="search-hint" onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))}>
           {icon(<path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zm9 2-4-4" />, 15)}
-          <span>Buscar campeón, sección o Nombre#TAG…</span>
+          <span>Buscar campeón, sección o jugador…</span>
           <kbd>Ctrl K</kbd>
         </button>
         <div className="top-right">

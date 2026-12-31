@@ -804,6 +804,8 @@ export interface TrackerSummonerData {
   totalSeasonGames: number;
   matches: TrackerMatchItem[];
   fetchedAt: number;
+  /** Faltó una de las dos consultas (perfil o partidas): no se guarda para poder completarlo enseguida. */
+  partial?: boolean;
 }
 
 export interface TrackerTrendingPlayer {
@@ -850,7 +852,7 @@ export async function fetchTrackerSummoner(riotId: string, region: string, refre
   const res = await apiFetch(`/bridge/tracker/summoner?${q}`, { cache: 'no-store' });
   const body = (await res.json().catch(() => null)) as (TrackerSummonerData & { error?: string }) | null;
   if (!res.ok || !body) throw new Error(body?.error ?? 'No se pudo buscar este jugador.');
-  setBounded(summonerClientCache, ckey, body, 15);
+  if (!body.partial) setBounded(summonerClientCache, ckey, body, 15);
   return body;
 }
 
