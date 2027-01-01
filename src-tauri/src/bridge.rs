@@ -830,8 +830,17 @@ impl BridgeEngine {
                             }
                         }
                     }
+                    // Tecla del marcador: la misma configuración, en la parte de controles.
+                    let board_key = files
+                        .iter()
+                        .filter(|f| f["name"].as_str() == Some("Input.ini"))
+                        .flat_map(|f| f["sections"].as_array().into_iter().flatten())
+                        .flat_map(|s| s["settings"].as_array().into_iter().flatten())
+                        .find(|st| st["name"].as_str() == Some("evtHoldShowScoreBoard"))
+                        .and_then(|st| crate::win32::lol_key_vk(st["value"].as_str()?));
                     return json!({
                         "found": true,
+                        "boardKey": board_key,
                         "globalScale": global_scale,
                         "minimapScale": minimap_scale,
                         "minimapFlip": minimap_flip,

@@ -213,6 +213,129 @@ pub fn detect_minimap(strip: &Strip, full_height: i32, flip: bool) -> Option<Min
     })
 }
 
+/// Filas del marcador de LoL (Tab): línea central, centro de la primera fila y distancia entre filas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Board {
+    pub cx: f64,
+    pub first: f64,
+    pub step: f64,
+}
+
+impl Board {
+    pub fn same(&self, o: &Board) -> bool {
+        (self.cx - o.cx).abs() <= 2.5 && (self.first - o.first).abs() <= 2.5 && (self.step - o.step).abs() <= 1.0
+    }
+
+    /// En fracciones del alto, como el resto de medidas.
+    pub fn to_json(self, height: i32) -> Value {
+        let h = height as f64;
+        json!({ "cx": self.cx / h, "first": self.first / h, "step": self.step / h })
+    }
+}
+
+/// Distancia entre filas que se prueba, a 1080p.
+const ROW_MIN: f64 = 40.0;
+const ROW_MAX: f64 = 104.0;
+/// Desvío máximo de la línea central respecto al centro de la pantalla, a 1080p.
+const BOARD_SHIFT: f64 = 14.0;
+const MIN_BOARD_ICON: f64 = 9.0;
+
+/// Franja central de la pantalla: basta con el último objeto de un equipo y los hechizos del otro.
+pub fn board_zone(w: i32, h: i32) -> Zone {
+    let (hr, mid) = (h as f64 / 1080.0, w as f64 / 2.0);
+    let side = (ROW_MAX * 0.6 + BOARD_SHIFT) * hr + 4.0;
+    clip(mid - side, h as f64 * 0.08, mid + side, h as f64 * 0.88, w, h)
+}
+
+/// Busca las filas del marcador. A la izquierda de la línea central va el último hueco de objetos y a la
+/// derecha los dos hechizos: dibujos con mucho detalle, separados por fondo liso y repetidos a distancia fija.
+/// Todo se mide en proporción a esa distancia, así que sirve para cualquier escala.
+pub fn detect_board(strip: &Strip, full_height: i32, rows: usize) -> Option<Board> {
+    let hr = full_height as f64 / 1080.0;
+    let (w, h) = (strip.width as usize, strip.height as usize);
+    if rows < 2 || w < 8 || h < 8 || strip.px.len() < w * h * 4 {
+        return None;
+    }
+    let lum: Vec<i32> = strip.px.chunks_exact(4).take(w * h).map(|p| (p[0] as i32 + p[1] as i32 + p[2] as i32) / 3).collect();
+    // Detalle acumulado (tabla de sumas): cada caja cuesta cuatro lecturas.
+    let mut sum = vec![0i64; (w + 1) * (h + 1)];
+    for y in 0..h {
+        let mut row = 0i64;
+        for x in 0..w {
+            let i = y * w + x;
+            let gx = if x + 1 < w { (lum[i + 1] - lum[i]).abs() } else { 0 };
+            let gy = if y + 1 < h { (lum[i + w] - lum[i]).abs() } else { 0 };
+            row += (gx + gy).min(90) as i64;
+            sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row;
+        }
+    }
+    let mean = |x0: f64, x1: f64, y0: f64, y1: f64| -> f64 {
+        let (x0, x1) = ((x0.round().max(0.0) as usize).min(w), (x1.round().max(0.0) as usize).min(w));
+        let (y0, y1) = ((y0.round().max(0.0) as usize).min(h), (y1.round().max(0.0) as usize).min(h));
+        if x1 <= x0 || y1 <= y0 {
+            return 0.0;
+        }
+        let at = |x: usize, y: usize| sum[y * (w + 1) + x];
+        (at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0)) as f64 / ((x1 - x0) * (y1 - y0)) as f64
+    };
+    // Dibujo menos fondo de una fila, a cada lado. Se queda con la peor: tienen que cumplir todas.
+    let fit = |cx: f64, first: f64, p: f64| -> (f64, f64, f64) {
+        let (mut total, mut icon, mut back) = (0.0, f64::MAX, 0.0f64);
+        for i in 0..rows {
+            let y = first + i as f64 * p;
+            let spells = mean(cx + 0.13 * p, cx + 0.45 * p, y - 0.34 * p, y + 0.34 * p);
+            let item = mean(cx - 0.52 * p, cx - 0.2 * p, y - 0.16 * p, y + 0.25 * p);
+            let below = mean(cx + 0.13 * p, cx + 0.45 * p, y + 0.39 * p, y + 0.61 * p).max(mean(cx - 0.52 * p, cx - 0.2 * p, y + 0.34 * p, y + 0.76 * p));
+            let beside = mean(cx + 0.485 * p, cx + 0.56 * p, y - 0.3 * p, y + 0.3 * p);
+            total += spells + item - 1.6 * below - 0.6 * beside;
+            icon = icon.min(spells).min(item);
+            back = back.max(below);
+        }
+        (total / rows as f64, icon, back)
+    };
+    let (mid, top) = (strip.full_width as f64 / 2.0 - strip.left as f64, strip.top as f64);
+    let mut best = (0.0, Board { cx: mid, first: 0.0, step: 0.0 });
+    let mut try_at = |cx: f64, first: f64, p: f64| {
+        if first - 0.4 * p < 0.0 || first + (rows as f64 - 0.4) * p > h as f64 {
+            return;
+        }
+        let s = fit(cx, first, p).0;
+        if s > best.0 {
+            best = (s, Board { cx, first, step: p });
+        }
+    };
+    let steps = |from: f64, to: f64, by: f64| (0..=((to - from) / by).floor() as i32).map(move |i| from + i as f64 * by);
+    for p in steps(ROW_MIN * hr, ROW_MAX * hr, hr) {
+        for first in steps(0.4 * p, h as f64 - (rows as f64 - 0.4) * p, 2.0 * hr) {
+            try_at(mid, first, p);
+        }
+    }
+    let (_, rough) = best;
+    if rough.step == 0.0 {
+        return None;
+    }
+    let mut try_at = |cx: f64, first: f64, p: f64| {
+        let s = fit(cx, first, p).0;
+        if s > best.0 {
+            best = (s, Board { cx, first, step: p });
+        }
+    };
+    for dp in steps(-1.5 * hr, 1.5 * hr, 0.25 * hr) {
+        for dy in steps(-5.0 * hr, 5.0 * hr, hr) {
+            for dx in steps(-BOARD_SHIFT * hr, BOARD_SHIFT * hr, hr) {
+                try_at(mid + dx, rough.first + dy, rough.step + dp);
+            }
+        }
+    }
+    let b = best.1;
+    let (_, icon, back) = fit(b.cx, b.first, b.step);
+    // El mapa también tiene detalle, pero no lo tiene a rayas: el fondo entre filas ha de ser liso.
+    if icon < MIN_BOARD_ICON || back > icon * 0.5 {
+        return None;
+    }
+    Some(Board { cx: b.cx + strip.left as f64, first: b.first + top, step: b.step })
+}
+
 /// Resultado en fracciones del alto de la ventana (x también), independiente del DPI del WebView.
 pub fn to_json(skills: Option<Skills>, map: Option<Minimap>, width: i32, height: i32) -> Value {
     let h = height as f64;
@@ -291,6 +414,73 @@ mod tests {
         let strip = whole(&px, TOP);
         assert!(detect_skills(&strip, H).is_none());
         assert!(detect_minimap(&strip, H, false).is_none());
+    }
+
+    /// Marcador simulado: fondo liso, hechizos e iconos con detalle y, detrás, un mapa con ruido.
+    fn board_screen(w: i32, h: i32, cx: f64, first: f64, p: f64, rows: usize) -> Vec<u8> {
+        let noise = |x: i32, y: i32| (((x * 7919 + y * 104_729) ^ (x * y * 31)).rem_euclid(97)) as u8;
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut put = |x: i32, y: i32, v: u8| {
+            let i = ((y * w + x) * 4) as usize;
+            px[i..i + 3].copy_from_slice(&[v, v, v]);
+        };
+        for y in 0..h {
+            for x in 0..w {
+                put(x, y, 60 + noise(x, y) / 3);
+            }
+        }
+        for y in (first - 0.56 * p) as i32..(first + (rows as f64 - 0.4) * p) as i32 {
+            for x in (cx - 6.0 * p) as i32..(cx + 6.0 * p) as i32 {
+                put(x, y, 22);
+            }
+        }
+        for i in 0..rows {
+            let y = first + i as f64 * p;
+            for (x0, x1, y0, y1) in [(0.12, 0.46, -0.35, -0.01), (0.12, 0.46, 0.01, 0.35), (-0.53, -0.1, -0.17, 0.26)] {
+                for yy in (y + y0 * p).round() as i32..(y + y1 * p).round() as i32 {
+                    for xx in (cx + x0 * p).round() as i32..(cx + x1 * p).round() as i32 {
+                        put(xx, yy, 40 + noise(xx / 2, yy / 2) * 2);
+                    }
+                }
+            }
+        }
+        px
+    }
+
+    fn crop(px: &[u8], w: i32, (x, y, zw, zh): Zone) -> Vec<u8> {
+        (y..y + zh).flat_map(|yy| px[((yy * w + x) * 4) as usize..((yy * w + x + zw) * 4) as usize].iter().copied()).collect()
+    }
+
+    #[test]
+    fn finds_scoreboard_rows_at_several_scales() {
+        for (w, h, dx, first, p) in [(1920, 1080, 0.0, 330.0, 64.0), (1920, 1080, 6.0, 300.0, 48.0), (2560, 1440, -4.0, 420.0, 88.0), (1920, 1080, 0.0, 250.0, 92.0)] {
+            let cx = w as f64 / 2.0 + dx;
+            let px = board_screen(w, h, cx, first, p, 5);
+            let z = board_zone(w, h);
+            let b = detect_board(&Strip::of(&crop(&px, w, z), z, w), h, 5).expect("filas");
+            assert!((b.step - p).abs() <= 1.0 && (b.first - first).abs() <= 3.0 && (b.cx - cx).abs() <= 3.0, "{b:?} esperado {cx} {first} {p}");
+        }
+    }
+
+    #[test]
+    fn ignores_a_screen_without_scoreboard() {
+        let (w, h) = (1920, 1080);
+        let z = board_zone(w, h);
+        let map: Vec<u8> = (0..z.2 * z.3).flat_map(|i| { let v = (50 + (i * 7919) % 37) as u8; [v, v, v, 255] }).collect();
+        assert_eq!(detect_board(&Strip::of(&map, z, w), h, 5), None, "mapa");
+        assert_eq!(detect_board(&Strip::of(&vec![18u8; (z.2 * z.3 * 4) as usize], z, w), h, 5), None, "pantalla lisa");
+    }
+
+    /// Comprobación manual con una captura del marcador: BOARD=<BGRA> BOARD_SIZE=<ancho>x<alto> BOARD_ROWS=<filas>.
+    #[test]
+    #[ignore]
+    fn measures_real_scoreboard() {
+        let px = std::fs::read(std::env::var("BOARD").unwrap()).unwrap();
+        let size = std::env::var("BOARD_SIZE").unwrap();
+        let (w, h) = size.split_once('x').map(|(a, b)| (a.parse::<i32>().unwrap(), b.parse::<i32>().unwrap())).unwrap();
+        let rows = std::env::var("BOARD_ROWS").unwrap().parse().unwrap();
+        let z = board_zone(w, h);
+        println!("{:?}", detect_board(&Strip::of(&crop(&px, w, z), z, w), h, rows));
     }
 
     /// Comprobación manual con una captura real: HUD_STRIP=<archivo BGRA 1920x(1080-703)>.

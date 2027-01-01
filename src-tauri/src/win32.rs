@@ -1,5 +1,5 @@
 use crate::parsers::OcrLine;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -169,6 +169,37 @@ pub fn hotkey_vks(hotkey: &str) -> Vec<i32> {
     }
 }
 
+/// Tecla con la que LoL enseña su marcador mientras se mantiene pulsada. Se lee de su configuración.
+static BOARD_VK: AtomicI32 = AtomicI32::new(0x09);
+
+pub fn set_board_key(vk: i32) {
+    BOARD_VK.store(vk, Ordering::Relaxed);
+}
+
+/// Convierte una tecla de la configuración de LoL (`[Tab]`, `[c],[<Unbound>]`, `[Button 4]`) en su código de
+/// Windows. Con combinaciones devuelve `None`: valen las teclas sueltas.
+pub fn lol_key_vk(binding: &str) -> Option<i32> {
+    binding.split(',').find_map(|one| {
+        let key = one.trim().strip_prefix('[')?.strip_suffix(']')?;
+        let up = key.to_ascii_uppercase();
+        let mut chars = up.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) if c.is_ascii_alphanumeric() => return Some(c as i32),
+            (Some('`'), None) => return Some(0xc0),
+            _ => {}
+        }
+        match up.as_str() {
+            "TAB" => Some(0x09),
+            "SPACE" => Some(0x20),
+            "CAPS LOCK" => Some(0x14),
+            "BUTTON 3" => Some(0x04),
+            "BUTTON 4" => Some(0x05),
+            "BUTTON 5" => Some(0x06),
+            _ => up.strip_prefix('F').and_then(|n| n.parse::<i32>().ok()).filter(|n| (1..=12).contains(n)).map(|n| 0x6f + n),
+        }
+    })
+}
+
 /// Última ventana de la partida vista en primer plano, para devolverle el foco al cerrar el panel.
 static LOL_HWND: AtomicIsize = AtomicIsize::new(0);
 
@@ -253,6 +284,7 @@ pub fn spawn_win32_watcher<F>(
     std::thread::spawn(move || {
         let mut was_down = false;
         let mut move_down = false;
+        let mut board_down = false;
         let mut last_focus: Option<bool> = None;
         let mut last_rect: Option<PhysRect> = None;
         let mut last_check: Option<Instant> = None;
@@ -281,6 +313,14 @@ pub fn spawn_win32_watcher<F>(
                 let _ = on_event(Win32Event::ToggleMove);
             }
             move_down = move_now;
+
+            // Marcador de LoL a la vista. Alt+Tab y el atajo Mayús+Tab del panel no cuentan.
+            let down = |vk: i32| unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 };
+            let board_now = last_focus == Some(true) && down(BOARD_VK.load(Ordering::Relaxed)) && !down(0x12) && !(hk == "Shift+Tab" && down(0x10));
+            if board_now != board_down {
+                board_down = board_now;
+                let _ = on_event(Win32Event::Board(board_now));
+            }
 
             if last_check.map_or(true, |at| at.elapsed() >= FOCUS_EVERY) {
                 last_check = Some(Instant::now());
@@ -363,6 +403,8 @@ where
 pub enum Win32Event {
     Toggle,
     ToggleMove,
+    /// Se pulsa o se suelta la tecla del marcador de LoL.
+    Board(bool),
     Focus(bool),
     LolRect(PhysRect),
 }
@@ -472,4 +514,20 @@ pub fn capture_and_ocr(rect: PhysRect) -> Option<Vec<OcrLine>> {
 #[cfg(not(windows))]
 pub fn capture_and_ocr(_: PhysRect) -> Option<Vec<OcrLine>> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_scoreboard_key() {
+        assert_eq!(lol_key_vk("[Tab]"), Some(0x09));
+        assert_eq!(lol_key_vk("[c],[<Unbound>]"), Some('C' as i32));
+        assert_eq!(lol_key_vk("[<Unbound>],[F1]"), Some(0x70));
+        assert_eq!(lol_key_vk("[Button 4]"), Some(0x05));
+        assert_eq!(lol_key_vk("[Ctrl][Tab]"), None, "combinaciones no");
+        assert_eq!(lol_key_vk("[<Unbound>]"), None);
+        assert_eq!(lol_key_vk(""), None);
+    }
 }

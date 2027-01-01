@@ -46,6 +46,18 @@ export function lanePairs<T extends LaneLike>(players: T[]): LanePair<T>[] {
   }));
 }
 
+/** A quién favorece una diferencia de oro. Menos de 50 es una poción: se da por igualado. */
+export const laneLead = (diff: number): 'ally' | 'enemy' | null => (Math.abs(diff) < 50 ? null : diff > 0 ? 'ally' : 'enemy');
+
+/**
+ * Oro que vale un inventario, con el precio total oficial de cada objeto. Solo cuenta lo que se ve en el
+ * marcador: el oro sin gastar de los demás no lo enseña el juego y no se estima.
+ */
+export function inventoryGold(items: { id: number; count: number }[] | undefined, byId: Record<number, { gold: number }> | undefined, reported = 0): number {
+  if (!items || !byId) return reported;
+  return items.reduce((sum, it) => sum + (byId[it.id]?.gold ?? 0) * Math.max(1, it.count), 0);
+}
+
 export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
 /** LoL ya envía a los jugadores, pero la partida aún está en la pantalla de carga. */

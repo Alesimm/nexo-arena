@@ -168,6 +168,77 @@ fn desktop_state_json(ctx: &AppCtx) -> Value {
     })
 }
 
+/// Pulsación en curso de la tecla del marcador; 0 si está suelta. Cada una lleva su número para que una
+/// medición lenta no conteste a otra posterior.
+static BOARD_TURN: AtomicU64 = AtomicU64::new(0);
+static BOARD_HELD: AtomicU64 = AtomicU64::new(0);
+
+/// Avisa al HUD de que se está viendo el marcador de LoL y de dónde queda cada fila. La primera vez de la
+/// partida se mide en pantalla; si no se consigue, el HUD enseña su propia tira (`miss`).
+fn board_key(app: &AppHandle, held: bool) {
+    let send = |app: &AppHandle, rows: Value, miss: bool| {
+        let _ = app.emit_str_to("hud", "board", json!({ "held": true, "rows": rows, "miss": miss }).to_string());
+    };
+    if !held {
+        if BOARD_HELD.swap(0, Ordering::Relaxed) != 0 {
+            let _ = app.emit_str_to("hud", "board", json!({ "held": false, "rows": null, "miss": false }).to_string());
+        }
+        return;
+    }
+    let ctx = app.state::<AppCtx>();
+    let (rows, rect) = {
+        let ov = ctx.overlay.lock().unwrap();
+        if !ov.wants_board() {
+            return;
+        }
+        (ov.board_rows.clone(), ov.lol_rect)
+    };
+    let turn = BOARD_TURN.fetch_add(1, Ordering::Relaxed) + 1;
+    BOARD_HELD.store(turn, Ordering::Relaxed);
+    if let Some(rows) = rows {
+        return send(app, rows, false);
+    }
+    let ah = app.clone();
+    std::thread::spawn(move || {
+        let ctx = ah.state::<AppCtx>();
+        let snap = ctx.bridge.snapshot();
+        let team = |id: u64| snap["live"]["players"].as_array().map_or(0, |ps| ps.iter().filter(|p| p["team"].as_u64() == Some(id)).count());
+        let count = team(100).max(team(200));
+        let still = || BOARD_HELD.load(Ordering::Relaxed) == turn;
+        let mut prev: Option<hud_detect::Board> = None;
+        for attempt in 0..6 {
+            // El marcador tarda un par de fotogramas en salir; dos lecturas iguales confirman que ya está quieto.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if !still() {
+                return;
+            }
+            let found = rect.filter(|_| count >= 3).and_then(|r| {
+                let zone = hud_detect::board_zone(r.width, r.height);
+                let px = capture_pixels(r.x + zone.0, r.y + zone.1, zone.2, zone.3)?;
+                hud_detect::detect_board(&hud_detect::Strip::of(&px, zone, r.width), r.height, count)
+            });
+            if let (Some(a), Some(b), Some(r)) = (prev, found, rect) {
+                if a.same(&b) {
+                    let rows = b.to_json(r.height);
+                    ctx.overlay.lock().unwrap().board_rows = Some(rows.clone());
+                    if still() {
+                        send(&ah, rows, false);
+                    }
+                    return;
+                }
+            }
+            prev = found;
+            // Se enseña la tira mientras se sigue intentando: nunca hay que esperar por el dato.
+            if attempt == 2 && prev.is_none() && still() {
+                send(&ah, Value::Null, true);
+            }
+        }
+        if still() {
+            send(&ah, Value::Null, true);
+        }
+    });
+}
+
 /// Envía un estado a todas las ventanas abiertas, solo si ha cambiado desde la última vez. Se lee y se envía
 /// con `last` tomado para que dos hilos no puedan entregar primero el nuevo y después el viejo.
 fn push_changed(app: &AppHandle, event: &str, last: &Mutex<String>, read: impl FnOnce() -> Value) {
@@ -517,6 +588,7 @@ async fn api_request(
                 if let Some(v) = b["showCsGold"].as_bool() { ov.config.show_cs_gold = v; }
                 if let Some(v) = b["showBackAdvice"].as_bool() { ov.config.show_back_advice = v; }
                 if let Some(v) = b["showJunglePath"].as_bool() { ov.config.show_jungle_path = v; }
+                if let Some(v) = b["showBoardGold"].as_bool() { ov.config.show_board_gold = v; }
                 if let Some(v) = b["autoShow"].as_bool() { ov.config.auto_show = v; }
                 ov.config.opacity = 1.0;
                 if let Some(v) = b["scale"].as_f64() { ov.config.scale = v.clamp(0.8, 1.4); }
@@ -856,9 +928,11 @@ fn main() {
                         };
                         dispatch_overlay_sync(&ah_win, snap);
                     }
+                    Win32Event::Board(held) => board_key(&ah_win, held),
                     Win32Event::LolRect(r) => {
                         let snap = {
                             let mut ov = ctx.overlay.lock().unwrap();
+                            ov.board_rows = None;
                             ov.lol_rect = Some(r);
                             ov.programmatic_until = now_ms() + 350;
                             ov.snapshot(false, false)
@@ -960,6 +1034,9 @@ fn main() {
                     let _ = ah_poll.run_on_main_thread(move || refresh_main(&ah_main));
                     let snap = ctx.bridge.snapshot();
                     let now_live = snap["live"].is_object() && !snap["demo"].as_bool().unwrap_or(false);
+                    if now_live {
+                        win32::set_board_key(ctx.bridge.read_lol_hud_config()["boardKey"].as_i64().unwrap_or(0x09) as i32);
+                    }
                     let gm = snap["live"]["gameMode"].as_str().unwrap_or("").to_uppercase();
                     let qn = snap["lcu"]["queueName"].as_str().unwrap_or("").to_uppercase();
                     let aug_mode = now_live && (gm == "KIWI" || gm == "CHERRY" || qn.contains("CAOS") || qn.contains("ARENA"));
@@ -1106,6 +1183,7 @@ fn main() {
                         let mut ov = ctx.overlay.lock().unwrap();
                         if !ov.playing {
                             ov.hud_detected = None;
+                            ov.board_rows = None;
                             prev = (None, None);
                         }
                         let wants = ov.config.show_skill_glow || ov.config.show_minimap_timers;

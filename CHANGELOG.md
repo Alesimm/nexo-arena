@@ -1,5 +1,16 @@
 # Historial de cambios
 
+## 1.16.0 — 31/12/2026
+
+**Nuevo**
+- Diferencia de oro al pulsar Tab: mientras tienes abierto el marcador de LoL, cada línea enseña quién va por delante y por cuánto, y arriba el total de cada equipo. No hace falta abrir el panel.
+- La app mide el marcador en pantalla para colocar cada marca en su fila, con cualquier escala. Si no lo consigue, enseña una tira arriba con los dos campeones de cada línea, que se puede mover con Ctrl + Shift + M.
+- Usa la tecla que tengas puesta en LoL para mantener el marcador abierto. Se apaga en Ajustes › Overlay y HUD.
+- Cuenta el valor de los objetos que se ven en el marcador. El oro sin gastar de los demás no lo enseña el juego y no se estima.
+
+**Mejorado**
+- El oro en objetos del panel y del marcador compacto usa el precio total oficial de cada objeto.
+
 ## 1.15.3 — 31/12/2026
 
 **Corregido**

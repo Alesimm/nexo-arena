@@ -246,7 +246,7 @@ function General() {
 
 // ───────── 2. Overlay y HUD ─────────
 
-type HudToggle = 'map' | 'skill' | 'buy' | 'tips' | 'jungle' | 'sound';
+type HudToggle = 'map' | 'skill' | 'buy' | 'tips' | 'jungle' | 'board' | 'sound';
 
 /** Maqueta de la pantalla de juego: enseña qué se dibuja y dónde, y permite activarlo desde ahí. */
 function HudMock({ on, left, toggle }: { on: Record<HudToggle, boolean>; left: boolean; toggle: (id: HudToggle) => void }) {
@@ -286,6 +286,7 @@ function Overlay() {
     buy: o.showCsGold !== false,
     tips: o.showBackAdvice !== false,
     jungle: o.showJunglePath !== false,
+    board: o.showBoardGold !== false,
     sound: o.objectiveSound === true,
   };
   const toggle = (id: HudToggle) => {
@@ -295,6 +296,7 @@ function Overlay() {
     else if (id === 'buy') set({ showCsGold: v });
     else if (id === 'tips') set({ showBackAdvice: v });
     else if (id === 'jungle') set({ showJunglePath: v });
+    else if (id === 'board') set({ showBoardGold: v });
     else set({ objectiveSound: v });
   };
   const HUD_ROWS: [HudToggle, string, string][] = [
@@ -302,6 +304,7 @@ function Overlay() {
     ['skill', 'Habilidad que toca subir', 'Marca Q, W, E o R solo mientras tengas un punto sin gastar'],
     ['buy', 'Próxima compra, CS y oro', 'Se adapta a tu inventario, al minuto y a los rivales'],
     ['tips', 'Cuándo volver a base', 'Aparece solo cuando te compensa'],
+    ['board', 'Diferencia de oro al pulsar Tab', 'Valor de los objetos de cada línea y de los equipos, sobre el marcador de LoL'],
     ['jungle', 'Ruta de jungla', 'Primeros campamentos, hasta el minuto 3:20'],
     ['sound', 'Sonido antes de objetivos', '30 segundos antes de Dragón y del foso superior'],
   ];

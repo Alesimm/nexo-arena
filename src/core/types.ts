@@ -197,7 +197,7 @@ export type OverlayCorner = (typeof OVERLAY_CORNERS)[number];
 /** Atajos que se ofrecen para abrir el overlay (formato de acelerador de Electron). */
 export const OVERLAY_HOTKEYS = ['Control+Shift+Space', 'F9', 'F8', 'Insert', 'Alt+Z', 'Shift+Tab', 'Control+Shift+O'] as const;
 
-export type HudWidget = 'stats' | 'buy' | 'tips';
+export type HudWidget = 'stats' | 'buy' | 'tips' | 'board';
 
 export const HUD_GEOMETRY = 2;
 
@@ -223,6 +223,8 @@ export interface OverlaySettings {
   showBackAdvice?: boolean;
   /** Ruta de jungla sugerida al inicio de la partida. */
   showJunglePath?: boolean;
+  /** Diferencia de oro en objetos por línea mientras se mantiene el marcador de LoL (Tab). */
+  showBoardGold?: boolean;
   /** Recordatorio de qué habilidad subir primero / R en niveles 6, 11, 16. */
   showSkillHint?: boolean;
   /** Dibuja un brillo click-through sobre la ranura Q/W/E/R recomendada dentro del juego. */
@@ -313,6 +315,7 @@ export const defaultSettings = (): Settings => ({
     showCsGold: true,
     showBackAdvice: true,
     showJunglePath: true,
+    showBoardGold: true,
     showSkillHint: true,
     showSkillGlow: true,
     showMinimapTimers: true,

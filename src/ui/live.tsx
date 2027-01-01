@@ -2,7 +2,7 @@ import { recentTags } from '../core/playerTags';
 import { useMemo, type ReactNode } from 'react';
 import { matchPlayer, useBridge, useBridgeValue, type BridgeState, type ChampSelectState, type LiveGame, type LivePlayer, type RiotAccountScout, type TeamTotals } from '../bridge/client';
 import { recommendMetaChampions, teamComposition } from '../core/builds';
-import { clock, csPerMin, fmtGold, goldLead, killShare, LANE_ROLE, lanePairs, liveClock, winChance, type LanePair } from '../core/live';
+import { clock, csPerMin, fmtGold, goldLead, inventoryGold, killShare, LANE_ROLE, lanePairs, liveClock, winChance, type LanePair } from '../core/live';
 import { scoutPlayer, type ScoutTag } from '../core/scouting';
 import { detectMapId } from '../core/timers';
 import { computeStats } from '../core/stats';
@@ -82,8 +82,11 @@ export function useLive(): { bridge: BridgeState | null; view: LiveView | null }
       const tally = champ ? pStats?.byChampion[champ.id] : undefined;
       const role = p.position ? (LANE_ROLE[p.position] ?? p.position) : null;
       const tags = scoutPlayer(player, pStats, champ?.id, role);
-      return { p, player, champ, record: tally && tally.games > 0 ? { games: tally.games, wins: tally.wins } : undefined, tags, isMe: Boolean(live.me && p.riotId === live.me), team: p.team, position: p.position, itemGold: p.itemGold };
+      return { p, player, champ, record: tally && tally.games > 0 ? { games: tally.games, wins: tally.wins } : undefined, tags, isMe: Boolean(live.me && p.riotId === live.me), team: p.team, position: p.position, itemGold: inventoryGold(p.items, meta?.itemsById, p.itemGold) };
     });
+    const goldOf = (team: number) => rows.reduce((sum, r) => sum + ((r.team === 200 ? 200 : 100) === team ? (r.itemGold ?? 0) : 0), 0);
+    const blueTeam = { ...live.teams.blue, gold: goldOf(100) };
+    const redTeam = { ...live.teams.red, gold: goldOf(200) };
     const me = rows.find((r) => r.isMe);
     const myTeam: 100 | 200 = me?.p.team === 200 ? 200 : 100;
     const flip = myTeam === 200;
@@ -92,8 +95,8 @@ export function useLive(): { bridge: BridgeState | null; view: LiveView | null }
     const pairs = flip
       ? rawPairs.map((pair) => ({ blue: pair.red, red: pair.blue, role: pair.role, goldDiff: -pair.goldDiff }))
       : rawPairs;
-    const ally = flip ? live.teams.red : live.teams.blue;
-    const enemy = flip ? live.teams.blue : live.teams.red;
+    const ally = flip ? redTeam : blueTeam;
+    const enemy = flip ? blueTeam : redTeam;
     const ratings = (team: number) => rows.filter((r) => r.team === team && r.player).map((r) => r.player!.rating);
     const allyRatings = ratings(myTeam);
     const enemyRatings = ratings(enemyTeam);
@@ -107,8 +110,8 @@ export function useLive(): { bridge: BridgeState | null; view: LiveView | null }
       mySide: flip ? 'right' : 'left',
       ally,
       enemy,
-      mapLeft: live.teams.blue,
-      mapRight: live.teams.red,
+      mapLeft: blueTeam,
+      mapRight: redTeam,
       pairs,
       mapPairs: rawPairs,
       me,

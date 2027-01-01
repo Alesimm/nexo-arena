@@ -2204,6 +2204,25 @@ html.viewing { overflow: hidden; }
 .pit b { border-radius: 2px; background: none; text-shadow: 0 0 3px #000, 0 1px 2px #000, 0 0 5px #000; }
 .hud-edit-bar { border: 0; background: var(--surface); }
 
+/* Oro en objetos con el marcador de LoL abierto. Azul: tu equipo; rojo: el rival, como en el juego. */
+.board-marks, .board-strip { --ally: #6fb4ff; --enemy: #ff7d74; font-family: var(--display); font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1; }
+.board-marks > * { position: fixed; transform: translate(-50%, -50%); }
+.board-mark { display: grid; justify-items: center; gap: 2px; min-width: 2.2em; padding: .28em .34em; border: 1px solid rgba(255, 255, 255, .16); border-radius: 4px; background: rgba(9, 10, 13, .92); color: #a9a8a4; }
+.board-mark.ally, .board-diff.ally, .board-total .ally { color: var(--ally); }
+.board-mark.enemy, .board-diff.enemy, .board-total .enemy { color: var(--enemy); }
+.board-top { padding: .42em .8em; border: 1px solid rgba(255, 255, 255, .16); border-radius: 5px; background: rgba(9, 10, 13, .94); }
+.board-total { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 1em; white-space: nowrap; }
+.board-total > b:first-child { text-align: right; font-weight: 650; }
+.board-total > b:last-child { font-weight: 650; }
+.board-diff { display: inline-flex; align-items: center; justify-content: center; gap: 4px; color: #a9a8a4; }
+.board-total .board-diff { padding: .22em .55em; border-radius: 3px; background: rgba(255, 255, 255, .08); }
+.hud-widget:has(> .board-strip) { max-width: none; }
+.board-strip { display: grid; gap: 7px; padding: 7px 10px; font-size: 13px; }
+.board-lanes { display: flex; gap: 6px; }
+.board-lanes > span { display: flex; align-items: center; gap: 4px; padding: 3px; border-radius: 5px; background: rgba(255, 255, 255, .07); }
+.board-lanes img, .board-lanes i { display: block; width: 24px; height: 24px; border-radius: 4px; object-view-box: inset(8%); background: rgba(255, 255, 255, .08); }
+.board-lanes .board-diff { min-width: 46px; }
+
 /* Buscador de jugadores */
 .trk-trend-card, .trk-recent-card { border: 0; }
 .trk-recent-card { background: var(--surface-2); }

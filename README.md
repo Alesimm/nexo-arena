@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versi%C3%B3n-1.15.3-e07c18?style=flat-square" alt="Versión 1.15.3" />
+  <img src="https://img.shields.io/badge/versi%C3%B3n-1.16.0-e07c18?style=flat-square" alt="Versión 1.16.0" />
   <img src="https://img.shields.io/badge/React-19-121316?style=flat-square&logo=react&logoColor=7aa8e8" alt="React 19" />
   <img src="https://img.shields.io/badge/TypeScript-7-121316?style=flat-square&logo=typescript&logoColor=7aa8e8" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Tauri%20v2-Rust-121316?style=flat-square&logo=tauri&logoColor=f0eee9" alt="Tauri v2 + Rust" />
@@ -25,7 +25,7 @@
 | **En vivo & Selección** | Detección automática del cliente de LoL (LCU) y partida en curso (`127.0.0.1:2999`). Recomendaciones de pick cruzando meta de línea/modo con tus estadísticas personales, **rival de línea** y **plan de partida** para leer en la pantalla de carga. |
 | **Scouting 5v5** | Una tabla por equipo con rangos reales, resultados de temporada y con el campeón, KDA, súbditos y etiquetas de cada jugador. Cada fila se abre con sus objetos. |
 | **Builds y Meta** | Buscador, Tier List por línea/modo, variantes recomendadas, builds Pro/OTP, runas, hechizos y orden de habilidades (Q/W/E/R). **Mejores compañeros** por línea y **notas propias** por campeón y rival, visibles también en partida. |
-| **Overlay y HUD en juego** | Mini marcador flotante (*click-through*), panel interactivo 5v5 con atajo global (`Ctrl + Shift + Espacio`), **brillo en ranuras Q/W/E/R**, **timers en minimapa** (curas ARAM / Dragón / Jungla) y **notas orientativas de aumentos** (opcionales) vía OCR nativo WinRT. |
+| **Overlay y HUD en juego** | Mini marcador flotante (*click-through*), panel interactivo 5v5 con atajo global (`Ctrl + Shift + Espacio`), **brillo en ranuras Q/W/E/R**, **timers en minimapa** (curas ARAM / Dragón / Jungla), **diferencia de oro por línea al pulsar Tab** y **notas orientativas de aumentos** (opcionales) vía OCR nativo WinRT. |
 | **Tracker propio** | Historial local gratuito con curva de Elo interno, rachas, KDA, resumen de sesión, top campeones y filtros por modo/rol/periodo. |
 | **Análisis** | Resumen de cada partida en tres frases, sesión de juego, objetivos personales, evolución de PL, comparación con tu rival de línea y franjas del día en las que rindes mejor. Historial guardado por cuenta en tu equipo. |
 | **Mi perfil** | Se vincula con tu Riot ID, sin contraseña ni LoL abierto. Rangos, rendimiento por campeón, con quién has jugado, puntos de liga e historial por días. **Cada partida se abre a pantalla completa con los diez jugadores, su puesto y su rango, aunque LoL esté cerrado**. |

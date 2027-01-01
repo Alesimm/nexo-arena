@@ -23,6 +23,7 @@ import type { HudWidget, OverlaySettings } from '../core/types';
 import { img, useChampions } from '../data/ddragon';
 import { useMetaData } from '../data/meta';
 import { playAlertSound, refreshDesktopState, setHudMove, useDesktop } from '../desktop';
+import { BoardMarks, BoardStrip, useBoard } from './BoardGold';
 import { cx } from './kit';
 import { useLive } from './live';
 
@@ -173,7 +174,7 @@ function startDrag(e: ReactPointerEvent<HTMLElement>, onMove: (dx: number, dy: n
   window.addEventListener('pointercancel', end);
 }
 
-const WIDGET_LABEL: Record<HudWidget, string> = { stats: 'CS y oro', buy: 'Próxima compra', tips: 'Consejo' };
+const WIDGET_LABEL: Record<HudWidget, string> = { stats: 'CS y oro', buy: 'Próxima compra', tips: 'Consejo', board: 'Oro al pulsar Tab' };
 
 interface RouteStep {
   id: number;
@@ -269,6 +270,7 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
   const isMoving = Boolean(desktop?.hudMoving);
   const isPreview = !view && (Boolean(desktop?.hudPreview) || isMoving);
   const awake = useAwake();
+  const board = useBoard();
   const fast = useFastActive(Boolean(view && !view.demo));
   const clock = useGameClock(view && !view.demo ? view.live.gameTime : null, awake);
   const gameTime = clock ?? view?.live.gameTime ?? 265;
@@ -423,6 +425,14 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
     widgets.tips ??= <div className="hud-tip">Consejo de compra o ruta</div>;
   }
 
+  // Con el marcador de LoL abierto: marcas sobre su tabla o, si no se ha podido medir, una tira arriba.
+  const boardOn = overlay.showBoardGold !== false && !isArena && Boolean(version);
+  const boardGold = view ? { pairs: view.pairs, ally: view.ally.gold, enemy: view.enemy.gold, lanes: isRift && view.pairs.every((p) => p.role) } : null;
+  if (boardOn && version) {
+    if (isMoving) widgets.board = <BoardStrip {...(boardGold ?? { pairs: [], ally: 25_900, enemy: 24_050, lanes: false })} version={version} />;
+    else if (boardGold && board.held && board.miss && !board.rows) widgets.board = <BoardStrip {...boardGold} version={version} />;
+  }
+
   const dragWidget = (id: HudWidget) => (e: ReactPointerEvent<HTMLElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
     const from = { x: box.left, y: box.top };
@@ -527,6 +537,8 @@ export function OverlayHud({ overlay, onUpdate }: { overlay: OverlaySettings; on
         const pos = placed(id);
         return pos ? renderWidget(id, { position: 'fixed', left: pos.x, top: pos.y }) : null;
       })}
+      {renderWidget('board', placed('board') ? { position: 'fixed', left: placed('board')!.x, top: placed('board')!.y } : { position: 'fixed', left: 0, right: 0, top: isMoving ? 92 : 10, margin: '0 auto' })}
+      {boardOn && boardGold && !isMoving && board.held && board.rows && <BoardMarks {...boardGold} rows={board.rows} height={vp.h} />}
     </div>
   );
 }

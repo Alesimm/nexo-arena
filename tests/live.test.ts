@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeMatchup, csBenchmark, pickRuneRecommendation, recommendBuildVariants, recommendItems, recommendMetaChampions, teamComposition } from '../src/core/builds';
-import { classifyMatchWorth, classifyQueueMode, clock, csPerMin, fmtGold, goldLead, killShare, lanePairs, winChance } from '../src/core/live';
+import { classifyMatchWorth, classifyQueueMode, clock, csPerMin, fmtGold, goldLead, inventoryGold, killShare, laneLead, lanePairs, winChance } from '../src/core/live';
 import { scoutPlayer } from '../src/core/scouting';
 import type { PlayerStats } from '../src/core/stats';
 import { defaultSettings, mergeSettings, type Player } from '../src/core/types';
@@ -302,5 +302,18 @@ describe('detección exacta de modo de juego en Selección', () => {
     const custom = classifyQueueMode({ isCustom: true, gameMode: 'CLASSIC' });
     expect(custom.kind).toBe('custom');
     expect(custom.isRanked).toBe(false);
+  });
+});
+
+describe('oro en objetos al pulsar Tab', () => {
+  it('valora el inventario con el precio total y no inventa lo que no conoce', () => {
+    const shop = { 3031: { gold: 3500 }, 2003: { gold: 50 }, 3340: { gold: 0 } };
+    expect(inventoryGold([{ id: 3031, count: 1 }, { id: 2003, count: 2 }, { id: 3340, count: 1 }, { id: 9999, count: 1 }], shop, 700)).toBe(3600);
+    expect(inventoryGold([], shop, 700)).toBe(0);
+    expect(inventoryGold([{ id: 3031, count: 1 }], undefined, 700), 'sin la tienda cargada, lo que diga el juego').toBe(700);
+  });
+
+  it('una diferencia mínima es un empate', () => {
+    expect([laneLead(1383), laneLead(-200), laneLead(49), laneLead(-49), laneLead(0)]).toEqual(['ally', 'enemy', null, null, null]);
   });
 });

@@ -19,6 +19,8 @@ pub struct OverlayConfig {
     pub show_cs_gold: bool,
     pub show_back_advice: bool,
     pub show_jungle_path: bool,
+    /// Diferencia de oro en objetos sobre el marcador de LoL, mientras se mantiene su tecla.
+    pub show_board_gold: bool,
     pub hotkey: String,
     pub auto_show: bool,
     pub corner: String,
@@ -29,7 +31,7 @@ pub struct OverlayConfig {
 impl OverlayConfig {
     /// ¿Hay algo activado que se dibuje sobre la partida?
     pub fn any_hud(&self) -> bool {
-        self.show_skill_glow || self.show_minimap_timers || self.show_cs_gold || self.show_back_advice || self.show_jungle_path
+        self.show_skill_glow || self.show_minimap_timers || self.show_cs_gold || self.show_back_advice || self.show_jungle_path || self.show_board_gold
     }
 }
 
@@ -43,6 +45,7 @@ impl Default for OverlayConfig {
             show_cs_gold: true,
             show_back_advice: true,
             show_jungle_path: true,
+            show_board_gold: true,
             hotkey: "Control+Shift+Space".into(),
             auto_show: false,
             corner: "top-center".into(),
@@ -77,6 +80,8 @@ pub struct OverlayState {
     pub hud_moving: bool,
     /// Posición medida en pantalla de las habilidades y el minimapa de LoL.
     pub hud_detected: Option<Value>,
+    /// Filas del marcador de LoL (Tab) medidas en pantalla durante esta partida.
+    pub board_rows: Option<Value>,
     pub detected_augments: Option<Value>,
     pub aug_miss_count: u8,
     pub live_aug_raw: Option<String>,
@@ -109,6 +114,7 @@ impl Default for OverlayState {
             hud_preview: false,
             hud_moving: false,
             hud_detected: None,
+            board_rows: None,
             detected_augments: None,
             aug_miss_count: 0,
             live_aug_raw: None,
@@ -193,6 +199,11 @@ impl OverlayState {
         self.playing = playing;
         self.playing_since = if playing { now } else { 0 };
         true
+    }
+
+    /// ¿Se puede dibujar sobre el marcador de LoL ahora mismo?
+    pub fn wants_board(&self) -> bool {
+        self.playing && self.lol_focused && self.config.enabled && self.config.show_board_gold && self.mode != "panel" && !self.hud_moving
     }
 
     /// ¿Está ya en pantalla la interfaz de LoL? Las habilidades y el minimapa se colocan sobre ella: además de
@@ -830,6 +841,7 @@ mod tests {
         ov.config.show_cs_gold = false;
         ov.config.show_back_advice = false;
         ov.config.show_jungle_path = false;
+        ov.config.show_board_gold = false;
         assert_eq!(ov.next_to_prewarm(true, |_| false), Some("panel"), "HUD sin nada que enseñar");
     }
 }
